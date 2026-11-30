@@ -8,6 +8,19 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 const LIMIT = 100000;
 const MIN_ZOOM = 0.2;
 const MAX_ZOOM = 2.5;
+const SESSION_COUNTER_LABELS = {
+  video_frames: "Кадри відео",
+  video_buffers: "Відеобуфери",
+  audio_buffers: "Аудіобуфери",
+  shm_drops: "Відкинуто при записі в SHM",
+  shm_skipped: "Пропущено під час читання SHM",
+  startup_drops: "Пропущено при старті відтворення",
+  late_drops: "Відкинуто через запізнення",
+  capture_discontinuities: "Розриви під час захоплення",
+  signal_losses: "Втрати сигналу",
+};
+const sessionNumber = new Intl.NumberFormat("uk-UA");
+const sessionTime = new Intl.DateTimeFormat("uk-UA", { dateStyle: "short", timeStyle: "medium" });
 
 /** Make a plain element, keeping server content out of HTML and CSS strings. */
 function element(tag, label = "", className = "") {
@@ -62,12 +75,13 @@ export function initializeGraph({ request, role, notify }) {
     bank: $("node-bank"), inputBank: $("node-bank-input"), outputBank: $("node-bank-output"), reload: $("graph-reload"),
     runtime: $("graph-runtime"), dialog: $("graph-dialog"), remove: $("graph-node-delete"),
     zoomIn: $("graph-zoom-in"), zoomOut: $("graph-zoom-out"), zoomReset: $("graph-zoom-reset"), zoomFit: $("graph-zoom-fit"),
-    form: $("graph-form"), type: $("graph-type"), name: $("graph-name"), enabled: $("graph-enabled"),
-    x: $("graph-x"), y: $("graph-y"), settings: $("graph-settings"), connections: $("graph-connections"),
+    form: $("graph-form"), name: $("graph-name"), settings: $("graph-settings"), connections: $("graph-connections"),
     moduleSettings: $("graph-module-settings"), jsonSettings: $("graph-json-settings"),
     formError: $("graph-form-error"), save: $("graph-save"), close: $("graph-dialog-close"),
     logDialog: $("graph-log-dialog"), logTitle: $("graph-log-title"), logLines: $("graph-log-lines"),
     logError: $("graph-log-error"), logRefresh: $("graph-log-refresh"), logClose: $("graph-log-close"),
+    infoDialog: $("graph-info-dialog"), infoTitle: $("graph-info-title"), infoFields: $("graph-info-fields"),
+    infoNotice: $("graph-info-notice"), infoError: $("graph-info-error"), infoClose: $("graph-info-close"),
   };
   const canEdit = role === "admin" || role === "operator";
   let nodes = new Map();
@@ -81,6 +95,7 @@ export function initializeGraph({ request, role, notify }) {
   let offset = { x: 20, y: 20 };
   let selection = null;
   let editBase = null;
+  let formPlacement = null;
   let drag = null;
   let bankDrag = null;
   let wire = null;
@@ -88,6 +103,7 @@ export function initializeGraph({ request, role, notify }) {
   let zoom = 1;
   let formBusy = false;
   let logView = null;
+  let infoView = null;
   let moduleController = null;
   let formNodeId = null;
   let settingsRevision = 0;
@@ -141,14 +157,10 @@ export function initializeGraph({ request, role, notify }) {
       card.status.textContent = runtimeReady ? `${STATUS[state] ?? state}${worker?.restart_pending ? " · Очікує відновлення" : ""}` : "Статус недоступний";
       card.status.title = worker?.error?.message ?? card.status.textContent;
       card.dot.title = card.status.textContent;
-      const media = mediaReadout(worker?.video_caps ?? worker?.status?.metrics?.video_caps,
-        worker?.audio_caps ?? worker?.status?.metrics?.audio_caps);
-      card.media.textContent = runtimeReady && state === "running" ? media : "";
-      card.media.hidden = !card.media.textContent;
       card.edit.title = editable(config) ? "Налаштувати" : "Переглянути";
       card.edit.setAttribute("aria-label", card.edit.title);
       card.header.classList.toggle("can-move", editable(config));
-      card.start.disabled = !editable(config) || !config.enabled || active || Boolean(drag);
+      card.start.disabled = !editable(config) || active || Boolean(drag);
       card.stop.disabled = !runtimeReady || pending === "stop" || (!active && state !== "error");
       card.controls?.updateVisibility?.(!document.hidden && !$("workspace-view").hidden);
       for (const port of card.ports) {
@@ -160,19 +172,6 @@ export function initializeGraph({ request, role, notify }) {
         if (port.direction === "output") port.button.setAttribute("aria-pressed", String(selection?.id === id && selection.portId === port.id));
       }
     }
-  }
-
-  /** Display the negotiated video cadence and embedded audio count without dumping raw caps. */
-  function mediaReadout(video, audio) {
-    const width = /\bwidth=\(int\)(\d+)/.exec(video ?? "")?.[1];
-    const height = /\bheight=\(int\)(\d+)/.exec(video ?? "")?.[1];
-    const fps = /\bframerate=\(fraction\)(\d+)\/(\d+)/.exec(video ?? "");
-    const scanMode = /\binterlace-mode=\(string\)([a-z-]+)/.exec(video ?? "")?.[1];
-    const scan = { interleaved: "i", progressive: "p" }[scanMode] ?? "";
-    const channels = /\bchannels=\(int\)(\d+)/.exec(audio ?? "")?.[1];
-    const cadence = fps && (fps[2] === "1" ? fps[1] : `${fps[1]}/${fps[2]}`);
-    return [width && height && `${width}×${height}${scan}${cadence ? ` · ${cadence} кадр/с` : ""}`,
-      channels && `PCM · ${channels} кан.`].filter(Boolean).join(" / ");
   }
 
   /** Display config and module diagnostics from the latest server snapshot. */
@@ -366,9 +365,7 @@ export function initializeGraph({ request, role, notify }) {
       name.title = config.name;
       const status = element("p", "", "graph-card-status small-text");
       const body = element("div", "", "graph-card-body");
-      const media = element("p", "", "graph-card-media muted");
-      media.hidden = true;
-      body.append(element("span", module?.name ?? `${config.type} · Модуль недоступний`, "muted graph-card-type"), status, media);
+      body.append(element("span", module?.name ?? `${config.type} · Модуль недоступний`, "muted graph-card-type"), status);
       const controlsHost = element("div", "", "graph-card-module");
       const portList = element("div", "", "graph-card-ports");
       const actions = element("div", "", "graph-card-actions");
@@ -377,10 +374,11 @@ export function initializeGraph({ request, role, notify }) {
       const stop = iconButton("■", "Зупинити", () => lifecycle(config, "stop"));
       start.hidden = stop.hidden = !canEdit;
       actions.append(start, stop, edit);
+      actions.append(iconButton("ⓘ", "Інфо", () => openNodeInfo(config)));
       if (canEdit) actions.append(iconButton("≡", "Журнал", () => openNodeLog(config)));
       header.append(dot, name, actions);
       root.append(header, controlsHost, body, portList);
-      const card = { root, header, dot, status, media, portList, edit, start, stop, config, module, ports: [], anchors: new Map() };
+      const card = { root, header, dot, status, portList, edit, start, stop, config, module, ports: [], anchors: new Map() };
       cards.set(config.id, card);
       renderPorts(card, config, module);
       header.addEventListener("pointerdown", (event) => beginDrag(event, config, card));
@@ -474,7 +472,6 @@ export function initializeGraph({ request, role, notify }) {
           cursor = page.next_offset;
         } while (cursor !== null);
         workers = current;
-        void showModuleStatus(moduleController, editBase?.id);
         runtimeReady = true;
         ui.runtime.hidden = true;
       } catch (failure) {
@@ -486,20 +483,6 @@ export function initializeGraph({ request, role, notify }) {
         paintControls();
         if (drag && !editable(drag.config)) cancelDrag();
       }
-    }
-  }
-
-  /** Deliver the selected node's detailed status only to its still-open form. */
-  async function showModuleStatus(controller, id) {
-    if (!controller || !id) return;
-    const summary = workers.get(id);
-    if (!summary?.process_alive) {
-      controller.updateStatus(null);
-      return;
-    }
-    const detail = await request(`/api/nodes/${id}/status`, { signal: AbortSignal.timeout(7000) }).catch(() => null);
-    if (controller === moduleController && ui.dialog.open && detail?.status?.instance_id === workers.get(id)?.instance_id) {
-      controller.updateStatus(detail);
     }
   }
 
@@ -534,9 +517,76 @@ export function initializeGraph({ request, role, notify }) {
     }
   }
 
+  /** Open the latest manual session for this node, including a finished session. */
+  function openNodeInfo(config) {
+    infoView = { id: config.id, loading: false, controller: new AbortController() };
+    ui.infoTitle.textContent = `Статистика сесії · ${config.name}`;
+    ui.infoNotice.textContent = "Завантаження…";
+    ui.infoNotice.hidden = false;
+    ui.infoFields.replaceChildren();
+    showError(ui.infoError);
+    ui.infoDialog.showModal();
+    void loadNodeInfo();
+  }
+
+  /** Render elapsed time as hours, minutes, and seconds, even for multi-day runs. */
+  function formatElapsed(seconds) {
+    return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+      .map((part) => String(part).padStart(2, "0")).join(":");
+  }
+
+  /** Show counters and timings from the supervisor without exposing raw caps or IDs. */
+  function paintNodeInfo(detail) {
+    const session = detail.session;
+    ui.infoNotice.hidden = Boolean(session);
+    ui.infoNotice.textContent = session ? "" : "Для цієї ноди ще немає статистики сесії.";
+    const rows = [["Стан", STATUS[detail.state] ?? detail.state]];
+    if (session) {
+      rows.push(["Початок", sessionTime.format(new Date(session.started_at))],
+        ["Тривалість сесії", formatElapsed(session.elapsed_seconds)],
+        ["Перезапуски", sessionNumber.format(session.restarts)]);
+      if (session.ended_at) rows.push(["Завершення", sessionTime.format(new Date(session.ended_at))]);
+      if (detail.restart_count !== session.restarts) rows.push(["Спроби перезапуску", sessionNumber.format(detail.restart_count)]);
+      if (detail.restart_pending) rows.push(["Відновлення", "Очікує повторного запуску"]);
+      if (Number.isInteger(detail.last_exit_code)) rows.push(["Останній код завершення", detail.last_exit_code]);
+      for (const [key, label] of Object.entries(SESSION_COUNTER_LABELS)) {
+        const value = session.counters[key];
+        if (Number.isFinite(value)) rows.push([label, sessionNumber.format(value)]);
+      }
+      const delay = detail.status?.metrics?.playout_delay_ms;
+      if (Number.isFinite(delay)) rows.push(["Буфер відтворення", `${sessionNumber.format(delay)} мс`]);
+    }
+    if (detail.status?.error?.message) rows.push(["Остання помилка", detail.status.error.message]);
+    const contents = document.createDocumentFragment();
+    for (const [label, value] of rows) contents.append(element("dt", label), element("dd", String(value)));
+    ui.infoFields.replaceChildren(contents);
+  }
+
+  /** Poll only the open info dialog and abandon any result from a closed view. */
+  async function loadNodeInfo() {
+    const view = infoView;
+    if (!view || !ui.infoDialog.open || view.loading || document.hidden) return;
+    view.loading = true;
+    try {
+      const detail = await request(`/api/nodes/${view.id}/status`, {
+        signal: AbortSignal.any([view.controller.signal, AbortSignal.timeout(7000)]),
+      });
+      if (infoView !== view || !ui.infoDialog.open) return;
+      paintNodeInfo(detail);
+      showError(ui.infoError);
+    } catch (failure) {
+      if (infoView === view && ui.infoDialog.open) {
+        ui.infoNotice.hidden = true;
+        showError(ui.infoError, failureText(failure));
+      }
+    } finally {
+      view.loading = false;
+    }
+  }
+
   /** Schedule the next status poll only after the current one finishes. */
   async function pollLoop() {
-    try { await Promise.all([pollWorkers(), loadNodeLog()]); }
+    try { await Promise.all([pollWorkers(), loadNodeLog(), loadNodeInfo()]); }
     finally { setTimeout(pollLoop, 2500); }
   }
 
@@ -845,37 +895,32 @@ export function initializeGraph({ request, role, notify }) {
   function openForm(config = null, placement = null) {
     if (graphBusy || drag || wire || bankDrag || ui.dialog.open || (!config && (!canCreate() || !modules.has(placement?.type)))) return;
     editBase = config;
+    formPlacement = placement;
     formNodeId = config?.id ?? nodeId();
     const readOnly = Boolean(config && !editable(config));
     $("graph-dialog-title").textContent = config ? (readOnly ? "Конфігурація ноди" : "Налаштування ноди") : "Додати ноду";
     const type = config?.type ?? placement.type;
-    ui.type.replaceChildren(new Option(modules.get(type)?.name ?? type, type));
-    ui.type.disabled = true;
-    ui.name.value = config?.name ?? modules.get(ui.type.value)?.name ?? "";
-    ui.enabled.checked = config?.enabled ?? true;
-    ui.x.value = (config?.position ?? placement.position).x;
-    ui.y.value = (config?.position ?? placement.position).y;
+    ui.name.value = config?.name ?? modules.get(type)?.name ?? "";
     ui.settings.value = JSON.stringify(config?.settings ?? {}, null, 2);
-    const inputs = (modules.get(ui.type.value)?.ports ?? []).filter((port) => port.direction === "input");
+    const inputs = (modules.get(type)?.ports ?? []).filter((port) => port.direction === "input");
     if (config) {
       for (const id of Object.keys(config.connections)) {
         if (!inputs.some((port) => port.id === id)) inputs.push({ id, name: id });
       }
     }
     connectionFields(config ?? { connections: {} }, inputs, readOnly);
-    for (const field of [ui.name, ui.enabled, ui.x, ui.y, ui.settings]) field.disabled = readOnly;
+    for (const field of [ui.name, ui.settings]) field.disabled = readOnly;
     ui.save.hidden = readOnly;
     ui.remove.hidden = !config || readOnly;
     showError(ui.formError);
     ui.dialog.showModal();
     paintControls();
-    void showModuleSettings(config, readOnly);
+    void showModuleSettings(config, type, readOnly);
   }
 
   /** Load a release module's form for this open dialog, keeping JSON as a fallback. */
-  async function showModuleSettings(config, readOnly) {
+  async function showModuleSettings(config, type, readOnly) {
     const revision = ++settingsRevision;
-    const type = ui.type.value;
     const module = modules.get(type);
     const initialJSON = ui.settings.value;
     moduleController?.unmount();
@@ -894,7 +939,6 @@ export function initializeGraph({ request, role, notify }) {
       ui.moduleSettings.replaceChildren(container);
       ui.jsonSettings.hidden = true;
       moduleController = controller;
-      void showModuleStatus(controller, config?.id);
       let capabilities = null;
       if (module.requirements.capabilities.some(({ provider }) => provider === "decklink")) {
         capabilities = await request("/api/hardware/decklink-capabilities", { signal: AbortSignal.timeout(7000) }).catch(() => null);
@@ -913,8 +957,9 @@ export function initializeGraph({ request, role, notify }) {
     ui.save.disabled = ui.close.disabled = ui.remove.disabled = true;
     showError(ui.formError);
     try {
-      const manifest = modules.get(ui.type.value);
-      const draft = editBase ?? { schema_version: 1, id: formNodeId, type: manifest.type, settings_version: manifest.settings_version, secret_refs: {} };
+      const manifest = modules.get(editBase?.type ?? formPlacement.type);
+      const draft = editBase ?? { schema_version: 1, id: formNodeId, type: manifest.type,
+        settings_version: manifest.settings_version, position: formPlacement.position, secret_refs: {} };
       let settings;
       if (moduleController) settings = moduleController.readSettings();
       else {
@@ -928,7 +973,7 @@ export function initializeGraph({ request, role, notify }) {
         const [source_node_id, source_port_id] = JSON.parse(source.value);
         connections[source.dataset.portId] = { source_node_id, source_port_id };
       }
-      await saveConfig({ ...draft, name: ui.name.value.trim(), enabled: ui.enabled.checked, position: { x: ui.x.valueAsNumber, y: ui.y.valueAsNumber }, settings, connections }, editBase);
+      await saveConfig({ ...draft, name: ui.name.value.trim(), settings, connections }, editBase);
       ui.dialog.close();
     } catch (failure) {
       showError(ui.formError, failureText(failure));
@@ -966,7 +1011,7 @@ export function initializeGraph({ request, role, notify }) {
 
   /** Cancel a pending route gesture without modifying a consumer config. */
   function escapeGraph(event) {
-    if (event.key !== "Escape" || ui.dialog.open || ui.logDialog.open) return;
+    if (event.key !== "Escape" || ui.dialog.open || ui.logDialog.open || ui.infoDialog.open) return;
     cancelBankDrag();
     cancelWire();
     cancelDrag();
@@ -994,6 +1039,12 @@ export function initializeGraph({ request, role, notify }) {
   ui.logClose.addEventListener("click", () => ui.logDialog.close());
   ui.logRefresh.addEventListener("click", loadNodeLog);
   ui.logDialog.addEventListener("close", () => { logView = null; });
+  ui.infoClose.addEventListener("click", () => ui.infoDialog.close());
+  ui.infoDialog.addEventListener("close", () => {
+    if (ui.infoDialog.open) return;
+    infoView?.controller.abort();
+    infoView = null;
+  });
   ui.dialog.addEventListener("cancel", (event) => { if (formBusy) event.preventDefault(); });
   ui.dialog.addEventListener("close", () => {
     settingsRevision += 1;

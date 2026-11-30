@@ -96,16 +96,19 @@
       <button type="button" class="button subtle" id="graph-log-close">Закрити</button>
     </div>
   </dialog>
+  <dialog id="graph-info-dialog" aria-labelledby="graph-info-title">
+    <div class="dialog-heading"><h2 id="graph-info-title">Статистика сесії</h2></div>
+    <p class="muted" id="graph-info-notice" role="status"></p>
+    <p class="form-error" id="graph-info-error" role="alert" hidden></p>
+    <dl id="graph-info-fields" class="graph-info-fields"></dl>
+    <div class="dialog-actions">
+      <button type="button" class="button subtle" id="graph-info-close">Закрити</button>
+    </div>
+  </dialog>
   <dialog id="graph-dialog" aria-labelledby="graph-dialog-title">
     <form id="graph-form">
       <div class="dialog-heading"><h2 id="graph-dialog-title">Нода</h2></div>
-      <label id="graph-type-label" for="graph-type">Тип ноди</label><select id="graph-type"></select>
       <label for="graph-name">Назва</label><input id="graph-name" maxlength="100" required>
-      <label class="checkbox-label"><input type="checkbox" id="graph-enabled">Дозволити ручний запуск</label>
-      <div class="graph-position-fields">
-        <label for="graph-x">Координата X<input type="number" id="graph-x" step="any" required></label>
-        <label for="graph-y">Координата Y<input type="number" id="graph-y" step="any" required></label>
-      </div>
       <div id="graph-connections"></div>
       <div id="graph-module-settings"></div>
       <div id="graph-json-settings">

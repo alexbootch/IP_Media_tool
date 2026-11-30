@@ -31,6 +31,10 @@ STOP_TIMEOUT = 8
 EXIT_GRACE = 2
 LOG_NODE_LIMIT = 128
 LOG_EVENT_LIMIT = 24
+SESSION_COUNTERS = (
+    "video_frames", "video_buffers", "audio_buffers", "shm_drops", "shm_skipped",
+    "startup_drops", "late_drops", "capture_discontinuities", "signal_losses",
+)
 LOGGER = logging.getLogger("ip-media-tool.runtime")
 
 
@@ -52,6 +56,13 @@ class WorkerEntry:
     spawned_at: float = 0
     leases: list = field(default_factory=list)
     last_exit_code: int | None = None
+    session_started_at: str | None = None
+    session_started_clock: float = 0
+    session_ended_at: str | None = None
+    session_ended_clock: float | None = None
+    spawn_count: int = 0
+    session_counters: dict = field(default_factory=dict)
+    worker_counters: dict = field(default_factory=dict)
     failure_reason: str | None = None
     launch_stage: str = "config"
     media_pending: dict = field(default_factory=dict)
@@ -76,7 +87,7 @@ class Supervisor:
         self.events = OrderedDict()
         self.node_logs = NodeLogs(log_dir) if log_dir is not None else None
 
-    def snapshot(self, node_id=None):
+    def snapshot(self, node_id=None, *, include_session=False):
         """Report absent workers as stopped without inventing an instance UUID."""
         if node_id is not None:
             canonical_id(node_id)
@@ -84,8 +95,36 @@ class Supervisor:
             if entry is None:
                 return {"node_id": node_id, "state": "stopped", "status": None, "process_alive": False, "restart_pending": False, "restart_count": 0}
             alive = entry.process is not None and entry.process.returncode is None
-            return {"node_id": node_id, "state": entry.status["state"], "status": copy.deepcopy(entry.status), "process_alive": alive, "restart_pending": entry.desired_running and entry.restart_task is not None and not entry.restart_task.done(), "restart_count": entry.restart_count, "last_exit_code": entry.last_exit_code}
+            result = {"node_id": node_id, "state": entry.status["state"], "status": copy.deepcopy(entry.status), "process_alive": alive, "restart_pending": entry.desired_running and entry.restart_task is not None and not entry.restart_task.done(), "restart_count": entry.restart_count, "last_exit_code": entry.last_exit_code}
+            if include_session and entry.session_started_at is not None:
+                end = entry.session_ended_clock if entry.session_ended_clock is not None else time.monotonic()
+                result["session"] = {
+                    "started_at": entry.session_started_at, "ended_at": entry.session_ended_at,
+                    "elapsed_seconds": max(0, int(end - entry.session_started_clock)),
+                    "restarts": max(0, entry.spawn_count - 1),
+                    "counters": dict(entry.session_counters),
+                }
+            return result
         return {"workers": [self.snapshot(key) for key in self.entries], "application_revision": self.root.name, "autostart": False}
+
+    @staticmethod
+    def _record_session_counters(entry, metrics):
+        """Accumulate known worker counters across heartbeats and process restarts."""
+        for key in SESSION_COUNTERS:
+            value = metrics.get(key)
+            if type(value) is not int or value < 0:
+                continue
+            previous = entry.worker_counters.get(key, 0)
+            delta = value - previous if value >= previous else value
+            entry.session_counters[key] = entry.session_counters.get(key, 0) + delta
+            entry.worker_counters[key] = value
+
+    @staticmethod
+    def _end_session(entry):
+        """Freeze elapsed time once the route stops or exhausts recovery."""
+        if entry.session_started_at is not None and entry.session_ended_at is None:
+            entry.session_ended_clock = time.monotonic()
+            entry.session_ended_at = utc_now()
 
     def _lock_for(self, node_id):
         """Serialize one node without blocking stop commands for unrelated workers."""
@@ -134,17 +173,13 @@ class Supervisor:
                 summary = self.snapshot(key)
                 status = summary.pop("status")
                 summary.update({name: status[name] for name in ("instance_id", "config_revision", "status_revision", "updated_at", "error")})
-                for field in ("video_caps", "audio_caps"):
-                    caps = status["metrics"].get(field)
-                    if isinstance(caps, str):
-                        summary[field] = caps[:256]
                 if summary["error"] is not None:
                     summary["error_message_truncated"] = len(summary["error"]["message"]) > 256
                     summary["error"] = {**summary["error"], "message": summary["error"]["message"][:256]}
                 workers.append(summary)
             return {"workers": workers, "next_offset": offset + 16 if offset + 16 < len(keys) else None, "application_revision": self.root.name, "autostart": False}
         if operation == "status":
-            return self.snapshot(arguments["node_id"])
+            return self.snapshot(arguments["node_id"], include_session=True)
         if operation == "preview_source":
             node_id = canonical_id(arguments["node_id"])
             entry = self.entries.get(node_id)
@@ -187,8 +222,6 @@ class Supervisor:
                     if existing.config["revision"] != config["revision"]:
                         raise ConfigError("revision_conflict", "Stop the applied revision before starting a new one.", 409)
                     return self.snapshot(node_id)
-                if not config["enabled"]:
-                    raise ConfigError("invalid_config", "Node is disabled; enable it explicitly before starting.", 409)
                 entry = WorkerEntry(config=config)
                 self.launch_tasks[node_id] = asyncio.current_task()
                 self._log(entry, "worker.start_requested")
@@ -199,7 +232,11 @@ class Supervisor:
                 except BaseException as error:
                     entry.desired_running = False
                     self._release(entry)
-                    self.entries.pop(node_id, None)
+                    if self.entries.get(node_id) is entry:
+                        if existing is None:
+                            self.entries.pop(node_id)
+                        else:
+                            self.entries[node_id] = existing
                     if not isinstance(error, asyncio.CancelledError):
                         self._log(entry, "worker.start_failed", error=self._launch_error(error, entry.launch_stage))
                     raise
@@ -397,6 +434,7 @@ class Supervisor:
         entry.instance_id = str(uuid4())
         entry.last_worker_revision = 0
         entry.spawned_at = entry.last_seen = time.monotonic()
+        entry.worker_counters.clear()
         entry.failure_reason = None
         entry.media_pending.clear()
         entry.media_changed = asyncio.Event()
@@ -415,6 +453,10 @@ class Supervisor:
             await write_frame(entry.writer, bootstrap)
             await self._command(entry, "start")
             self._seed_subscriptions(entry)
+            if entry.session_started_at is None:
+                entry.session_started_clock = entry.spawned_at
+                entry.session_started_at = entry.status["updated_at"]
+            entry.spawn_count += 1
             entry.watcher = asyncio.create_task(self._watch(entry, reader))
             self._log(entry, "worker.spawned")
         except BaseException:
@@ -540,6 +582,7 @@ class Supervisor:
             if (previous == "running" and state in {"waiting_source", "waiting_signal"}) or state in {"error", "stopping", "stopped"}:
                 self._revoke_media(entry)
             entry.status = status
+            self._record_session_counters(entry, status["metrics"])
             entry.last_worker_revision = status["status_revision"]
             entry.last_seen = time.monotonic()
             if state != previous:
@@ -613,6 +656,7 @@ class Supervisor:
                 self._log(entry, "worker.recovery_scheduled")
             else:
                 entry.desired_running = False
+                self._end_session(entry)
 
     def _terminal(self, entry, state, error):
         """Record a final supervisor observation after the worker channel has ended."""
@@ -637,6 +681,7 @@ class Supervisor:
             except asyncio.CancelledError:
                 self._release(entry)
                 entry.desired_running = False
+                self._end_session(entry)
                 raise
             except Exception as error:
                 self._release(entry)
@@ -644,6 +689,7 @@ class Supervisor:
                 failure = self._launch_error(error, entry.launch_stage)
                 self._log(entry, "worker.recovery_failed", error=failure)
                 self._terminal(entry, "error", {"code": "dependency_unavailable", "message": failure["message"], "retryable": False})
+                self._end_session(entry)
 
     @staticmethod
     def _signal(process, value):
@@ -682,6 +728,7 @@ class Supervisor:
             entry.restart_task.cancel()
         if entry.process is None:
             self._release(entry)
+            self._end_session(entry)
             if entry.status["state"] == "error":
                 self._terminal(entry, "stopped", None)
             return

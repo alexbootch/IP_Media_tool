@@ -42,7 +42,7 @@ UI одержує config/status/capabilities через API оболонки. В
 
 Координати зберігаються у `position`; з’єднання лише у конфігу споживача: local input port → source node UUID + source output port. Один input port має одне джерело; кілька споживачів можуть посилатися на один output. Відсутнє джерело є unresolved connection, а не причиною стерти посилання. Один config writer застосовує optimistic revision check та atomic write; runtime не змінює config сам.
 
-`enabled` дозволяє ручний запуск, але не означає autostart. Збережений config, bootstrap та update не запускають медіамаршрут. Незбережені PID, live caps, SHM endpoints, counters і стан процесу належать snapshot, не config. Secrets у `settings` заборонені: поля протоколу посилаються на ключі `secret_refs`, секрет дозволяє SDK лише авторизованому worker.
+Ручний запуск доступний за правами користувача й перевірками runtime. Поле `enabled` у старих конфігах допускається для сумісності. Збереження, bootstrap і update не запускають медіамаршрути. PID, live caps, SHM endpoints, лічильники й стан процесу належать snapshot. Поля протоколу посилаються на ключі `secret_refs`; SDK видає секрет лише авторизованому worker.
 
 ## Lifecycle, ресурси та помилки
 

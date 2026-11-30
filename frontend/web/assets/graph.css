@@ -112,7 +112,6 @@
 .graph-card-status { margin: 4px 0 0; overflow-wrap: anywhere; font-size: 11px; }
 .graph-card-status[data-state="running"] { color: var(--accent); }
 .graph-card-status[data-state="error"] { color: var(--danger); }
-.graph-card-media { margin: 4px 0 0; font-size: 11px; overflow-wrap: anywhere; }
 .graph-card-ports { display: grid; grid-template-columns: 1fr 1fr; }
 .graph-port-row { position: relative; min-height: 32px; padding: 7px 11px; border-top: 1px solid var(--line); font-size: 11px; }
 .graph-port-row[data-direction="output"] { grid-column: 2; text-align: end; }
@@ -162,12 +161,15 @@
     border-radius: 6px;
   }
 }
-.graph-position-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 #graph-dialog { max-height: 90vh; overflow: auto; }
 #graph-connections label, #graph-connections select { display: block; width: 100%; }
 #graph-settings { width: 100%; resize: vertical; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; font-family: monospace; }
 #graph-module-settings { --node-field-gap: 0.5rem; }
 #graph-log-dialog { width: min(720px, calc(100% - 2rem)); }
+#graph-info-dialog { width: min(520px, calc(100% - 2rem)); max-height: 88vh; overflow: auto; }
+.graph-info-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 9px 16px; }
+.graph-info-fields dt { color: var(--muted, #91a0b4); }
+.graph-info-fields dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 #graph-log-lines {
   max-height: 55vh;
   overflow: auto;

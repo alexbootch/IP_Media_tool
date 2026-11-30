@@ -1,4 +1,4 @@
-"""Read-only Linux acceptance of three running SDI nodes wired as a hardware loopback."""
+"""Linux acceptance for an SDI hardware loopback, with optional marker setup."""
 
 import argparse
 from fractions import Fraction
@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 import time
 
+from converter.config.validation import ConfigError, canonical_id, read_json
 from converter.runtime.client import RuntimeClient
 
 
@@ -78,6 +79,25 @@ def check_route(client, node_ids, pairs, deadline, budget_ns):
     print("Physical SDI loopback A/V acceptance passed")
 
 
+def configure_markers(client, node_dir, node_ids, enabled):
+    """Set the diagnostic on the two stopped inputs through the runtime config writer."""
+    changes = []
+    for node_id in node_ids:
+        canonical_id(node_id)
+        config = read_json(node_dir / f"{node_id}.json")
+        worker = client.call("status", node_id=node_id)
+        if config["id"] != node_id or config["type"] != "sdi-input":
+            raise RuntimeError("Marker setup requires two SDI Input node IDs.")
+        if worker["state"] != "stopped" or worker["process_alive"] or worker["restart_pending"]:
+            raise RuntimeError(f"Stop the input node before configuring markers: {node_id}")
+        if config["settings"].get("measure_av", False) != enabled:
+            revision = config["revision"]
+            config["settings"]["measure_av"] = enabled
+            changes.append((config, revision))
+    for config, revision in changes:
+        client.call("save_config", config={**config, "revision": revision + 1}, expected_revision=revision)
+
+
 def main():
     """Validate options and query the installed release as the runtime service user."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -88,6 +108,8 @@ def main():
     parser.add_argument("--pairs", type=int, default=30)
     parser.add_argument("--timeout", type=int, default=90)
     parser.add_argument("--socket", default="/run/ip-media-tool/runtime.sock")
+    parser.add_argument("--node-dir", type=Path, default=Path("/etc/ip-media-tool/nodes"))
+    parser.add_argument("--configure-markers", choices=("on", "off"), help="Configure the two stopped input nodes and exit.")
     args = parser.parse_args()
     if sys.platform != "linux":
         parser.error("Run on Linux only.")
@@ -97,8 +119,11 @@ def main():
     root = Path(__file__).resolve().parents[1]
     client = RuntimeClient(args.socket, root.name)
     try:
-        check_route(client, node_ids, args.pairs, time.monotonic() + args.timeout, float(1_000_000_000 / args.fps))
-    except RuntimeError as error:
+        if args.configure_markers:
+            configure_markers(client, args.node_dir, (args.source, args.loopback), args.configure_markers == "on")
+        else:
+            check_route(client, node_ids, args.pairs, time.monotonic() + args.timeout, float(1_000_000_000 / args.fps))
+    except (RuntimeError, ConfigError, OSError) as error:
         raise SystemExit(str(error)) from None
 
 

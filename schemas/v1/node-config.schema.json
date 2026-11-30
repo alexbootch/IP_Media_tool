@@ -3,7 +3,7 @@
   "title": "Node instance configuration v1",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version", "id", "type", "revision", "settings_version", "name", "enabled", "position", "settings", "connections", "secret_refs"],
+  "required": ["schema_version", "id", "type", "revision", "settings_version", "name", "position", "settings", "connections", "secret_refs"],
   "properties": {
     "$schema": { "type": "string", "maxLength": 512 },
     "schema_version": { "const": 1 },
@@ -12,7 +12,7 @@
     "revision": { "$ref": "common.schema.json#/$defs/revision" },
     "settings_version": { "$ref": "common.schema.json#/$defs/revision" },
     "name": { "type": "string", "minLength": 1, "maxLength": 100 },
-    "enabled": { "type": "boolean", "description": "Permits explicit start; never grants automatic startup." },
+    "enabled": { "type": "boolean", "deprecated": true, "description": "Accepted for existing configuration files. Manual start follows runtime permissions and preflight." },
     "position": {
       "type": "object", "additionalProperties": false, "required": ["x", "y"],
       "properties": { "x": { "type": "number" }, "y": { "type": "number" } }

@@ -50,7 +50,7 @@ systemd контролює core-сервіси, runtime контролює worke
 
 Остаточне розташування media allocation залежить від реалізації SHM; socket-path не є адресою буфера.
 
-Кожен конфіг ноди містить schema_version, id, type, revision, settings_version, name, enabled, position, settings, connections та secret_refs за схемою v1. Enabled дозволяє ручний запуск, а не autostart. Зміни проходять через одного writer service: schema validation -> revision check -> запис тимчасового файла -> fsync -> atomic replace -> fsync каталогу. Конкурентні зміни відхиляються за revision. Для multi-node операцій потрібні transaction journal і recovery або інший перевірений протокол фіксації; атомарність окремого файла не гарантує атомарність кількох файлів.
+Кожен конфіг ноди містить schema_version, id, type, revision, settings_version, name, position, settings, connections та secret_refs за схемою v1. Runtime приймає `enabled` у старих конфігах для сумісності. Один writer перевіряє схему та ревізію, записує тимчасовий файл, виконує fsync, атомарно підміняє файл і синхронізує каталог. Конкурентні зміни відхиляються за revision. Для multi-node операцій потрібні transaction journal і recovery або інший перевірений протокол фіксації.
 
 Невалідний конфіг ізолюється з діагностикою. Відсутнє джерело зберігається як unresolved connection. Видалення джерела не повинно мовчки стирати посилання у споживачів. Цикли та несумісні порти перевіряються перед запуском. Експорт графа — пакет конфігів, імпорт перевіряє колізії ID.
 

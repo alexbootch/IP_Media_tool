@@ -158,13 +158,12 @@ export function mount(container, { readOnly }) {
   channels.required = true;
   const format = appendField(fields, "Формат PCM",
     selectField([["S32LE", "S32LE"], ["S16LE", "S16LE"]], "S32LE"), { readOnly });
-  const measure = document.createElement("input");
-  measure.type = "checkbox";
-  appendField(fields, "Вимірювати A/V за спалахом та імпульсом", measure, { readOnly });
+  let measureAv;
 
   /** Read the current form without writing the config or changing worker state. */
   function readSettings() {
-    return { persistent_id: port.value, profile: profile.value, audio_channels: Number(channels.value), audio_format: format.value, measure_av: measure.checked };
+    return { persistent_id: port.value, profile: profile.value, audio_channels: Number(channels.value),
+      audio_format: format.value, ...(measureAv === undefined ? {} : { measure_av: measureAv }) };
   }
 
   /** Load the saved capture parameters into an untouched form. */
@@ -172,7 +171,7 @@ export function mount(container, { readOnly }) {
     profile.value = settings.profile ?? DEFAULT_DECKLINK_PROFILE;
     channels.value = String(settings.audio_channels ?? "");
     format.value = settings.audio_format ?? "S32LE";
-    measure.checked = settings.measure_av ?? false;
+    measureAv = settings.measure_av;
   }
   return settingsController(container, fields, { port, direction: "input", readSettings, applySettings });
 }

@@ -123,7 +123,7 @@ class NodeConfigStore:
             if current is not None:
                 self._atomic_write(self.backups, path.name, current)
             self._atomic_write(self.directory, path.name, config)
-            return {"node": config, "diagnostics": isolated + graph_issues, "restart_required": current is not None and any(current[key] != config[key] for key in ("settings", "settings_version", "connections", "secret_refs", "enabled"))}
+            return {"node": config, "diagnostics": isolated + graph_issues, "restart_required": current is not None and any(current[key] != config[key] for key in ("settings", "settings_version", "connections", "secret_refs"))}
 
     def delete(self, node_id, expected_revision):
         """Back up and delete one exact revision; consumer references remain intact."""

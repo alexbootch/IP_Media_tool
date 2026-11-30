@@ -40,15 +40,10 @@ export function updateDeckLinkPorts(select, direction, capabilities, currentId =
   setOptions(select, options, currentId);
 }
 
-/** Keep live caps separate from editable values and release the form on close. */
+/** Isolate the editable draft and release the form on close. */
 export function settingsController(container, fields, { port, direction, readSettings, applySettings }) {
-  const details = document.createElement("p");
-  details.className = "field-help";
-  details.hidden = true;
-  fields.append(details);
   let dirty = false;
   let capabilities;
-  let currentStatus;
 
   /** Preserve edited values if the control plane publishes another snapshot. */
   function markDirty() {
@@ -64,16 +59,6 @@ export function settingsController(container, fields, { port, direction, readSet
       const settings = config?.settings ?? {};
       updateDeckLinkPorts(port, direction, capabilities, settings.persistent_id ?? "");
       applySettings(settings);
-    },
-    /** Render media caps separately from the editable configuration. */
-    updateStatus(worker) {
-      const status = worker?.status;
-      if (currentStatus && status?.instance_id === currentStatus.instance_id &&
-          status.status_revision < currentStatus.status_revision) return;
-      currentStatus = status;
-      const caps = status?.metrics?.video_caps;
-      details.textContent = caps ?? "";
-      details.hidden = !caps;
     },
     /** Update the port choices without resetting this node's draft. */
     updateCapabilities(snapshot) {

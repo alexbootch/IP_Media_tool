@@ -39,7 +39,7 @@ Backup містить лише останню попередню версію, �
 
 GET потребує входу; записи дозволені admin/operator зі стандартними Origin/CSRF перевірками. POST/PUT приймають raw JSON і відхиляють duplicate keys; ліміт web request поки 16 KiB, навіть якщо файловий loader допускає 1 MiB. DELETE також підпорядковується поточній middleware: передати Content-Length, наприклад JSON `{}`. Аудит зберігає node ID/revision/action, не settings.
 
-`enabled=true` не запускає процес. `restart_required` у відповіді update вказує, що змінилися settings/connections/secrets/enabled; зміна координат/назви restart не потребує. Сам restart тут не виконується. Після появи runtime видалення/зміна активної ноди мають проходити погоджений lifecycle, а не безпосередній доступ до файла.
+Ручний запуск залежить від прав і перевірок runtime. `restart_required` у відповіді update вказує, що змінилися settings, connections або secret references. Зміна координат чи назви restart не потребує. Видалення й зміну конфігів виконує runtime writer.
 
 Поточні каталоги plugins містять лише порожні позначення, тому порожній registry очікуваний. Приклади з examples не реєструються як робочі ноди. Серверне приймання запису виконується після додавання першого штатного модуля або окремо через контрольовані Linux fixtures поза production configs.
 

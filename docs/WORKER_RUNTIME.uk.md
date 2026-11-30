@@ -6,7 +6,7 @@
 
 Web service читає config/module metadata і надсилає явні команди до `/run/ip-media-tool/runtime.sock`. Він не створює supervisor у своєму lifespan і не імпортує worker. Runtime `converter.runtime.service` працює окремим systemd service. Worker host `converter.node_sdk.runner` — окремий процес і process group на екземпляр; тільки він імпортує відповідний `worker.py`.
 
-Runtime закріплює Python imports і working directory за реальною release directory, не за змінним current symlink. Мутуючий запит від іншої версії web відхиляється. Перезапуск web не завершує воркери. Перезапуск/аварія runtime завершує попереднє дерево процесів через systemd і не відновлює ноди автоматично. Runtime також не має boot autostart для enabled-конфігів.
+Runtime закріплює Python imports і working directory за реальною release directory. Мутуючий запит від іншої версії web відхиляється. Вебсервіс можна перезапускати окремо від воркерів. Перезапуск або аварія runtime завершує попереднє дерево процесів через systemd. Ноди запускаються вручну.
 
 Дозволений лише довірений plugin code під спільним service UID. Process separation тут забезпечує lifecycle/failure isolation, а не security sandbox між зловмисними plugins. Plugin не запускає detached subprocess/new session: його helpers мають залишатися у worker process group і звільнятися в stop(). Непідконтрольні forks не є підтримуваним plugin API. Systemd `KillMode=control-group` завершує залишки всього дерева при зупинці runtime.
 
@@ -28,7 +28,9 @@ Control RPC — owner-only Unix socket із SO_PEERCRED перевіркою UID
 
 ## Запуск і зупинка
 
-Ручний start потребує enabled=true та точної expected_revision. Runtime перевіряє config/settings/manifest, локальний граф ноди й upstream references, доступність GStreamer factories та обов’язкові capability providers. Невалідний файл іншої незалежної ноди не повинен блокувати цей запуск. Start однієї ноди й stop іншої не мають спільної довгої operation lock.
+Ручний start потребує точної expected_revision. Runtime перевіряє config/settings/manifest, локальний граф ноди й upstream references, доступність GStreamer factories та обов’язкові capability providers. Невалідний файл іншої незалежної ноди не повинен блокувати цей запуск. Start однієї ноди й stop іншої не мають спільної довгої operation lock.
+
+**Інфо** на картці показує стан, початок, тривалість та кінець останньої ручної сесії. Лічильники й кількість перезапусків охоплюють автоматичне відновлення в межах сесії. Runtime тримає їх у пам’яті до нового ручного запуску або перезапуску сервісу.
 
 Node-specific validate_config має завершитися за 5 секунд, start — за 20. Після завершення start без явного readiness воркер залишається waiting_signal/waiting_source. Supervisor вважає startup завислим після 30 секунд, навіть якщо надходять starting heartbeats. Перед spawn dependency preflight обмежений 75 секундами; stop скасовує ще не завершений preflight.
 
@@ -78,7 +80,7 @@ sudo systemctl start ip-media-tool-runtime
 sudo systemctl status ip-media-tool-runtime --no-pager
 ```
 
-Після цього start кожної ноди — окрема дія API/майбутнього graph UI. Наявність unit і enabled config не запускає медіапроцеси. Поки штатних plugins ще немає, runtime може показувати порожній список — це очікувано.
+Після цього запуск кожної ноди виконується окремою дією у графі або через API.
 
 Під час ручного оновлення updater сам зупиняє активні служби перед перемиканням коміту. Після активації він відновлює раніше активні runtime і вебсервіс.
 
