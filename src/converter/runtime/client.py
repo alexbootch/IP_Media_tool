@@ -22,9 +22,10 @@ def receive_exact(connection, length):
 class RuntimeClient:
     """Send explicit commands to a matching release over an owner-only local socket."""
 
-    def __init__(self, path, application_revision):
+    def __init__(self, path, application_revision, *, timeout=90):
         """Configure the socket; do not start or connect to the service automatically."""
         self.path, self.application_revision = str(path), application_revision
+        self.timeout = timeout
 
     def call(self, operation, **arguments):
         """Return a correlated reply; never silently retry a possibly committed command."""
@@ -34,7 +35,7 @@ class RuntimeClient:
         request = {"schema_version": 1, "request_id": request_id, "application_revision": self.application_revision, "operation": operation, "arguments": arguments}
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-                connection.settimeout(90)
+                connection.settimeout(self.timeout)
                 connection.connect(self.path)
                 if peer_credentials(connection)[1] != os.getuid():
                     raise ConfigError("runtime_unavailable", "Runtime socket owner is invalid.", 503)

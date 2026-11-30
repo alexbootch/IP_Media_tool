@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
@@ -15,10 +15,11 @@ from starlette.concurrency import run_in_threadpool
 from converter.security.store import AccessError, IdentityStore
 from converter.hardware.encoder_capabilities import EncoderCapabilityManager
 from converter.hardware.decklink_capabilities import DeckLinkCapabilityManager
-from converter.config.validation import ConfigError, SchemaRegistry, decode_json
+from converter.config.validation import ConfigError, SchemaRegistry, canonical_id, decode_json
 from converter.config.modules import ModuleRegistry
 from converter.config.store import NodeConfigStore
 from converter.runtime.client import RuntimeClient
+from converter.control.preview import BOUNDARY, PreviewPool
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -38,6 +39,18 @@ SCHEMAS = None
 MODULES = None
 NODES = None
 RUNTIME = RuntimeClient(os.environ.get("IP_MEDIA_TOOL_RUNTIME_SOCKET", "/run/ip-media-tool/runtime.sock"), ROOT.name)
+PREVIEWS = PreviewPool(ROOT, RUNTIME.path)
+
+
+class PreviewResponse(StreamingResponse):
+    """Close the MJPEG iterator even when the client disconnects during a send."""
+
+    async def stream_response(self, send):
+        """Release the viewer subscription before the HTTP request finishes."""
+        try:
+            await super().stream_response(send)
+        finally:
+            await self.body_iterator.aclose()
 
 
 @asynccontextmanager
@@ -54,6 +67,7 @@ async def lifespan(application):
     try:
         yield
     finally:
+        await PREVIEWS.close()
         ENCODERS.close()
         DECKLINK.close()
 
@@ -244,6 +258,32 @@ def worker_logs(node_id: str, actor=Depends(node_editor)):
     """Return recent diagnostics for one existing node via the private runtime."""
     NODES.get(node_id)
     return RUNTIME.call("logs", node_id=node_id)
+
+
+@app.get("/api/nodes/{node_id}/preview.mjpg")
+async def node_preview(node_id: str, request: Request, current=Depends(identity)):
+    """Stream the authenticated SDI input preview as multipart in-memory JPEG frames."""
+    config = await run_in_threadpool(NODES.get, node_id)
+    if config["type"] != "sdi-input":
+        raise HTTPException(404, "Прев’ю доступне для SDI Input.")
+
+    async def authorized():
+        """Recheck a long-running stream against session expiry and revocation."""
+        try:
+            await run_in_threadpool(identity, request)
+        except AccessError:
+            return False
+        return True
+
+    return PreviewResponse(PREVIEWS.stream(node_id, authorized),
+                           media_type=f"multipart/x-mixed-replace; boundary={BOUNDARY}",
+                           headers={"X-Accel-Buffering": "no"})
+
+
+@app.get("/api/nodes/{node_id}/preview-levels")
+async def node_preview_levels(node_id: str, current=Depends(identity)):
+    """Return live peak values for an existing preview without subscribing to it."""
+    return PREVIEWS.levels(canonical_id(node_id))
 
 
 @app.post("/api/nodes/{node_id}/start", status_code=202)

@@ -141,6 +141,14 @@ class Supervisor:
             return {"workers": workers, "next_offset": offset + 16 if offset + 16 < len(keys) else None, "application_revision": self.root.name, "autostart": False}
         if operation == "status":
             return self.snapshot(arguments["node_id"])
+        if operation == "preview_source":
+            node_id = canonical_id(arguments["node_id"])
+            entry = self.entries.get(node_id)
+            contract = self.contracts.get((node_id, "out"))
+            if (entry is None or entry.config["type"] != "sdi-input" or not entry.desired_running
+                    or entry.status["state"] != "running" or contract is None):
+                return {"contract": None}
+            return {"contract": contract, "media_root": str(self.media_root)}
         if operation == "logs":
             node_id = canonical_id(arguments["node_id"])
             persisted = []

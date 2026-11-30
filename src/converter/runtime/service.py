@@ -18,7 +18,7 @@ from converter.runtime.supervisor import Supervisor
 
 
 LOGGER = logging.getLogger("ip-media-tool.runtime")
-OPERATIONS = {"start", "stop", "status", "list", "logs", "save_config", "delete_config"}
+OPERATIONS = {"start", "stop", "status", "list", "logs", "preview_source", "save_config", "delete_config"}
 
 
 class RuntimeServer:
@@ -48,7 +48,7 @@ class RuntimeServer:
             if request.get("schema_version") != 1 or not isinstance(requested, str) or requested not in OPERATIONS or not isinstance(arguments, dict):
                 raise ConfigError("invalid_message", "Unsupported runtime request.")
             operation = requested
-            if operation in {"start", "stop", "status", "logs", "delete_config"}:
+            if operation in {"start", "stop", "status", "logs", "preview_source", "delete_config"}:
                 node_id = canonical_id(arguments.get("node_id"))
             elif operation == "save_config" and isinstance(arguments.get("config"), dict):
                 node_id = canonical_id(arguments["config"].get("id"))
@@ -60,7 +60,7 @@ class RuntimeServer:
             result = await asyncio.wait_for(self.supervisor.dispatch(operation, arguments), 85)
             phase = "reply"
             await write_frame(writer, {"schema_version": 1, "request_id": request_id, "ok": True, "result": result})
-            if operation != "logs":
+            if operation not in {"logs", "preview_source"}:
                 LOGGER.info("runtime.command operation=%s request_id=%s", operation, request_id)
         except ConfigError as error:
             if operation in {"start", "stop", "save_config", "delete_config"}:

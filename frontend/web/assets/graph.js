@@ -94,6 +94,7 @@ export function initializeGraph({ request, role, notify }) {
   const moduleStyles = new Set();
   const commands = new Map();
   const cards = new Map();
+  const cardViews = new Map();
   const bankItems = [];
   let cardCapabilities;
   const resize = new ResizeObserver(queueEdges);
@@ -151,6 +152,7 @@ export function initializeGraph({ request, role, notify }) {
       card.start.disabled = !editable(config) || !config.enabled || active || Boolean(drag);
       card.stop.disabled = !runtimeReady || pending === "stop" || (!active && state !== "error");
       card.controls?.updateEditable(editable(config));
+      card.controls?.updateVisibility?.(!document.hidden && !$("workspace-view").hidden);
       for (const port of card.ports) {
         const source = selection && findPort(nodes.get(selection.id), selection.portId, "output");
         const possible = Boolean(port.contractType && editable(config) && source && selection.id !== id && source.contract_type === port.contractType);
@@ -322,17 +324,22 @@ export function initializeGraph({ request, role, notify }) {
     }
   }
 
+  /** Rebuild route handles while leaving the module body and any stream in place. */
+  function renderPorts(card, config, module) {
+    card.portList.replaceChildren();
+    card.ports.length = 0;
+    card.anchors.clear();
+    for (const port of module?.ports ?? []) appendPort(card, config, port);
+    for (const id of Object.keys(config.connections)) {
+      if (!card.anchors.has(`input:${id}`)) appendPort(card, config, { id, name: id, direction: "input" });
+    }
+  }
+
   /** Build cards only when configuration changes, keeping polling non-disruptive. */
   function render() {
     const previousOffset = offset;
     const previousScroll = { x: ui.viewport.scrollLeft, y: ui.viewport.scrollTop };
-    for (const card of cards.values()) {
-      resize.unobserve(card.root);
-      card.controls?.unmount();
-    }
-    cards.clear();
     cardCapabilities = null;
-    ui.cards.replaceChildren();
     offset = { x: 20, y: 20 };
     for (const config of nodes.values()) {
       offset.x = Math.max(offset.x, 20 - drawingCoordinate(config.position.x));
@@ -340,6 +347,17 @@ export function initializeGraph({ request, role, notify }) {
     }
     for (const config of nodes.values()) {
       const module = modules.get(config.type);
+      const previous = cards.get(config.id);
+      if (previous?.config === config && previous.module === module) {
+        positionCard(previous.root, config.position);
+        renderPorts(previous, config, module);
+        continue;
+      }
+      if (previous) {
+        previous.controls?.unmount();
+        resize.unobserve(previous.root);
+        previous.root.remove();
+      }
       const root = element("article", "", "graph-card");
       root.dataset.nodeType = config.type;
       root.dataset.nodeId = config.id;
@@ -365,12 +383,9 @@ export function initializeGraph({ request, role, notify }) {
       if (canEdit) actions.append(iconButton("≡", "Журнал", () => openNodeLog(config)));
       header.append(dot, name, actions);
       root.append(header, controlsHost, body, portList);
-      const card = { root, header, dot, status, media, portList, edit, start, stop, ports: [], anchors: new Map() };
+      const card = { root, header, dot, status, media, portList, edit, start, stop, config, module, ports: [], anchors: new Map() };
       cards.set(config.id, card);
-      for (const port of module?.ports ?? []) appendPort(card, config, port);
-      for (const id of Object.keys(config.connections)) {
-        if (!card.anchors.has(`input:${id}`)) appendPort(card, config, { id, name: id, direction: "input" });
-      }
+      renderPorts(card, config, module);
       header.addEventListener("pointerdown", (event) => beginDrag(event, config, card));
       header.addEventListener("pointermove", moveDrag);
       header.addEventListener("pointerup", finishDrag);
@@ -380,6 +395,14 @@ export function initializeGraph({ request, role, notify }) {
       ui.cards.append(root);
       resize.observe(root);
       void mountCardControls(module, config, card, controlsHost);
+    }
+    for (const [id, card] of cards) {
+      if (nodes.has(id)) continue;
+      card.controls?.unmount();
+      resize.unobserve(card.root);
+      card.root.remove();
+      cards.delete(id);
+      cardViews.delete(id);
     }
     paintControls();
     drawEdges();
@@ -409,7 +432,8 @@ export function initializeGraph({ request, role, notify }) {
       const { mountCard } = await import(moduleAsset(module, "path"));
       if (!mountCard || cards.get(config.id) !== card) return;
       ensureModuleStyle(module);
-      const controller = mountCard(host, { config, saveSettings: async (patch) => {
+      if (!cardViews.has(config.id)) cardViews.set(config.id, {});
+      const controller = mountCard(host, { config, request, viewState: cardViews.get(config.id), saveSettings: async (patch) => {
         if (nodes.get(config.id) !== config || !editable(config) || ui.dialog.open || wire || bankDrag || drag) return false;
         try {
           await saveConfig({ ...config, settings: { ...config.settings, ...patch } }, config);
@@ -421,6 +445,7 @@ export function initializeGraph({ request, role, notify }) {
       } });
       card.controls = controller;
       controller.updateEditable(editable(config));
+      controller.updateVisibility?.(!document.hidden && !$("workspace-view").hidden);
       if (module.requirements.capabilities.some(({ provider }) => provider === "decklink")) {
         cardCapabilities ??= request("/api/hardware/decklink-capabilities", { signal: AbortSignal.timeout(7000) }).catch(() => null);
         const capabilities = await cardCapabilities;
@@ -980,6 +1005,8 @@ export function initializeGraph({ request, role, notify }) {
   ui.viewport.addEventListener("pointercancel", endPan);
   ui.viewport.addEventListener("lostpointercapture", endPan);
   document.addEventListener("keydown", escapeGraph);
+  document.addEventListener("visibilitychange", paintControls);
+  new MutationObserver(paintControls).observe($("workspace-view"), { attributeFilter: ["hidden"] });
   ui.close.addEventListener("click", () => ui.dialog.close());
   ui.remove.addEventListener("click", deleteNode);
   ui.logClose.addEventListener("click", () => ui.logDialog.close());
