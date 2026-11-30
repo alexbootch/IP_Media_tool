@@ -34,9 +34,7 @@ starting / waiting_source / waiting_signal / running / error → stopping → st
 
 ## JavaScript UI
 
-Для коротких налаштувань на картці модуль може експортувати `mountCard(container, { config, saveSettings })`. Controller картки має `updateEditable(allowed)`, `updateCapabilities(snapshot)` і `unmount()`. Метод `saveSettings(patch)` повертає `Promise<boolean>` і зберігає зміни через той самий writer із перевіркою ревізії, що й діалог. Поля активного воркера доступні для перегляду.
-
-Для інтерактивних панелей оболонка картки також передає авторизований `request` і тимчасовий `viewState`. Необов’язковий метод `updateVisibility(visible)` дає змогу призупинити стримінг, коли вкладка або робочий простір приховані. Панель завершує власні запити в `unmount()`.
+Для прев’ю або статистики модуль може експортувати `mountCard(container, { config, request, viewState })`. Оболонка передає авторизований `request` і тимчасовий `viewState`. Необов’язковий метод `updateVisibility(visible)` призупиняє стримінг, коли вкладка або робочий простір приховані. Панель завершує власні запити в `unmount()`. Налаштування зберігаються через форму в діалозі ноди.
 
 `ui.js` експортує `mount(container, context)`. Повернене значення — controller з методами `updateConfig(config)`, `updateStatus(status)`, `updateCapabilities(capabilities)` та `unmount()`. Кожна функція/метод має JSDoc. Context містить node ID і API оболонки; жодного імпорту UI іншої ноди.
 

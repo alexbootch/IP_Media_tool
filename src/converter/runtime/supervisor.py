@@ -16,6 +16,7 @@ import time
 from uuid import uuid4
 
 from converter.config.validation import ConfigError, canonical_id, decode_json
+from converter.hardware.decklink.profile import DEFAULT_PROFILE
 from converter.node_sdk.worker import TRANSITIONS, utc_now
 from converter.node_sdk.media import validate_contract
 from converter.runtime.diagnostics import exception_details
@@ -66,6 +67,7 @@ class Supervisor:
         self.root, self.modules, self.nodes = Path(root).resolve(), modules, nodes
         self.entries = {}
         self.resource_owners = {}
+        self.decklink_lock = asyncio.Lock()
         self.control_locks = {}
         self.launch_tasks = {}
         self.closing = False
@@ -96,11 +98,13 @@ class Supervisor:
             for config in inventory["nodes"]:
                 self.node_logs.prepare(config)
 
-    def _log(self, entry, event_code, *, error=None):
+    def _log(self, entry, event_code, *, error=None, message=None):
         """Retain bounded lifecycle events and mirror them to the system journal."""
         node_id = entry.config["id"]
         event = {"at": utc_now(), "event_code": event_code, "restart_count": entry.restart_count,
                  "exit_code": entry.last_exit_code}
+        if message:
+            event["message"] = message
         if error is not None:
             message = error["message"].encode("utf-8")[:240].decode("utf-8", errors="ignore")
             event.update(error_code=error["code"], message=message)
@@ -282,32 +286,67 @@ class Supervisor:
             raise ConfigError("invalid_config", "DeckLink capabilities need matching resource_bindings.")
         if any(item["required"] and item["provider"] == "decklink" for item in requirements["capabilities"]) and not bindings:
             raise ConfigError("invalid_config", "DeckLink plugins must declare resource_bindings.")
-        leases = []
         if bindings:
-            entry.launch_stage = "decklink_inventory"
-            try:
-                payload = await self._probe([sys.executable, "-m", "converter.hardware.decklink.probe"], self._environment(), 60)
-            except TimeoutError:
-                raise ConfigError("timeout", "DeckLink inventory probe timed out.", 409) from None
-            except ConfigError:
-                raise ConfigError("dependency_unavailable", "DeckLink inventory probe failed. Check the DeckLink panel and service device access.", 409) from None
-            entry.launch_stage = "decklink_reservation"
-            for binding in bindings:
-                resource_id = config["settings"].get(binding["setting"])
-                if not isinstance(resource_id, str) or not resource_id or len(resource_id) > 128:
-                    raise ConfigError("invalid_config", "Resource setting must contain a persistent DeckLink ID.")
-                matches = [port for port in payload.get("ports", []) if port["persistent_id"] == resource_id and port["identity_status"] == "persistent" and port[f"has_{binding['direction']}"]]
-                if len(matches) != 1:
-                    raise ConfigError("hardware_unavailable", "DeckLink identity/direction is missing or ambiguous.", 409)
-                key = "decklink:" + resource_id
-                if any(lease["resource_id"] == resource_id for lease in leases):
-                    raise ConfigError("invalid_config", "One worker cannot request the same DeckLink endpoint twice.")
-                if key in self.resource_owners and self.resource_owners[key] != config["id"]:
-                    raise ConfigError("resource_busy", "DeckLink port is reserved by another node.", 409)
-                leases.append({"provider": "decklink", "resource_id": resource_id, "direction": binding["direction"]})
+            async with self.decklink_lock:
+                await self._reserve_decklink(entry, bindings)
+
+    async def _reserve_decklink(self, entry, bindings):
+        """Apply profile changes before scanning and taking the final port leases."""
+        config = entry.config
+        settings = config["settings"]
+        leases = []
+        entry.launch_stage = "decklink_reservation"
+        for binding in bindings:
+            resource_id = settings.get(binding["setting"])
+            if not isinstance(resource_id, str) or not resource_id or len(resource_id) > 128:
+                raise ConfigError("invalid_config", "Resource setting must contain a persistent DeckLink ID.")
+            key = "decklink:" + resource_id
+            if any(lease["resource_id"] == resource_id for lease in leases):
+                raise ConfigError("invalid_config", "One worker cannot request the same DeckLink endpoint twice.")
+            if key in self.resource_owners and self.resource_owners[key] != config["id"]:
+                raise ConfigError("resource_busy", "DeckLink port is reserved by another node.", 409)
+            leases.append({"provider": "decklink", "resource_id": resource_id, "direction": binding["direction"]})
+
+        if config["type"] in {"sdi-input", "sdi-output"}:
+            profile = settings.get("profile", DEFAULT_PROFILE)
+            if profile != "default":
+                for lease in leases:
+                    await self._apply_decklink_profile(entry, lease["resource_id"], profile)
+
+        entry.launch_stage = "decklink_inventory"
+        try:
+            payload = await self._probe([sys.executable, "-m", "converter.hardware.decklink.probe"], self._environment(), 60)
+        except TimeoutError:
+            raise ConfigError("timeout", "DeckLink inventory probe timed out.", 409) from None
+        except ConfigError:
+            raise ConfigError("dependency_unavailable", "DeckLink inventory probe failed. Check the DeckLink panel and service device access.", 409) from None
+        entry.launch_stage = "decklink_reservation"
+        for lease in leases:
+            matches = [port for port in payload.get("ports", [])
+                       if port["persistent_id"] == lease["resource_id"] and port["identity_status"] == "persistent"
+                       and port[f"has_{lease['direction']}"]]
+            if len(matches) != 1:
+                raise ConfigError("hardware_unavailable", "DeckLink port is unavailable for this direction in the active profile. Refresh the DeckLink inventory and check the selected port.", 409)
         entry.leases = leases
         for lease in leases:
             self.resource_owners["decklink:" + lease["resource_id"]] = config["id"]
+
+    async def _apply_decklink_profile(self, entry, resource_id, profile):
+        """Resolve and activate a profile in an isolated child before either media branch opens."""
+        entry.launch_stage = "decklink_profile"
+        reserved = [key.split(":", 1)[1] for key, owner in self.resource_owners.items()
+                    if owner != entry.config["id"]]
+        arguments = [sys.executable, "-m", "converter.hardware.decklink.profile", resource_id, profile, *reserved]
+        try:
+            response = await self._probe(arguments, self._environment(), 10)
+        except TimeoutError:
+            raise ConfigError("timeout", f"DeckLink profile {profile} could not be applied within the deadline.", 409) from None
+        except ConfigError:
+            raise ConfigError("hardware_unavailable", f"DeckLink profile {profile} could not be verified or applied.", 409) from None
+        if "code" in response:
+            raise ConfigError(response["code"], response["message"], 409)
+        if response["changed"]:
+            self._log(entry, "decklink.profile_applied", message=profile)
 
     @staticmethod
     def _launch_error(error, stage=None):

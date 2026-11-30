@@ -1,19 +1,4 @@
-import { appendField, deckLinkCardControls, selectField, settingsController } from "/assets/node-fields.js";
-
-/** Mount the physical port, SDI mode and pixel format controls on the output card. */
-export function mountCard(container, { config, saveSettings }) {
-  const fields = document.createElement("div");
-  fields.className = "node-sdi-output__card";
-  container.append(fields);
-  const mode = document.createElement("input");
-  mode.value = config.settings.mode;
-  mode.maxLength = 32;
-  appendField(fields, "Режим SDI", mode, { readOnly: true });
-  const format = appendField(fields, "Відео",
-    selectField([["UYVY", "UYVY · 8 біт"], ["v210", "v210 · 10 біт"]], config.settings.video_format ?? "UYVY"), { readOnly: true });
-  return deckLinkCardControls(container, fields, { config, direction: "output", saveSettings,
-    controls: [{ input: mode, key: "mode" }, { input: format, key: "video_format", fallback: "UYVY" }] });
-}
+import { appendField, DEFAULT_DECKLINK_PROFILE, deckLinkProfileField, selectField, settingsController } from "/assets/node-fields.js";
 
 /** Build one SDI playout form and return its settings collector. */
 export function mount(container, { readOnly }) {
@@ -22,6 +7,7 @@ export function mount(container, { readOnly }) {
   container.append(fields);
   const port = appendField(fields, "Порт DeckLink", document.createElement("select"), { readOnly });
   port.required = true;
+  const profile = deckLinkProfileField(fields, readOnly);
   const mode = document.createElement("input");
   mode.placeholder = "1080p25";
   mode.required = true;
@@ -38,11 +24,12 @@ export function mount(container, { readOnly }) {
 
   /** Read the current form without writing the config or changing worker state. */
   function readSettings() {
-    return { persistent_id: port.value, mode: mode.value.trim(), video_format: format.value, playout_delay_ms: delay.valueAsNumber };
+    return { persistent_id: port.value, profile: profile.value, mode: mode.value.trim(), video_format: format.value, playout_delay_ms: delay.valueAsNumber };
   }
 
   /** Load the saved playout parameters into an untouched form. */
   function applySettings(settings) {
+    profile.value = settings.profile ?? DEFAULT_DECKLINK_PROFILE;
     mode.value = settings.mode ?? "";
     format.value = settings.video_format ?? "UYVY";
     delay.value = settings.playout_delay_ms ?? 100;

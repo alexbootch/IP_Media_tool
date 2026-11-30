@@ -20,6 +20,8 @@ systemctl is-active ip-media-tool ip-media-tool-runtime
 
 ## Фізичне підключення
 
+У налаштуваннях SDI Input і SDI Output є **Профіль DeckLink**. Початкове значення — `two-sub-devices-half`; `default` залишає режим драйвера. Runtime застосовує профіль під час запуску ноди, потім заново перевіряє доступність вибраного persistent ID у потрібному напрямку. Якщо вибраний профіль уже активний, сусідні ноди можуть продовжити роботу. Для перемикання профілю зупини потоки у відповідній групі підпристроїв. Якщо після перемикання змінилися доступні порти, онови перелік у панелі DeckLink і вибери потрібний порт. Профіль зберігається драйвером. [Blackmagic DeckLink SDK, розділ Device Profiles](https://documents.blackmagicdesign.com/UserManuals/DeckLinkSDKManual.pdf)
+
 ```text
 Генератор SDI → A · SDI Input ── SHM ──→ B · SDI Output
                                          │

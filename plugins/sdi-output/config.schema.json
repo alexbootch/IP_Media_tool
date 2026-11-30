@@ -8,6 +8,17 @@
     "mode"
   ],
   "properties": {
+    "profile": {
+      "enum": [
+        "default",
+        "one-sub-device-full",
+        "one-sub-device-half",
+        "two-sub-devices-full",
+        "two-sub-devices-half",
+        "four-sub-devices-half"
+      ],
+      "default": "two-sub-devices-half"
+    },
     "persistent_id": {
       "type": "string",
       "pattern": "^(0|[1-9][0-9]{0,9})$"

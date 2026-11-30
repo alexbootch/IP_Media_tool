@@ -19,6 +19,7 @@ LINE_BYTES = 400
 EVENT_LABELS = {
     "node.config_created": "Ноду створено",
     "node.config_updated": "Конфігурацію збережено",
+    "decklink.profile_applied": "Профіль DeckLink застосовано",
     "worker.start_requested": "Запит запуску",
     "worker.start_failed": "Запуск відхилено",
     "worker.spawned": "Воркер запущено",

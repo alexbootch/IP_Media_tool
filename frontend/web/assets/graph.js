@@ -96,7 +96,6 @@ export function initializeGraph({ request, role, notify }) {
   const cards = new Map();
   const cardViews = new Map();
   const bankItems = [];
-  let cardCapabilities;
   const resize = new ResizeObserver(queueEdges);
   resize.observe(ui.viewport);
   if (matchMedia("(max-width: 760px)").matches) ui.bank.open = false;
@@ -151,7 +150,6 @@ export function initializeGraph({ request, role, notify }) {
       card.header.classList.toggle("can-move", editable(config));
       card.start.disabled = !editable(config) || !config.enabled || active || Boolean(drag);
       card.stop.disabled = !runtimeReady || pending === "stop" || (!active && state !== "error");
-      card.controls?.updateEditable(editable(config));
       card.controls?.updateVisibility?.(!document.hidden && !$("workspace-view").hidden);
       for (const port of card.ports) {
         const source = selection && findPort(nodes.get(selection.id), selection.portId, "output");
@@ -339,7 +337,6 @@ export function initializeGraph({ request, role, notify }) {
   function render() {
     const previousOffset = offset;
     const previousScroll = { x: ui.viewport.scrollLeft, y: ui.viewport.scrollTop };
-    cardCapabilities = null;
     offset = { x: 20, y: 20 };
     for (const config of nodes.values()) {
       offset.x = Math.max(offset.x, 20 - drawingCoordinate(config.position.x));
@@ -425,7 +422,7 @@ export function initializeGraph({ request, role, notify }) {
     moduleStyles.add(module.type);
   }
 
-  /** Attach optional inline controls without exposing the graph or worker process to plugins. */
+  /** Attach an optional presentation panel independently of the settings dialog. */
   async function mountCardControls(module, config, card, host) {
     if (!module) return;
     try {
@@ -433,26 +430,11 @@ export function initializeGraph({ request, role, notify }) {
       if (!mountCard || cards.get(config.id) !== card) return;
       ensureModuleStyle(module);
       if (!cardViews.has(config.id)) cardViews.set(config.id, {});
-      const controller = mountCard(host, { config, request, viewState: cardViews.get(config.id), saveSettings: async (patch) => {
-        if (nodes.get(config.id) !== config || !editable(config) || ui.dialog.open || wire || bankDrag || drag) return false;
-        try {
-          await saveConfig({ ...config, settings: { ...config.settings, ...patch } }, config);
-          return true;
-        } catch (failure) {
-          report(failure);
-          return false;
-        }
-      } });
+      const controller = mountCard(host, { config, request, viewState: cardViews.get(config.id) });
       card.controls = controller;
-      controller.updateEditable(editable(config));
       controller.updateVisibility?.(!document.hidden && !$("workspace-view").hidden);
-      if (module.requirements.capabilities.some(({ provider }) => provider === "decklink")) {
-        cardCapabilities ??= request("/api/hardware/decklink-capabilities", { signal: AbortSignal.timeout(7000) }).catch(() => null);
-        const capabilities = await cardCapabilities;
-        if (cards.get(config.id) === card) controller.updateCapabilities(capabilities);
-      }
     } catch {
-      // The settings dialog and native node actions remain available independently of inline controls.
+      // The settings dialog and native node actions remain available independently of the panel.
     }
   }
 

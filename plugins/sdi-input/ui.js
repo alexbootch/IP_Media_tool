@@ -1,24 +1,8 @@
-import { appendField, deckLinkCardControls, selectField, settingsController } from "/assets/node-fields.js";
+import { appendField, DEFAULT_DECKLINK_PROFILE, deckLinkProfileField, selectField, settingsController } from "/assets/node-fields.js";
 
-/** Mount the operator's frequently used SDI capture controls on the graph card. */
-export function mountCard(container, { config, saveSettings, request, viewState }) {
-  const fields = document.createElement("div");
-  fields.className = "node-sdi-input__card";
-  container.append(fields);
-  const channels = appendField(fields, "PCM канали",
-    selectField([["2", "2"], ["8", "8"], ["16", "16"]], String(config.settings.audio_channels)), { readOnly: true });
-  const controls = deckLinkCardControls(container, fields, { config, direction: "input", saveSettings,
-    controls: [{ input: channels, key: "audio_channels", parse: Number }] });
-  const preview = mountPreview(container, { nodeId: config.id, request, viewState });
-  return {
-    ...controls,
-    updateVisibility: preview.updateVisibility,
-    /** Close the stream before detaching the card's controls. */
-    unmount() {
-      preview.unmount();
-      controls.unmount();
-    },
-  };
+/** Mount only the live SDI preview and per-channel meters on the card. */
+export function mountCard(container, { config, request, viewState }) {
+  return mountPreview(container, { nodeId: config.id, request, viewState });
 }
 
 /** Keep one expandable, on-demand MJPEG stream and its channel peaks in the card. */
@@ -167,6 +151,7 @@ export function mount(container, { readOnly }) {
   container.append(fields);
   const port = appendField(fields, "Порт DeckLink", document.createElement("select"), { readOnly });
   port.required = true;
+  const profile = deckLinkProfileField(fields, readOnly);
   const channels = appendField(fields, "Вбудовані аудіоканали",
     selectField([["", "Оберіть кількість каналів"], ["2", "2"], ["8", "8"], ["16", "16"]], ""),
     { readOnly, help: "Вкажи кількість каналів генератора чи джерела SDI." });
@@ -179,11 +164,12 @@ export function mount(container, { readOnly }) {
 
   /** Read the current form without writing the config or changing worker state. */
   function readSettings() {
-    return { persistent_id: port.value, audio_channels: Number(channels.value), audio_format: format.value, measure_av: measure.checked };
+    return { persistent_id: port.value, profile: profile.value, audio_channels: Number(channels.value), audio_format: format.value, measure_av: measure.checked };
   }
 
   /** Load the saved capture parameters into an untouched form. */
   function applySettings(settings) {
+    profile.value = settings.profile ?? DEFAULT_DECKLINK_PROFILE;
     channels.value = String(settings.audio_channels ?? "");
     format.value = settings.audio_format ?? "S32LE";
     measure.checked = settings.measure_av ?? false;

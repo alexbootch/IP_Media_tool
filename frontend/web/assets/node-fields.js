@@ -89,55 +89,20 @@ export function settingsController(container, fields, { port, direction, readSet
   };
 }
 
-/** Bind common DeckLink inline controls to the shell's revision-checked config writer. */
-export function deckLinkCardControls(container, fields, { config, direction, saveSettings, controls }) {
-  const port = appendField(fields, "DeckLink", document.createElement("select"), { readOnly: true });
-  fields.prepend(port.parentElement);
-  updateDeckLinkPorts(port, direction, undefined, config.settings.persistent_id);
-  const bindings = [{ input: port, key: "persistent_id" }, ...controls];
-  let editable = false;
-  let saving = false;
-  let mounted = true;
+export const DEFAULT_DECKLINK_PROFILE = "two-sub-devices-half";
 
-  /** Respect permissions and serialize inline changes through the same graph writer. */
-  function updateEditable(allowed) {
-    editable = allowed;
-    for (const { input } of bindings) input.disabled = !editable || saving;
-  }
+const DECKLINK_PROFILES = [
+  ["default", "default — зберегти поточний профіль"],
+  ["one-sub-device-full", "one-sub-device-full — 1, Full-Duplex"],
+  ["one-sub-device-half", "one-sub-device-half — 1, Half-Duplex"],
+  ["two-sub-devices-full", "two-sub-devices-full — 2, Full-Duplex"],
+  ["two-sub-devices-half", "two-sub-devices-half — 2, Half-Duplex"],
+  ["four-sub-devices-half", "four-sub-devices-half — 4, Half-Duplex"],
+];
 
-  /** Save one field once it changes, reverting the local control on a rejected write. */
-  async function changeField(event) {
-    const input = event.currentTarget;
-    const { key, parse = String, fallback } = bindings.find((binding) => binding.input === input);
-    const saved = config.settings[key] ?? fallback ?? "";
-    const value = parse(input.value.trim());
-    if (input.value.trim() === "" || value === saved || saving || !editable) {
-      input.value = String(saved);
-      return;
-    }
-    saving = true;
-    updateEditable(editable);
-    try {
-      if (!await saveSettings({ [key]: value }) && mounted) input.value = String(saved);
-    } finally {
-      saving = false;
-      if (mounted) updateEditable(editable);
-    }
-  }
-
-  for (const { input } of bindings) input.addEventListener("change", changeField);
-  const controller = {
-    updateEditable,
-    /** Present the supported physical ports for this card's direction. */
-    updateCapabilities(snapshot) {
-      updateDeckLinkPorts(port, direction, snapshot, port.value);
-    },
-    /** Detach only this card's listeners when its revision changes or it is removed. */
-    unmount() {
-      mounted = false;
-      for (const { input } of bindings) input.removeEventListener("change", changeField);
-      container.replaceChildren();
-    },
-  };
-  return controller;
+/** Select the exact driver profile to apply when starting this SDI node. */
+export function deckLinkProfileField(container, readOnly) {
+  return appendField(container, "Профіль DeckLink", selectField(DECKLINK_PROFILES, DEFAULT_DECKLINK_PROFILE), {
+    readOnly, help: "Застосовується під час запуску. Підтримка профілю залежить від плати.",
+  });
 }

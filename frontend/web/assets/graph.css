@@ -113,8 +113,6 @@
 .graph-card-status[data-state="running"] { color: var(--accent); }
 .graph-card-status[data-state="error"] { color: var(--danger); }
 .graph-card-media { margin: 4px 0 0; font-size: 11px; overflow-wrap: anywhere; }
-.graph-card-module label { display: grid; grid-template-columns: 76px minmax(0, 1fr); align-items: center; gap: 7px; font-size: 11px; }
-.graph-card-module select, .graph-card-module input { width: 100%; padding: 3px 5px; min-height: 25px; font-size: 11px; }
 .graph-card-ports { display: grid; grid-template-columns: 1fr 1fr; }
 .graph-port-row { position: relative; min-height: 32px; padding: 7px 11px; border-top: 1px solid var(--line); font-size: 11px; }
 .graph-port-row[data-direction="output"] { grid-column: 2; text-align: end; }
