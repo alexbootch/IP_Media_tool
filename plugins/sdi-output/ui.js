@@ -27,7 +27,8 @@ export function mount(container, { readOnly }) {
     const choices = new Map();
     for (const timing of selected?.output_modes ?? []) {
       for (const nick of timing.gst_modes ?? []) {
-        const cadence = timing.fps_den === 1 ? timing.fps_num : `${timing.fps_num}/${timing.fps_den}`;
+        const fps = timing.fps_num / timing.fps_den;
+        const cadence = Number.isInteger(fps) ? String(fps) : fps.toFixed(2);
         choices.set(nick, `${nick} · ${timing.width} × ${timing.height} · ${cadence} кадр/с`);
       }
     }
