@@ -8,6 +8,9 @@
 | `profile` | Профіль DeckLink. Початкове значення `two-sub-devices-half`. Значення `default` зберігає режим, активний у драйвері |
 | `mode` | Режим `decklinkvideosink` зі списку, який детектор сформував для вибраного вихідного порту. Список відповідає профілю плати на момент сканування |
 | `video_format` | `UYVY` за замовчуванням або `v210` |
+| `deinterlace_method` | Метод GStreamer `deinterlace`. Типове значення `linear`, зокрема для старих конфігів. Застосовується під час перетворення вхідних полів на прогресивні кадри |
 | `playout_delay_ms` | Буфер планування відтворення 0–500 мс, за замовчуванням 100 мс |
+
+Якщо вибраний метод не підтримує вхідний формат або розмір кадру, GStreamer може застосувати інший сумісний метод. [Методи GStreamer deinterlace](https://gstreamer.freedesktop.org/documentation/deinterlace/index.html#deinterlace:method)
 
 [Перевірка на фізичному Linux-сервері](../../docs/SDI_ACCEPTANCE.uk.md)

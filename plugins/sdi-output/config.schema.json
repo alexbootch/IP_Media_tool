@@ -35,6 +35,22 @@
       ],
       "default": "UYVY"
     },
+    "deinterlace_method": {
+      "enum": [
+        "linear",
+        "yadif",
+        "tomsmocomp",
+        "greedyh",
+        "greedyl",
+        "vfir",
+        "linearblend",
+        "scalerbob",
+        "weave",
+        "weavetff",
+        "weavebff"
+      ],
+      "default": "linear"
+    },
     "playout_delay_ms": {
       "type": "integer",
       "minimum": 0,

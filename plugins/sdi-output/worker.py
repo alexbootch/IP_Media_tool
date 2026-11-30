@@ -92,6 +92,7 @@ class Worker(NodeWorker):
         elements = []
         if source_scan == "interleaved":
             deinterlace = make(Gst, "deinterlace")
+            set_enum(deinterlace, "method", self.settings.get("deinterlace_method", "linear"))
             set_enum(deinterlace, "fields", "all")
             # The deinterlacer processes planar 10-bit data but cannot unpack v210.
             if source["format"] == "v210":

@@ -1,5 +1,20 @@
 import { appendField, DEFAULT_DECKLINK_PROFILE, deckLinkProfileField, selectField, settingsController } from "/assets/node-fields.js";
 
+const DEFAULT_DEINTERLACE_METHOD = "linear";
+const DEINTERLACE_METHODS = [
+  ["linear", "linear · лінійна інтерполяція"],
+  ["yadif", "yadif · адаптивний"],
+  ["tomsmocomp", "tomsmocomp · пошук руху"],
+  ["greedyh", "greedyh · розширене виявлення руху"],
+  ["greedyl", "greedyl · просте виявлення руху"],
+  ["vfir", "vfir · вертикальне згладжування"],
+  ["linearblend", "linearblend · змішування в часі"],
+  ["scalerbob", "scalerbob · подвоєння рядків"],
+  ["weave", "weave · поєднання полів"],
+  ["weavetff", "weavetff · поєднання полів, верхнє першим"],
+  ["weavebff", "weavebff · поєднання полів, нижнє першим"],
+];
+
 /** Build one SDI playout form and return its settings collector. */
 export function mount(container, { readOnly }) {
   const fields = document.createElement("div");
@@ -12,6 +27,10 @@ export function mount(container, { readOnly }) {
   mode.required = true;
   const format = appendField(fields, "Формат відео",
     selectField([["UYVY", "UYVY · 8 біт"], ["v210", "v210 · 10 біт"]], "UYVY"), { readOnly });
+  const deinterlaceMethod = appendField(fields, "Метод деінтерлейсу",
+    selectField(DEINTERLACE_METHODS, DEFAULT_DEINTERLACE_METHOD), {
+      readOnly, help: "Застосовується, коли вихід перетворює поля джерела на прогресивні кадри.",
+    });
   const delay = document.createElement("input");
   delay.type = "number";
   delay.min = "0";
@@ -50,7 +69,10 @@ export function mount(container, { readOnly }) {
 
   /** Read the current form without writing the config or changing worker state. */
   function readSettings() {
-    return { persistent_id: port.value, profile: profile.value, mode: mode.value, video_format: format.value, playout_delay_ms: delay.valueAsNumber };
+    return {
+      persistent_id: port.value, profile: profile.value, mode: mode.value, video_format: format.value,
+      deinterlace_method: deinterlaceMethod.value, playout_delay_ms: delay.valueAsNumber,
+    };
   }
 
   /** Load the saved playout parameters into an untouched form. */
@@ -58,6 +80,7 @@ export function mount(container, { readOnly }) {
     profile.value = settings.profile ?? DEFAULT_DECKLINK_PROFILE;
     refreshModes(settings.mode ?? "");
     format.value = settings.video_format ?? "UYVY";
+    deinterlaceMethod.value = settings.deinterlace_method ?? DEFAULT_DEINTERLACE_METHOD;
     delay.value = settings.playout_delay_ms ?? 100;
   }
   const controller = settingsController(container, fields, { port, direction: "output", readSettings, applySettings });
