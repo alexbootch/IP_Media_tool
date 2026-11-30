@@ -37,7 +37,7 @@
     },
     "playout_delay_ms": {
       "type": "integer",
-      "minimum": 60,
+      "minimum": 0,
       "maximum": 500,
       "default": 100
     }

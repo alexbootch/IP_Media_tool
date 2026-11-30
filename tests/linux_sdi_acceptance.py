@@ -57,6 +57,7 @@ def check_route(client, node_ids, pairs, deadline, budget_ns):
         for key in keys:
             losses[f"{index}:{key}"] = end[index][key] - baseline[index][key]
     report = {
+        "playout_delay_ms": baseline[1].get("playout_delay_ms"),
         "direct_pairs": end[0]["av_pairs"] - baseline[0]["av_pairs"],
         "loopback_pairs": end[2]["av_pairs"] - baseline[2]["av_pairs"],
         "direct_audio_minus_video_ms": average(baseline[0], end[0]) / 1_000_000,

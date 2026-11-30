@@ -17,7 +17,7 @@ export function mount(container, { readOnly }) {
     selectField([["UYVY", "UYVY · 8 біт"], ["v210", "v210 · 10 біт"]], "UYVY"), { readOnly });
   const delay = document.createElement("input");
   delay.type = "number";
-  delay.min = "60";
+  delay.min = "0";
   delay.max = "500";
   delay.required = true;
   appendField(fields, "Буфер відтворення, мс", delay, { readOnly });
