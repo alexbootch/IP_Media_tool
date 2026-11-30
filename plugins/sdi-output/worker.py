@@ -24,7 +24,7 @@ def mode_rate(mode):
     base = mode.removesuffix("-widescreen")
     if base in SD_RATES:
         return SD_RATES[base]
-    match = re.fullmatch(r"[0-9]+(?:dci)?([pi])([0-9]+)", base)
+    match = re.fullmatch(r"[0-9]+(?:x[0-9]+|k)?(?:dci)?([pi])([0-9]+)", base)
     if not match:
         raise WorkerDiagnostic("unsupported_format", "The DeckLink mode has no known picture cadence.")
     cadence = FRACTIONAL_RATES.get(match[2], Fraction(int(match[2])))

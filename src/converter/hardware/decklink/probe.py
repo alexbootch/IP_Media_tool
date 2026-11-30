@@ -87,6 +87,39 @@ def parse_modes(caps):
     return sorted(modes.values(), key=lambda item: (item["width"], item["height"], item["interlace_mode"], Fraction(item["fps_num"], item["fps_den"]), item["mode_id"])), skipped
 
 
+def mode_signature(mode):
+    """Identify a display timing independently of its pixel format or field metadata."""
+    return tuple(mode[key] for key in (
+        "width", "height", "fps_num", "fps_den", "interlace_mode", "pixel_aspect_ratio",
+    ))
+
+
+def output_mode_names(Gst):
+    """Index the installed DeckLink enum by exact caps without opening an SDI input."""
+    # The source and sink share the mode enum. The source pad retains the exact
+    # cadence in its caps, while the sink pad accepts a range of input cadences.
+    source = Gst.ElementFactory.make("decklinkvideosrc", None)
+    if source is None:
+        raise RuntimeError("GStreamer decklinkvideosrc недоступний для визначення назв режимів.")
+    enum_class = source.find_property("mode").enum_class
+    pad = source.get_static_pad("src")
+    names = {}
+    for value in enum_class.__enum_values__.values():
+        nick = value.value_nick
+        if nick == "auto":
+            continue
+        Gst.util_set_object_arg(source, "mode", nick)
+        if source.get_property("mode").value_nick != nick:
+            continue
+        caps = pad.query_caps(None)
+        if not caps.is_fixed():
+            continue
+        modes, _ = parse_modes(caps)
+        for mode in modes:
+            names.setdefault(mode_signature(mode), set()).add(nick)
+    return names
+
+
 def scan():
     driver = driver_inventory()
     import gi
@@ -105,6 +138,7 @@ def scan():
     devices = provider.get_devices()
     ports = {}
     errors = []
+    mode_names = None
     for device in devices:
         device_class = device.get_device_class().split("/")
         if "Video" not in device_class:
@@ -148,6 +182,19 @@ def scan():
             port[f"{direction}_caps"] = caps.to_string() if caps is not None else None
             modes, skipped = parse_modes(caps)
             port[f"{direction}_modes"] = modes
+            if direction == "output":
+                if mode_names is None:
+                    try:
+                        mode_names = output_mode_names(Gst)
+                    except Exception as error:
+                        errors.append(f"DeckLink: не вдалося прочитати назви режимів GStreamer: {error}"[:500])
+                        mode_names = {}
+                for mode in modes:
+                    mode["gst_modes"] = sorted(mode_names.get(mode_signature(mode), ()))
+                unnamed = sum(not mode["gst_modes"] for mode in modes)
+                if unnamed:
+                    port["query_status"] = "partial"
+                    port["warnings"].append(f"output: для {unnamed} режимів немає відповідної назви GStreamer.")
             if not modes or skipped:
                 port["query_status"] = "partial"
                 port["warnings"].append(f"{direction}: режимів розібрано {len(modes)}, нерозібраних caps {skipped}; див. raw caps.")
