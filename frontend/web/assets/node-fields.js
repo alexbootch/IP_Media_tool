@@ -32,9 +32,16 @@ function setOptions(select, options, value) {
 export function updateDeckLinkPorts(select, direction, capabilities, currentId = select.value) {
   const label = capabilities === undefined ? "Завантаження портів…" : capabilities ? "Оберіть порт DeckLink" : "Перелік портів недоступний";
   const options = [["", label]];
+  const boards = capabilities?.boards ?? [];
+  const boardNumbers = new Map(boards.map((board, index) => [board.board_id, index + 1]));
   for (const port of capabilities?.ports ?? []) {
     if (!port[`has_${direction}`] || port.identity_status !== "persistent") continue;
-    options.push([port.persistent_id, `${port.model_name} · ID ${port.persistent_id}`]);
+    const number = boardNumbers.get(port.board_id);
+    const portName = port.display_name || port.model_name;
+    const boardName = boards.length > 1 && number ? `${port.model_name} №${number}` : port.model_name;
+    const description = boardName === portName || (boardName === port.model_name && portName.startsWith(boardName))
+      ? portName : `${boardName} · ${portName}`;
+    options.push([port.persistent_id, `${description} (${port.persistent_id})`]);
   }
   if (currentId && !options.some(([id]) => id === currentId)) options.push([currentId, `Збережений ID ${currentId}`]);
   setOptions(select, options, currentId);

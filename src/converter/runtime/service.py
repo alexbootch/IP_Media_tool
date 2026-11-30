@@ -18,7 +18,7 @@ from converter.runtime.supervisor import Supervisor
 
 
 LOGGER = logging.getLogger("ip-media-tool.runtime")
-OPERATIONS = {"start", "stop", "status", "list", "logs", "preview_source", "save_config", "delete_config"}
+OPERATIONS = {"start", "stop", "status", "list", "logs", "preview_source", "save_config", "delete_config", "move_node"}
 
 
 class RuntimeServer:
@@ -48,11 +48,11 @@ class RuntimeServer:
             if request.get("schema_version") != 1 or not isinstance(requested, str) or requested not in OPERATIONS or not isinstance(arguments, dict):
                 raise ConfigError("invalid_message", "Unsupported runtime request.")
             operation = requested
-            if operation in {"start", "stop", "status", "logs", "preview_source", "delete_config"}:
+            if operation in {"start", "stop", "status", "logs", "preview_source", "delete_config", "move_node"}:
                 node_id = canonical_id(arguments.get("node_id"))
             elif operation == "save_config" and isinstance(arguments.get("config"), dict):
                 node_id = canonical_id(arguments["config"].get("id"))
-            if operation in {"save_config", "delete_config"} and "expected_revision" not in arguments:
+            if operation in {"save_config", "delete_config", "move_node"} and "expected_revision" not in arguments:
                 raise ConfigError("invalid_message", "Expected config revision is required.")
             if operation not in {"list", "status", "logs"} and request.get("application_revision") != self.supervisor.root.name:
                 raise ConfigError("incompatible_version", "Web and runtime releases differ; stop runtime before updating and start the new service manually.", 409)
@@ -63,7 +63,7 @@ class RuntimeServer:
             if operation not in {"logs", "preview_source"}:
                 LOGGER.info("runtime.command operation=%s request_id=%s", operation, request_id)
         except ConfigError as error:
-            if operation in {"start", "stop", "save_config", "delete_config"}:
+            if operation in {"start", "stop", "save_config", "delete_config", "move_node"}:
                 LOGGER.warning("runtime.command_rejected operation=%s node_id=%s request_id=%s phase=%s code=%s",
                                operation, node_id, request_id, phase, error.code)
             await self._error(writer, request_id, error)

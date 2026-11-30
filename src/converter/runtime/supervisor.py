@@ -38,6 +38,12 @@ SESSION_COUNTERS = (
 LOGGER = logging.getLogger("ip-media-tool.runtime")
 
 
+def same_worker_config(applied, saved):
+    """Compare the effective config while allowing newer canvas coordinates."""
+    return all(applied.get(key) == saved.get(key) for key in applied.keys() | saved.keys()
+               if key not in {"position", "revision"})
+
+
 @dataclass
 class WorkerEntry:
     """Track one logical launch and its bounded recovery attempts in memory only."""
@@ -219,7 +225,7 @@ class Supervisor:
                     raise ConfigError("revision_conflict", "Reload the config before starting.", 409)
                 existing = self.entries.get(node_id)
                 if existing is not None and (existing.desired_running or existing.process is not None):
-                    if existing.config["revision"] != config["revision"]:
+                    if not same_worker_config(existing.config, config):
                         raise ConfigError("revision_conflict", "Stop the applied revision before starting a new one.", 409)
                     return self.snapshot(node_id)
                 entry = WorkerEntry(config=config)
@@ -249,6 +255,13 @@ class Supervisor:
                 if entry is not None:
                     await self._stop(entry)
                 return self.snapshot(node_id)
+            if operation == "move_node":
+                revision = arguments.get("expected_revision")
+                current = await asyncio.to_thread(self.nodes.get, node_id)
+                if type(revision) is not int or revision != current["revision"]:
+                    raise ConfigError("revision_conflict", "Reload the config before moving this node.", 409)
+                config = {**current, "revision": revision + 1, "position": arguments.get("position")}
+                return await self._store_write(self.nodes.save, config, revision)
             if operation in {"save_config", "delete_config"}:
                 config = arguments.get("config")
                 node_id = config.get("id") if isinstance(config, dict) else arguments.get("node_id")
@@ -666,7 +679,7 @@ class Supervisor:
             self._log(entry, "worker.state." + state, error=error)
 
     async def _recover(self, entry):
-        """Back off without resetting the retry budget; revalidate the exact config."""
+        """Back off without resetting the retry budget and adopt the latest saved position."""
         await asyncio.sleep(2 ** entry.restart_count)
         async with self._lock_for(entry.config["id"]):
             if self.closing or not entry.desired_running:
@@ -674,9 +687,10 @@ class Supervisor:
             entry.restart_count += 1
             try:
                 current = await asyncio.to_thread(self.nodes.get, entry.config["id"])
-                if current != entry.config:
+                if not same_worker_config(entry.config, current):
                     raise ConfigError("invalid_config", "Config changed during worker recovery.")
                 await asyncio.wait_for(self._preflight(entry), 75)
+                entry.config = current
                 await self._spawn(entry)
             except asyncio.CancelledError:
                 self._release(entry)

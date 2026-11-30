@@ -240,6 +240,16 @@ def delete_node_config(node_id: str, expected_revision: int, actor=Depends(node_
     return {"deleted": node_id}
 
 
+@app.patch("/api/nodes/{node_id}/position")
+async def move_node(node_id: str, request: Request, expected_revision: int, actor=Depends(node_editor)):
+    """Save graph coordinates independently of the running worker configuration."""
+    position = decode_json(await request.body())
+    result = await run_in_threadpool(RUNTIME.call, "move_node", node_id=node_id,
+                                     position=position, expected_revision=expected_revision)
+    STORE.record("node.move", actor["username"], node_id=node_id, revision=result["node"]["revision"])
+    return result
+
+
 @app.get("/api/workers")
 def worker_statuses(offset: int = 0, current=Depends(identity)):
     """Read one page of runtime snapshots; never start a worker by reading status."""

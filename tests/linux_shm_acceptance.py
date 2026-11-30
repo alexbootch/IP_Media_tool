@@ -54,7 +54,7 @@ def wait_for(label, check, seconds=20):
 
 
 def exercise(client):
-    """Verify late attach, slow-reader isolation, independent stops and source restart."""
+    """Verify live canvas moves, late attachment, slow-reader isolation and source restart."""
     source, fast, slow = (str(uuid4()) for _ in range(3))
     for data in (config(source, "input"), config(fast, "output", source, 0.003), config(slow, "output", source, 0.25)):
         client.call("save_config", config=data, expected_revision=0)
@@ -79,6 +79,15 @@ def exercise(client):
     early = wait_for("consumer waiting for source", lambda: state(fast, "waiting_source"))
     client.call("start", node_id=source, expected_revision=1)
     wait_for("fast reader receives aligned A/V", lambda: metrics(fast).get("pairs", 0) >= 20)
+    pairs_before_move = metrics(fast)["pairs"]
+    position = {"x": 240, "y": 120}
+    moved = client.call("move_node", node_id=fast, expected_revision=1, position=position)
+    assert moved["node"]["position"] == position and moved["node"]["revision"] == 2
+    assert not moved["restart_required"]
+    wait_for("fast reader continues after canvas move", lambda: metrics(fast).get("pairs", 0) >= pairs_before_move + 10)
+    active = status(fast)["status"]
+    assert active["instance_id"] == early["status"]["instance_id"]
+    assert active["config_revision"] == 1
     client.call("start", node_id=slow, expected_revision=1)
     wait_for("late and slow reader receives data and reports overflow", lambda: metrics(slow).get("pairs", 0) >= 3 and metrics(slow).get("skipped", 0) > 0)
     first = metrics(fast)

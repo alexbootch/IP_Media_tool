@@ -94,6 +94,7 @@ export function initializeGraph({ request, role, notify }) {
   let frame = 0;
   let offset = { x: 20, y: 20 };
   let selection = null;
+  let edgeSelection = null;
   let editBase = null;
   let formPlacement = null;
   let drag = null;
@@ -133,6 +134,11 @@ export function initializeGraph({ request, role, notify }) {
       !worker?.process_alive && !worker?.restart_pending && !["starting", "stopping"].includes(worker?.state);
   }
 
+  /** A canvas move is independent of the worker's current state. */
+  function movable(config) {
+    return canEdit && runtimeReady && !graphBusy && nodes.get(config.id) === config;
+  }
+
   /** Return the configured port or a placeholder for a missing module. */
   function findPort(config, portId, direction) {
     return modules.get(config?.type)?.ports.find((port) => port.id === portId && port.direction === direction);
@@ -159,7 +165,7 @@ export function initializeGraph({ request, role, notify }) {
       card.dot.title = card.status.textContent;
       card.edit.title = editable(config) ? "Налаштувати" : "Переглянути";
       card.edit.setAttribute("aria-label", card.edit.title);
-      card.header.classList.toggle("can-move", editable(config));
+      card.header.classList.toggle("can-move", movable(config));
       card.start.disabled = !editable(config) || active || Boolean(drag);
       card.stop.disabled = !runtimeReady || pending === "stop" || (!active && state !== "error");
       card.controls?.updateVisibility?.(!document.hidden && !$("workspace-view").hidden);
@@ -226,8 +232,61 @@ export function initializeGraph({ request, role, notify }) {
     const bend = Math.max(34, Math.min(150, Math.abs(to.x - from.x) / 2));
     const path = document.createElementNS(SVG_NS, "path");
     path.setAttribute("d", `M${from.x},${from.y} C${from.x + bend},${from.y} ${to.x - bend},${to.y} ${to.x},${to.y}`);
-    if (preview) path.classList.add("graph-edge-preview");
+    if (preview) {
+      path.classList.add("graph-edge-preview");
+      path.setAttribute("aria-hidden", "true");
+    }
     return path;
+  }
+
+  /** Check the selected edge against the exact saved producer and consumer ports. */
+  function matchesEdge(nodeId, portId, link) {
+    return Boolean(link && edgeSelection?.nodeId === nodeId && edgeSelection.portId === portId &&
+      edgeSelection.sourceNodeId === link.source_node_id && edgeSelection.sourcePortId === link.source_port_id);
+  }
+
+  /** Give one edge a wider pointer target while keeping its visible stroke thin. */
+  function selectableEdge(from, to, config, portId, link) {
+    const group = document.createElementNS(SVG_NS, "g");
+    const line = edgePath(from, to);
+    const hit = line.cloneNode();
+    hit.classList.add("graph-edge-hit");
+    group.classList.add("graph-edge");
+    group.dataset.nodeId = config.id;
+    group.dataset.portId = portId;
+    group.setAttribute("role", "button");
+    group.setAttribute("tabindex", "0");
+    if (canEdit) group.setAttribute("aria-keyshortcuts", "Delete");
+    group.setAttribute("aria-label", `${nodes.get(link.source_node_id)?.name ?? "Джерело"} → ${config.name}`);
+    group.append(line, hit);
+    group.addEventListener("click", () => selectEdge(config, portId, link));
+    /** Support selecting a focused edge with the keyboard. */
+    function activate(event) {
+      if (event.key !== " " && event.key !== "Enter") return;
+      event.preventDefault();
+      selectEdge(config, portId, link);
+    }
+    group.addEventListener("keydown", activate);
+    return group;
+  }
+
+  /** Update selection styling without replacing the focused SVG element. */
+  function paintEdgeSelection() {
+    for (const edge of ui.edges.querySelectorAll(".graph-edge")) {
+      const { nodeId, portId } = edge.dataset;
+      const selected = matchesEdge(nodeId, portId, nodes.get(nodeId)?.connections[portId]);
+      edge.classList.toggle("is-selected", selected);
+      edge.setAttribute("aria-pressed", String(selected));
+    }
+  }
+
+  /** Select an edge independently of the in-progress connection gesture. */
+  function selectEdge(config, portId, link) {
+    if (drag || bankDrag || wire || pan) return;
+    selection = null;
+    edgeSelection = { nodeId: config.id, portId, sourceNodeId: link.source_node_id, sourcePortId: link.source_port_id };
+    paintEdgeSelection();
+    paintControls();
   }
 
   /** Size the scroll surface and draw links between measured port positions. */
@@ -250,11 +309,12 @@ export function initializeGraph({ request, role, notify }) {
         const output = cards.get(link.source_node_id)?.anchors.get(`output:${link.source_port_id}`);
         const input = cards.get(config.id)?.anchors.get(`input:${targetId}`);
         if (!output || !input || input.classList.contains("is-unresolved")) continue;
-        paths.append(edgePath(portPoint(output, bounds), portPoint(input, bounds)));
+        paths.append(selectableEdge(portPoint(output, bounds), portPoint(input, bounds), config, targetId, link));
       }
     }
     if (wire?.moved) paths.append(edgePath(portPoint(wire.button, bounds), planePoint(wire.x, wire.y, bounds), true));
     ui.edges.replaceChildren(paths);
+    paintEdgeSelection();
   }
 
   /** Change zoom around a screen point, keeping its model coordinates stationary. */
@@ -481,7 +541,7 @@ export function initializeGraph({ request, role, notify }) {
         ui.runtime.textContent = `Runtime недоступний · ${failure.message}`;
       } finally {
         paintControls();
-        if (drag && !editable(drag.config)) cancelDrag();
+        if (drag && !movable(drag.config)) cancelDrag();
       }
     }
   }
@@ -591,13 +651,16 @@ export function initializeGraph({ request, role, notify }) {
   }
 
   /** Persist a new config or an exact revision, then redraw from the server response. */
-  async function saveConfig(config, previous = null) {
+  async function saveConfig(config, previous = null, positionOnly = false) {
     if (graphBusy) throw new Error("Зачекай завершення поточного запису.");
     graphBusy = true;
     paintControls();
     try {
-      const url = previous ? `/api/nodes/${previous.id}?expected_revision=${previous.revision}` : "/api/nodes";
-      const data = await request(url, { method: previous ? "PUT" : "POST", body: { ...config, revision: previous ? previous.revision + 1 : 1 } });
+      const path = previous ? `/api/nodes/${previous.id}` : "/api/nodes";
+      const query = previous ? `?expected_revision=${previous.revision}` : "";
+      const data = positionOnly
+        ? await request(`${path}/position${query}`, { method: "PATCH", body: config.position })
+        : await request(path + query, { method: previous ? "PUT" : "POST", body: { ...config, revision: previous ? previous.revision + 1 : 1 } });
       nodes.set(data.node.id, data.node);
       paintDiagnostics(data.diagnostics);
       selection = null;
@@ -634,6 +697,8 @@ export function initializeGraph({ request, role, notify }) {
   /** Select an output, then write the selected link only in its consumer config. */
   async function choosePort(config, port) {
     if (port.direction === "output") {
+      edgeSelection = null;
+      paintEdgeSelection();
       selection = selection?.id === config.id && selection.portId === port.id ? null : { id: config.id, portId: port.id };
       paintControls();
       return;
@@ -650,7 +715,10 @@ export function initializeGraph({ request, role, notify }) {
     if (!editable(config) || !config.connections[portId]) return;
     const connections = { ...config.connections };
     delete connections[portId];
-    try { await saveConfig({ ...config, connections }, config); }
+    try {
+      await saveConfig({ ...config, connections }, config);
+      if (edgeSelection?.nodeId === config.id && edgeSelection.portId === portId) edgeSelection = null;
+    }
     catch (failure) { report(failure); }
   }
 
@@ -784,7 +852,7 @@ export function initializeGraph({ request, role, notify }) {
 
   /** Capture the initiating pointer and preserve the original revision for CAS. */
   function beginDrag(event, config, card) {
-    if (drag || bankDrag || wire || pan || event.button !== 0 || event.target.closest("button") || !editable(config)) return;
+    if (drag || bankDrag || wire || pan || event.button !== 0 || event.target.closest("button") || !movable(config)) return;
     drag = { config, card, id: event.pointerId, x: event.clientX, y: event.clientY, left: ui.viewport.scrollLeft, top: ui.viewport.scrollTop, position: null };
     card.header.setPointerCapture(event.pointerId);
     card.root.classList.add("is-dragging");
@@ -812,8 +880,8 @@ export function initializeGraph({ request, role, notify }) {
     moveDrag(event);
     const { config, position } = drag;
     cancelDrag(event);
-    if (!position || !editable(config) || (position.x === config.position.x && position.y === config.position.y)) return;
-    try { await saveConfig({ ...config, position }, config); }
+    if (!position || !movable(config) || (position.x === config.position.x && position.y === config.position.y)) return;
+    try { await saveConfig({ ...config, position }, config, true); }
     catch (failure) { report(failure); }
   }
 
@@ -831,8 +899,10 @@ export function initializeGraph({ request, role, notify }) {
 
   /** Start panning only when the pointer is on an empty part of the canvas. */
   function beginPan(event) {
-    if (drag || bankDrag || wire || pan || !event.isPrimary || event.button !== 0 || event.target.closest(".graph-card")) return;
+    if (drag || bankDrag || wire || pan || !event.isPrimary || event.button !== 0 || event.target.closest(".graph-card, .graph-edge")) return;
     selection = null;
+    edgeSelection = null;
+    paintEdgeSelection();
     paintControls();
     pan = { id: event.pointerId, x: event.clientX + ui.viewport.scrollLeft, y: event.clientY + ui.viewport.scrollTop };
     ui.viewport.setPointerCapture(event.pointerId);
@@ -902,8 +972,9 @@ export function initializeGraph({ request, role, notify }) {
     const type = config?.type ?? placement.type;
     ui.name.value = config?.name ?? modules.get(type)?.name ?? "";
     ui.settings.value = JSON.stringify(config?.settings ?? {}, null, 2);
-    const inputs = (modules.get(type)?.ports ?? []).filter((port) => port.direction === "input");
-    if (config) {
+    const module = modules.get(type);
+    const inputs = module?.kind === "output" ? [] : (module?.ports ?? []).filter((port) => port.direction === "input");
+    if (config && module?.kind !== "output") {
       for (const id of Object.keys(config.connections)) {
         if (!inputs.some((port) => port.id === id)) inputs.push({ id, name: id });
       }
@@ -967,7 +1038,7 @@ export function initializeGraph({ request, role, notify }) {
         catch { throw new Error("Параметри мають бути коректним JSON."); }
       }
       if (!settings || Array.isArray(settings) || typeof settings !== "object") throw new Error("Параметри мають бути JSON-об’єктом.");
-      const connections = Object.create(null);
+      const connections = manifest.kind === "output" ? (draft.connections ?? {}) : Object.create(null);
       for (const source of ui.connections.querySelectorAll("select")) {
         if (!source.value) continue;
         const [source_node_id, source_port_id] = JSON.parse(source.value);
@@ -1017,7 +1088,26 @@ export function initializeGraph({ request, role, notify }) {
     cancelDrag();
     endPan();
     selection = null;
+    edgeSelection = null;
+    paintEdgeSelection();
     paintControls();
+  }
+
+  /** Delete the selected contract through the consumer's saved configuration. */
+  function deleteSelectedEdge(event) {
+    if (event.key !== "Delete" || !canEdit || !edgeSelection || drag || wire || bankDrag || pan ||
+        $("workspace-view").hidden || document.querySelector("dialog[open]") ||
+        event.target?.closest?.("input, textarea, select, [contenteditable]")) return;
+    const { nodeId, portId } = edgeSelection;
+    const config = nodes.get(nodeId);
+    if (!matchesEdge(nodeId, portId, config?.connections[portId])) return;
+    event.preventDefault();
+    if (graphBusy || event.repeat) return;
+    if (!editable(config)) {
+      notify("Зупини ноду-споживача перед видаленням з’єднання.", true);
+      return;
+    }
+    void disconnectPort(config, portId);
   }
 
   ui.reload.addEventListener("click", loadGraph);
@@ -1032,6 +1122,7 @@ export function initializeGraph({ request, role, notify }) {
   ui.viewport.addEventListener("pointercancel", endPan);
   ui.viewport.addEventListener("lostpointercapture", endPan);
   document.addEventListener("keydown", escapeGraph);
+  document.addEventListener("keydown", deleteSelectedEdge);
   document.addEventListener("visibilitychange", paintControls);
   new MutationObserver(paintControls).observe($("workspace-view"), { attributeFilter: ["hidden"] });
   ui.close.addEventListener("click", () => ui.dialog.close());

@@ -56,7 +56,7 @@ Runtime маршрутизує контракти SHM та надсилає ві
 
 ## Конфіги під керуванням runtime
 
-POST/PUT/DELETE configs тепер проходять через runtime, щоб start і edit/delete одного UUID не виконувалися конкурентно. Під час роботи/очікування/recovery ноди зміни відхиляються з 409: спочатку stop. На цьому етапі це стосується також координат і назви; live metadata edits можна додати з graph UI. Runtime тримає node lock до завершення disk transaction навіть після скасування RPC; файловий flock/revision CAS залишаються додатковим захистом.
+POST/PUT/PATCH/DELETE конфігів проходять через runtime і використовують блокування за UUID та перевірку ревізії. Координати можна зберегти під час роботи ноди через окремий PATCH. Воркер продовжує працювати з ревізією, яку отримав під час запуску. Зміна назви, налаштувань чи з’єднання, зокрема видалення ребра клавішею Delete, потребує зупинки ноди, якій належить конфіг. Runtime тримає блокування до завершення дискової транзакції навіть після скасування RPC.
 
 При зупиненому runtime web login, users, hardware і GET configs продовжують працювати; запис конфігів та worker API повертають 503 з вказівкою запустити runtime вручну. Web не стартує runtime автоматично.
 
@@ -66,6 +66,7 @@ POST/PUT/DELETE configs тепер проходять через runtime, щоб
 | --- | --- | --- |
 | GET | `/api/workers?offset=0` | Порція status snapshots runtime |
 | GET | `/api/nodes/{uuid}/status` | Поточний стан одного worker |
+| PATCH | `/api/nodes/{uuid}/position?expected_revision=N` | Зберегти координати з JSON-тіла `{"x": 240, "y": 120}` |
 | POST | `/api/nodes/{uuid}/start?expected_revision=N` | Явний запуск саме збереженої revision N |
 | POST | `/api/nodes/{uuid}/stop` | Ідемпотентна зупинка та скасування recovery |
 
