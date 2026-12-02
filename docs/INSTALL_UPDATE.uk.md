@@ -29,6 +29,22 @@ Windows/VS Code -> ручний commit/push -> public main -> ручний updat
 
 Драйвери DeckLink/NVIDIA встановлює користувач. Перший startup і admin bootstrap — явні дії за [інструкцією](WEB_AUTH.uk.md). Ручне оновлення відновлює сервіси, які були активні. Медіамаршрути запускаються окремо з графа.
 
+## NDI runtime
+
+На Ubuntu amd64 інсталятор бере **gst-plugin-ndi 0.15.4** з архіву коміту й додає **NDI runtime 6.4.0** із перевіреного архіву виробника. Під час першого завантаження runtime запусти інсталятор у терміналі й прийми умови в офіційному інсталяторі NDI. Для наступних ручних оновлень обидва бінарники переходять в активний реліз, а runtime тієї самої версії повторно використовується після звірки SHA-256. [Пакування NDI-плагіна](../packaging/gstreamer/linux-amd64/README.md) · [Офіційна сторінка NDI SDK](https://ndi.video/for-developers/ndi-sdk/download/)
+
+У каталозі `/opt/ip-media-tool/current/lib/ndi/` файл `libndi.so.6.4.0` містить бібліотеку, а `libndi.so.6` є символічним посиланням на нього. Інсталятор перевіряє SHA-256 завантаженого архіву й бібліотеки та завантажує бібліотеку і плагін від імені сервісного користувача перед перемиканням релізу. Якщо виробник замінить архів за своєю адресою, перевірка зупинить встановлення перед перемиканням.
+
+Після публікації коміту виконай `ip-media-tool-update`. Для ручної перевірки з увімкненим NDI-джерелом:
+
+```bash
+cd /
+sudo -H -u ip-media-tool env \
+  GST_PLUGIN_PATH_1_0=/opt/ip-media-tool/current/lib/gstreamer-1.0 \
+  NDI_RUNTIME_DIR_V6=/opt/ip-media-tool/current/lib/ndi \
+  timeout 15s gst-device-monitor-1.0 -f 'Source/Network:application/x-ndi'
+```
+
 ## Журнали
 
 Спільна тека `/opt/ip-media-tool/logs/` лежить поруч із `current` і зберігається під час оновлень.

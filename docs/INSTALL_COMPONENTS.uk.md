@@ -67,9 +67,9 @@ sudo bash tools/install/install-components.sh --yes
 
 ## NDI та обсяг цього кроку
 
-NDI runtime і gst-plugin-ndi не підміняються пакетами стандартного GStreamer. Перевіряються factories ndisrc/ndisrcdemux/ndisinkcombiner/ndisink та наявність libndi у linker cache або NDI_RUNTIME_DIR_V5/V6. Це не перевірка ABI чи фактичної роботи discovery/groups. Передавання цих environment variables через sudo потребує налаштування користувачем; скрипт не змінює sudoers.
+Повний інсталятор IP Media Tool додає готовий gst-plugin-ndi та зафіксований NDI runtime для Ubuntu amd64. Під час повної перевірки компонентів скрипт шукає `ndisrc`, `ndisrcdemux`, `ndisinkcombiner`, `ndisink` і бібліотеку NDI. Стандартний каталог бібліотеки — `/opt/ip-media-tool/current/lib/ndi`. Також підтримуються системний linker cache та задані `NDI_RUNTIME_DIR_V5` і `NDI_RUNTIME_DIR_V6`. Фактичний пошук джерел перевіряється окремо. [Встановлення NDI runtime](INSTALL_UPDATE.uk.md#ndi-runtime)
 
-Готові перевірені пакети NDI для Converter ще не підготовлені; їх автоматичне встановлення залишається наступним кроком packaging. Скрипт не збирає плагіни на сервері й не встановлює повний SDK. За відсутності NDI стандартний запуск повертає 2 навіть після успішного встановлення системних пакетів.
+За відсутності NDI повна перевірка компонентів повертає 2 навіть після успішного встановлення системних пакетів.
 
 Для явної підготовки лише базових залежностей без вимоги NDI:
 

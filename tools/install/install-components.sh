@@ -243,33 +243,34 @@ PYTHON
         cat "$TEMP_DIR/python-gi.txt" >&2
         log 'ACTION: inspect the failing stage above. Relevant packages: python3-gi, python3-gst-1.0, gir1.2-gstreamer-1.0, gir1.2-gst-plugins-bad-1.0. Do not replace system GI with a pip install.'
     fi
-    NDI_READY=1
-    for factory in ndisrc ndisrcdemux ndisinkcombiner ndisink; do
-        if ! timeout 30s gst-inspect-1.0 "$factory" > "$TEMP_DIR/ndi-inspect.txt" 2>&1; then NDI_READY=0; fi
-    done
 else
     issue 'gst-inspect-1.0 is unavailable.'
-    NDI_READY=0
 fi
 
-NDI_LIBRARY=0
-if command -v ldconfig >/dev/null; then
-    if ldconfig -p 2>/dev/null | grep -E 'libndi\.so' >/dev/null; then NDI_LIBRARY=1; fi
-fi
-for runtime_dir in "${NDI_RUNTIME_DIR_V6:-}" "${NDI_RUNTIME_DIR_V5:-}"; do
-    [[ -n "$runtime_dir" ]] || continue
-    for library in "$runtime_dir"/libndi.so*; do
-        if [[ -r "$library" ]]; then NDI_LIBRARY=1; fi
+if ((!BASE_ONLY)); then
+    log '=== NDI runtime/plugin ==='
+    NDI_PLUGIN_DIR=/opt/ip-media-tool/current/lib/gstreamer-1.0
+    NDI_RUNTIME_DIR=/opt/ip-media-tool/current/lib/ndi
+    NDI_READY=1
+    for factory in ndisrc ndisrcdemux ndisinkcombiner ndisink; do
+        if ! GST_PLUGIN_PATH_1_0="${GST_PLUGIN_PATH_1_0:-${GST_PLUGIN_PATH:-$NDI_PLUGIN_DIR}}" \
+            timeout 30s gst-inspect-1.0 "$factory" >/dev/null 2>&1; then
+            warn "Missing GStreamer element: $factory"
+            NDI_READY=0
+        fi
     done
-done
-log '=== NDI runtime/plugin ==='
-if ((NDI_READY && NDI_LIBRARY)); then
-    log 'NDI factories and a runtime library were found; stream/discovery/groups operation is not tested by this installer.'
-elif ((BASE_ONLY)); then
-    warn 'NDI is not ready; excluded by --base-only. This is not a complete NDI installation.'
-else
-    issue 'NDI is not ready: requires gst-plugin-ndi and a compatible libndi runtime. Distribution GStreamer packages alone do not provide a complete NDI installation.'
-    log 'ACTION: use the future verified Converter NDI runtime/plugin packages; they are not published yet. This script does not fetch an unpinned SDK or build plugins on the server.'
+    NDI_LIBRARY=0
+    if ldconfig -p 2>/dev/null | grep -E 'libndi\.so\.[56] ' >/dev/null; then NDI_LIBRARY=1; fi
+    if [[ -r "${NDI_RUNTIME_DIR_V6:-$NDI_RUNTIME_DIR}/libndi.so.6" ||
+          -r "${NDI_RUNTIME_DIR_V5:-$NDI_RUNTIME_DIR}/libndi.so.5" ]]; then
+        NDI_LIBRARY=1
+    fi
+    if ((NDI_READY && NDI_LIBRARY)); then
+        log 'NDI factories and a runtime library were found; media and discovery require a separate Linux check.'
+    else
+        issue 'NDI requires the GStreamer plugin and a compatible NDI runtime.'
+        log 'ACTION: install or update IP Media Tool from a terminal. See docs/INSTALL_UPDATE.uk.md.'
+    fi
 fi
 
 log '=== Summary ==='

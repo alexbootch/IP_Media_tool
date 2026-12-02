@@ -14,6 +14,8 @@ Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=IP_MEDIA_TOOL_NODE_DIR=/etc/ip-media-tool/nodes
 Environment=IP_MEDIA_TOOL_RUNTIME_SOCKET=/run/ip-media-tool/runtime.sock
 Environment=IP_MEDIA_TOOL_LOG_DIR=/opt/ip-media-tool/logs
+Environment=GST_PLUGIN_PATH_1_0=/opt/ip-media-tool/current/lib/gstreamer-1.0
+Environment=NDI_RUNTIME_DIR_V6=/opt/ip-media-tool/current/lib/ndi
 EnvironmentFile=-/etc/ip-media-tool/environment
 ExecStart=/usr/bin/python3 -m converter.runtime.service
 RuntimeDirectory=ip-media-tool

@@ -16,6 +16,8 @@ ROLLBACK=0
 FILES_CHANGED=0
 POINTER_SWITCHED=0
 STAGING=
+NDI_VERIFY_DIR=
+NDI_SDK_DIR=
 CREATED_RELEASE=
 INSTALL_COMMITTED=0
 ACTIVE_UNITS=()
@@ -140,6 +142,8 @@ cleanup() {
     fi
     if [[ -n "$LINK_TEMP" ]]; then rm -f -- "$LINK_TEMP" "$LINK_TEMP.rollback"; fi
     if [[ -n "$STATE_TEMP" ]]; then rm -f -- "$STATE_TEMP"; fi
+    if [[ -n "$NDI_VERIFY_DIR" ]]; then rm -rf -- "$NDI_VERIFY_DIR"; fi
+    if [[ -n "$NDI_SDK_DIR" ]]; then rm -rf -- "$NDI_SDK_DIR"; fi
     if [[ -n "$WORK_DIR" && -d "$WORK_DIR" ]]; then rm -rf -- "$WORK_DIR"; fi
     exit "$status"
 }
@@ -200,6 +204,42 @@ WORK_DIR=$(mktemp -d /tmp/ip-media-tool-install.XXXXXXXX)
 download() {
     curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' \
         --tlsv1.2 --retry 3 --connect-timeout 15 --max-time 300 "$1" -o "$2"
+}
+install_ndi_runtime() {
+    local target=$1 runtime_version=6.4.0 archive_sha runtime_sha archive runtime candidate
+    archive_sha=1b066cca076d3e8b49a5f1dc7fbf77065967256807e3cb5ea387c574176eace6
+    runtime_sha=802ed10b68ef73068e197009c31f9a5bfc5f54d8f9046fbc1c3d101a68e405e4
+    runtime="libndi.so.$runtime_version"
+    archive="$WORK_DIR/ndi-sdk.tar.gz"
+    for candidate in "$CURRENT/lib/ndi/$runtime" /usr/local/lib/ip-media-tool/ndi/libndi.so.6; do
+        if [[ -r "$candidate" ]] && printf '%s  %s\n' "$runtime_sha" "$candidate" | sha256sum --check --status; then
+            break
+        fi
+        candidate=
+    done
+    if [[ -z "$candidate" ]]; then
+        if ! ( : </dev/tty ) 2>/dev/null; then
+            die "Run the installer from a terminal to accept the NDI SDK $runtime_version license."
+        fi
+        printf 'Downloading official NDI SDK %s for Linux.\n' "$runtime_version"
+        download 'https://downloads.ndi.tv/SDK/NDI_SDK_Linux/Install_NDI_SDK_v6_Linux.tar.gz' "$archive"
+        printf '%s  %s\n' "$archive_sha" "$archive" | sha256sum --check --status ||
+            die "The vendor archive changed. This install requires the pinned NDI SDK $runtime_version archive."
+        NDI_SDK_DIR=$(mktemp -d /tmp/ip-media-tool-ndi-sdk.XXXXXXXX)
+        chmod 0755 "$NDI_SDK_DIR"
+        install -d -m 0700 -o ip-media-tool -g ip-media-tool "$NDI_SDK_DIR/extract"
+        tar -xOzf "$archive" -- Install_NDI_SDK_v6_Linux.sh > "$NDI_SDK_DIR/sdk.sh"
+        (
+            cd "$NDI_SDK_DIR/extract"
+            runuser -u ip-media-tool -- /bin/sh "$NDI_SDK_DIR/sdk.sh" </dev/tty
+        ) || die 'The official NDI SDK installer did not complete.'
+        candidate="$NDI_SDK_DIR/extract/NDI SDK for Linux/lib/x86_64-linux-gnu/$runtime"
+    fi
+    install -D -m 0644 -- "$candidate" "$target/$runtime"
+    printf '%s  %s\n' "$runtime_sha" "$target/$runtime" | sha256sum --check --status ||
+        die "NDI runtime $runtime_version failed its checksum check."
+    ln -s -- "$runtime" "$target/libndi.so.6"
+    printf 'NDI runtime %s staged.\n' "$runtime_version"
 }
 if [[ -z "$REVISION" ]]; then
     REF=main
@@ -304,9 +344,30 @@ RELEASE_DIR="$RELEASE_ROOT/$REVISION"
 if [[ ! -d "$RELEASE_DIR" ]]; then
     STAGING=$(mktemp -d "$RELEASE_ROOT/.staging.XXXXXXXX")
     cp -a -- "$SOURCE/." "$STAGING/"
+    if [[ "$(dpkg --print-architecture)" == amd64 && -f "$STAGING/packaging/gstreamer/linux-amd64/libgstndi.so" ]]; then
+        install -d -m 0755 "$STAGING/lib"
+        ln -s -- ../packaging/gstreamer/linux-amd64 "$STAGING/lib/gstreamer-1.0"
+        install_ndi_runtime "$STAGING/lib/ndi"
+    fi
     chmod -R u=rwX,go=rX "$STAGING"
     mv -T -- "$STAGING" "$RELEASE_DIR"
     CREATED_RELEASE=$RELEASE_DIR STAGING=
+fi
+NDI_PLUGIN_DIR="$RELEASE_DIR/lib/gstreamer-1.0"
+if [[ -f "$NDI_PLUGIN_DIR/libgstndi.so" ]]; then
+    (cd "$NDI_PLUGIN_DIR" && sha256sum --check --strict SHA256SUMS) ||
+        die 'The bundled NDI plugin failed its checksum check.'
+    NDI_VERIFY_DIR=$(mktemp -d /tmp/ip-media-tool-ndi-verify.XXXXXXXX)
+    chown ip-media-tool:ip-media-tool "$NDI_VERIFY_DIR"
+    (
+        cd /
+        runuser -u ip-media-tool -- timeout 15s /usr/bin/python3 -c \
+            'import ctypes, sys; runtime = ctypes.CDLL(sys.argv[1]); runtime.NDIlib_version.restype = ctypes.c_char_p; print(runtime.NDIlib_version().decode())' \
+            "$RELEASE_DIR/lib/ndi/libndi.so.6" || exit 1
+        runuser -u ip-media-tool -- env GST_REGISTRY="$NDI_VERIFY_DIR/registry.bin" \
+            GST_PLUGIN_PATH_1_0="$NDI_PLUGIN_DIR" NDI_RUNTIME_DIR_V6="$RELEASE_DIR/lib/ndi" \
+            timeout 30s gst-inspect-1.0 "$NDI_PLUGIN_DIR/libgstndi.so"
+    ) || die 'Could not load the NDI runtime or GStreamer plugin; active application unchanged.'
 fi
 if [[ -L "$CURRENT" ]]; then
     OLD_LINK=$(readlink -- "$CURRENT")
