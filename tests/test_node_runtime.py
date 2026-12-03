@@ -2,6 +2,7 @@
 
 import asyncio
 import copy
+import json
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -93,6 +94,38 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         await self.context.set_state("starting")
         with self.assertRaises(ConfigError):
             await self.context.set_state("running")
+
+    async def test_live_media_withdrawal_has_a_correlated_request(self):
+        """Withdraw a published generation while the worker is still running."""
+        generation = SimpleNamespace(
+            _contract={
+                "source_node_id": NODE_ID,
+                "source_port_id": "out",
+                "instance_id": INSTANCE_ID,
+                "transport_generation": "30000000-0000-4000-8000-000000000001",
+            },
+            _close=Mock(),
+        )
+        self.context.ports = [{"id": "out", "direction": "output", "required": True}]
+        self.context.live_generations["out"] = generation
+        self.context.contract_revisions["out"] = 1
+        await self.context.set_state("starting")
+        await self.context.set_state("running")
+
+        async def acknowledge():
+            """Acknowledge the request read from the actual outgoing frame."""
+            message = json.loads(self.writer.frames[-1][4:])
+            self.schemas.validate("ipc-message", message)
+            self.assertEqual(message["kind"], "contract_withdrawn")
+            self.assertEqual(message["payload"]["contract_revision"], 2)
+            self.context.acknowledge_media(message["request_id"])
+
+        self.writer.drain = acknowledge
+        await self.context.withdraw_contract("out", "generation_closed")
+        self.assertEqual(self.context.contract_revisions["out"], 2)
+        self.assertEqual(self.context.status_snapshot()["state"], "running")
+        self.assertNotIn("out", self.context.live_generations)
+        generation._close.assert_called_once_with()
 
     async def test_error_requires_a_structured_reason(self):
         """Reject an error status that lacks its required nonsecret error object."""

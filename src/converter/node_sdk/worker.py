@@ -107,9 +107,11 @@ class WorkerContext:
         await self.publish_status(status)
 
     async def send(self, kind, payload, request_id):
-        """Serialize command replies with status events on the same stream."""
+        """Validate the correlated envelope and serialize it on the worker stream."""
+        message = envelope(self.node_id, self.instance_id, kind, payload, request_id)
+        self.schemas.validate("ipc-message", message)
         async with self._write_lock:
-            await write_frame(self.writer, envelope(self.node_id, self.instance_id, kind, payload, request_id))
+            await write_frame(self.writer, message)
 
     def create_shm_generation(self, source_port_id, *, video, audio, buffers):
         """Allocate rings for an output port using actual negotiated stream metadata."""
@@ -150,7 +152,6 @@ class WorkerContext:
             revision = self.contract_revisions[source_port_id] + 1
             fields = {key: generation._contract[key] for key in ("source_node_id", "source_port_id", "instance_id", "transport_generation")}
             payload = {**fields, "contract_revision": revision, "reason": reason}
-            self.schemas.validate("ipc-message", envelope(self.node_id, self.instance_id, "contract_withdrawn", payload))
             await self._send_media("contract_withdrawn", payload)
             self.contract_revisions[source_port_id] = revision
             self.live_generations.pop(source_port_id)
@@ -164,6 +165,8 @@ class WorkerContext:
         try:
             await self.send(kind, payload, request_id)
             await asyncio.wait_for(reply, 5)
+        except ConfigError as error:
+            raise WorkerDiagnostic("transport_error", f"Cannot send the media IPC message ({kind}).") from error
         finally:
             self._media_acks.pop(request_id, None)
 

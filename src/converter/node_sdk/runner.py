@@ -208,7 +208,7 @@ async def run(descriptor):
                 message = diagnostic.get(code, "Worker initialization or control failed; inspect node dependencies and configuration.")
                 if isinstance(error, WorkerDiagnostic):
                     message = str(error)
-                elif not isinstance(error, ConfigError) or error.__cause__ is not None:
+                else:
                     message = f"{message} {failure_location(error)}"
                 await context.set_state("error", {"code": code, "message": message, "retryable": exit_code != 78})
                 context.logger.event("worker.failed", logging.ERROR)
