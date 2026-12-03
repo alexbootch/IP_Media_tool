@@ -54,7 +54,7 @@ def check_route(client, node_ids, pairs, deadline, budget_ns):
     second_added = average(middle[2], end[2]) - average(middle[0], end[0])
     losses = {}
     capture = ("shm_drops", "capture_discontinuities")
-    for index, keys in ((0, capture), (1, ("late_drops", "shm_skipped")), (2, capture)):
+    for index, keys in ((0, capture), (1, ("late_drops", "timestamp_drops", "shm_skipped")), (2, capture)):
         for key in keys:
             losses[f"{index}:{key}"] = end[index][key] - baseline[index][key]
     report = {

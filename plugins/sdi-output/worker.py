@@ -43,7 +43,7 @@ class Worker(NodeWorker):
         self.settings = self.context.config["settings"]
         playout_delay_ms = self.settings.get("playout_delay_ms", 100)
         self.preroll = playout_delay_ms * self.Gst.MSECOND
-        self.metrics = {"video_buffers": 0, "audio_buffers": 0, "late_drops": 0,
+        self.metrics = {"video_buffers": 0, "audio_buffers": 0, "late_drops": 0, "timestamp_drops": 0,
                         "shm_skipped": 0, "startup_drops": 0, "playout_delay_ms": playout_delay_ms}
         await self.context.set_state("waiting_source")
 
@@ -196,7 +196,11 @@ class Worker(NodeWorker):
                     if scheduled > now + self.preroll + 75 * Gst.MSECOND:
                         continue
                     pending.pop(kind)
-                    if scheduled < now - 10 * Gst.MSECOND or frame.pts < origin or frame.pts <= last_pts.get(kind, -1):
+                    if frame.pts < origin or frame.pts <= last_pts.get(kind, -1):
+                        self.metrics["timestamp_drops"] += 1
+                        discontinuous.add(kind)
+                        continue
+                    if scheduled < now - 10 * Gst.MSECOND:
                         self.metrics["late_drops"] += 1
                         discontinuous.add(kind)
                         continue
