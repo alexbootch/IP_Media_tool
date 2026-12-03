@@ -18,6 +18,7 @@ POINTER_SWITCHED=0
 STAGING=
 NDI_VERIFY_DIR=
 NDI_SDK_DIR=
+NDI_LINKER_CHANGED=0
 CREATED_RELEASE=
 INSTALL_COMMITTED=0
 ACTIVE_UNITS=()
@@ -30,6 +31,10 @@ MANAGED_FILES=(
     /var/lib/ip-media-tool/installed-revision
 )
 CURRENT=/opt/ip-media-tool/current
+NDI_SYSTEM_PLUGIN=/usr/lib/x86_64-linux-gnu/gstreamer-1.0/libgstndi.so
+NDI_PLUGIN_TARGET="$CURRENT/lib/gstreamer-1.0/libgstndi.so"
+NDI_LINKER_CONFIG=/etc/ld.so.conf.d/ip-media-tool-ndi.conf
+NDI_RUNTIME_DIR="$CURRENT/lib/ndi"
 RELEASE_ROOT=/opt/ip-media-tool/releases
 LOG_DIR=/opt/ip-media-tool/logs
 LOG_GROUP=ip-media-tool-logs
@@ -122,6 +127,7 @@ cleanup() {
                     rm -f -- "$path" || recovery_failed=1
                 fi
             done
+            if ((NDI_LINKER_CHANGED)); then ldconfig || recovery_failed=1; fi
             systemctl daemon-reload || recovery_failed=1
         fi
         if (( ! recovery_failed )); then
@@ -354,7 +360,20 @@ if [[ ! -d "$RELEASE_DIR" ]]; then
     CREATED_RELEASE=$RELEASE_DIR STAGING=
 fi
 NDI_PLUGIN_DIR="$RELEASE_DIR/lib/gstreamer-1.0"
+NDI_MANAGE_SYSTEM=0
+printf '%s\n' "$NDI_RUNTIME_DIR" > "$WORK_DIR/ndi-linker.conf"
 if [[ -f "$NDI_PLUGIN_DIR/libgstndi.so" ]]; then
+    [[ -d "${NDI_SYSTEM_PLUGIN%/*}" ]] || die 'The Ubuntu GStreamer plugin directory is missing.'
+    if [[ -e "$NDI_SYSTEM_PLUGIN" || -L "$NDI_SYSTEM_PLUGIN" ]]; then
+        [[ "$(readlink -- "$NDI_SYSTEM_PLUGIN")" == "$NDI_PLUGIN_TARGET" ]] ||
+            die "An unmanaged plugin already exists at $NDI_SYSTEM_PLUGIN."
+    fi
+    if [[ -e "$NDI_LINKER_CONFIG" || -L "$NDI_LINKER_CONFIG" ]]; then
+        [[ -f "$NDI_LINKER_CONFIG" && ! -L "$NDI_LINKER_CONFIG" ]] &&
+            cmp -s -- "$WORK_DIR/ndi-linker.conf" "$NDI_LINKER_CONFIG" ||
+            die "An unmanaged linker configuration already exists at $NDI_LINKER_CONFIG."
+    fi
+    NDI_MANAGE_SYSTEM=1
     (cd "$NDI_PLUGIN_DIR" && sha256sum --check --strict SHA256SUMS) ||
         die 'The bundled NDI plugin failed its checksum check.'
     NDI_VERIFY_DIR=$(mktemp -d /tmp/ip-media-tool-ndi-verify.XXXXXXXX)
@@ -368,7 +387,12 @@ if [[ -f "$NDI_PLUGIN_DIR/libgstndi.so" ]]; then
             GST_PLUGIN_PATH_1_0="$NDI_PLUGIN_DIR" NDI_RUNTIME_DIR_V6="$RELEASE_DIR/lib/ndi" \
             timeout 30s gst-inspect-1.0 "$NDI_PLUGIN_DIR/libgstndi.so"
     ) || die 'Could not load the NDI runtime or GStreamer plugin; active application unchanged.'
+elif [[ "$(readlink -- "$NDI_SYSTEM_PLUGIN" 2>/dev/null || true)" == "$NDI_PLUGIN_TARGET" &&
+        -f "$NDI_LINKER_CONFIG" && ! -L "$NDI_LINKER_CONFIG" ]] &&
+     cmp -s -- "$WORK_DIR/ndi-linker.conf" "$NDI_LINKER_CONFIG"; then
+    NDI_MANAGE_SYSTEM=1
 fi
+if ((NDI_MANAGE_SYSTEM)); then MANAGED_FILES+=("$NDI_SYSTEM_PLUGIN" "$NDI_LINKER_CONFIG"); fi
 if [[ -L "$CURRENT" ]]; then
     OLD_LINK=$(readlink -- "$CURRENT")
 elif [[ -e "$CURRENT" ]]; then
@@ -403,6 +427,32 @@ install_command "$SOURCE/tools/install/ip-media-tool-update.sh" /usr/local/sbin/
 ln -s -- "$RELEASE_DIR" "$LINK_TEMP"
 POINTER_SWITCHED=1
 mv -Tf -- "$LINK_TEMP" "$CURRENT"
+if ((NDI_MANAGE_SYSTEM)); then
+    NDI_LINKER_CHANGED=1
+    if [[ -f "$NDI_PLUGIN_DIR/libgstndi.so" ]]; then
+        if [[ ! -L "$NDI_SYSTEM_PLUGIN" ]]; then ln -sT -- "$NDI_PLUGIN_TARGET" "$NDI_SYSTEM_PLUGIN"; fi
+        if [[ ! -f "$NDI_LINKER_CONFIG" ]]; then
+            install -m 0644 "$WORK_DIR/ndi-linker.conf" "$NDI_LINKER_CONFIG"
+        fi
+        ldconfig
+        ldconfig -p | awk -v active="$NDI_RUNTIME_DIR/libndi.so.6" -v release="$RELEASE_DIR/lib/ndi/libndi.so.6" '
+            $1 == "libndi.so.6" && ($NF == active || $NF == release) { found = 1 }
+            END { exit !found }
+        ' || die 'The system linker cache does not contain the installed NDI runtime.'
+        (
+            cd /
+            unset GST_PLUGIN_PATH GST_PLUGIN_PATH_1_0 GST_PLUGIN_SYSTEM_PATH GST_PLUGIN_SYSTEM_PATH_1_0
+            export GST_REGISTRY="$NDI_VERIFY_DIR/system-registry.bin"
+            runuser -u ip-media-tool -- timeout 30s gst-inspect-1.0 ndi || exit 1
+            for factory in ndisrc ndisrcdemux ndisinkcombiner ndisink; do
+                runuser -u ip-media-tool -- timeout 10s gst-inspect-1.0 --exists "$factory" || exit 1
+            done
+        ) || die 'GStreamer cannot discover the NDI plugin through its system plugin path.'
+    else
+        rm -f -- "$NDI_SYSTEM_PLUGIN" "$NDI_LINKER_CONFIG"
+        ldconfig
+    fi
+fi
 systemctl daemon-reload
 for unit in "${ACTIVE_UNITS[@]}"; do
     printf 'Starting %s\n' "$unit"
@@ -413,6 +463,9 @@ for unit in "${ACTIVE_UNITS[@]}"; do
 done
 mv -f -- "$STATE_TEMP" /var/lib/ip-media-tool/installed-revision
 ROLLBACK=0 INSTALL_COMMITTED=1
+if [[ -f "$NDI_PLUGIN_DIR/libgstndi.so" ]]; then
+    printf 'NDI ready: system GStreamer found all four elements and the linker cache contains libndi.so.6.\n'
+fi
 prune_releases || printf 'WARNING: release cleanup skipped because current changed.\n' >&2
 printf '\nIP Media Tool web application installed.\n'
 printf '%s\n' 'First setup: ip-media-tool-admin bootstrap' \

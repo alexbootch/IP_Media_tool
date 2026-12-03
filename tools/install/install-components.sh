@@ -249,12 +249,10 @@ fi
 
 if ((!BASE_ONLY)); then
     log '=== NDI runtime/plugin ==='
-    NDI_PLUGIN_DIR=/opt/ip-media-tool/current/lib/gstreamer-1.0
     NDI_RUNTIME_DIR=/opt/ip-media-tool/current/lib/ndi
     NDI_READY=1
     for factory in ndisrc ndisrcdemux ndisinkcombiner ndisink; do
-        if ! GST_PLUGIN_PATH_1_0="${GST_PLUGIN_PATH_1_0:-${GST_PLUGIN_PATH:-$NDI_PLUGIN_DIR}}" \
-            timeout 30s gst-inspect-1.0 "$factory" >/dev/null 2>&1; then
+        if ! timeout 30s gst-inspect-1.0 "$factory" >/dev/null 2>&1; then
             warn "Missing GStreamer element: $factory"
             NDI_READY=0
         fi
