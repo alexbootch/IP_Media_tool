@@ -20,6 +20,7 @@ from converter.config.modules import ModuleRegistry
 from converter.config.store import NodeConfigStore
 from converter.ndi.discovery import discover_sources
 from converter.runtime.client import RuntimeClient
+from converter.runtime.protocol import PREVIEW_NODE_TYPES
 from converter.control.preview import BOUNDARY, PreviewPool
 
 
@@ -273,10 +274,10 @@ def worker_logs(node_id: str, actor=Depends(node_editor)):
 
 @app.get("/api/nodes/{node_id}/preview.mjpg")
 async def node_preview(node_id: str, request: Request, current=Depends(identity)):
-    """Stream the authenticated SDI input preview as multipart in-memory JPEG frames."""
+    """Stream an authenticated input preview as multipart in-memory JPEG frames."""
     config = await run_in_threadpool(NODES.get, node_id)
-    if config["type"] != "sdi-input":
-        raise HTTPException(404, "Прев’ю доступне для SDI Input.")
+    if config["type"] not in PREVIEW_NODE_TYPES:
+        raise HTTPException(404, "Ця нода не підтримує прев’ю.")
 
     async def authorized():
         """Recheck a long-running stream against session expiry and revocation."""

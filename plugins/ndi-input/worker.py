@@ -1,0 +1,288 @@
+"""Receive one NDI source into independent raw video and PCM SHM rings."""
+
+import asyncio
+from dataclasses import replace
+import json
+import os
+from pathlib import Path
+import tempfile
+
+from converter.config.validation import ConfigError
+from converter.ndi.discovery import receive_config
+from converter.node_sdk import DISCONT, NodeWorker, WorkerDiagnostic
+from converter.node_sdk.gst_pipeline import check_bus, link_chain, make, play, set_enum
+from converter.node_sdk.gst_shm import describe_caps, from_gst_buffer, gst, validate_caps, video_flag_map
+from converter.node_sdk.shm import MAX_BYTES
+
+
+SIGNAL_TIMEOUT = 1
+RECONNECT_DELAY = 1
+MAX_START_SKEW = 250_000_000
+AUDIO_RING = (16, 512 * 1024)
+DISCOVERY_FIELDS = ("discovery_server_enabled", "discovery_servers", "receive_groups")
+
+
+def discovery_settings(settings):
+    """Pass only the node's discovery fields to the shared NDI config validator."""
+    return {key: settings[key] for key in DISCOVERY_FIELDS if key in settings}
+
+
+class Worker(NodeWorker):
+    """Run a fixed-source receiver and publish a fresh generation for each A/V format."""
+
+    async def validate_config(self, config):
+        """Check discovery addresses and groups before initializing the media runtime."""
+        try:
+            receive_config(discovery_settings(config["settings"]))
+        except ConfigError as error:
+            return [{"code": error.code, "path": "settings", "message": str(error), "severity": "error"}]
+        return []
+
+    async def start(self):
+        """Apply private NDI settings and start the bounded receiver loop."""
+        self.task = self.pipeline = self.generation = self.ndi_config = None
+        self.settings = self.context.config["settings"]
+        self.previous_config_dir = os.environ.get("NDI_CONFIG_DIR")
+        self.caps, self.frames, self.last_sample, self.last_timing = {}, {}, {}, {}
+        self.discontinuous = {"video", "audio"}
+        self.first_video = None
+        self.audio_active = False
+        self.metrics = {"video_frames": 0, "audio_buffers": 0, "shm_drops": 0,
+                        "capture_discontinuities": 0, "signal_losses": 0}
+        self.ndi_config = tempfile.TemporaryDirectory(prefix="ip-media-ndi-input-")
+        path = Path(self.ndi_config.name)
+        config = receive_config(discovery_settings(self.settings))
+        (path / "ndi-config.v1.json").write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
+        os.environ["NDI_CONFIG_DIR"] = str(path)
+        self.Gst = gst()
+        self.flags = video_flag_map()
+        from gi.repository import GstVideo
+
+        self.GstVideo = GstVideo
+        await self.context.set_state("waiting_signal")
+        self.task = asyncio.create_task(self.consume())
+
+    def build_pipeline(self):
+        """Link the NDI demuxer to bounded sinks and interleave PCM at its native cadence."""
+        Gst = self.Gst
+        self.pipeline = Gst.Pipeline.new("ndi-capture")
+        source = make(Gst, "ndisrc", ndi_name=self.settings["ndi_name"], max_queue_length=10)
+        if self.settings.get("url_address"):
+            source.set_property("url-address", self.settings["url_address"])
+        set_enum(source, "color-format", "uyvy-bgra")
+        demux = make(Gst, "ndisrcdemux")
+        self.sinks = {
+            kind: make(Gst, "appsink", sync=False, **{"async": False}, max_buffers=limit,
+                       drop=True, wait_on_eos=False, enable_last_sample=False)
+            for kind, limit in (("video", 4), ("audio", 16))
+        }
+        audio = make(Gst, "audioconvert")
+        pcm = make(Gst, "capsfilter", caps=Gst.Caps.from_string("audio/x-raw,format=F32LE,layout=interleaved"))
+        self.pad_targets = {"video": self.sinks["video"], "audio": audio}
+        self.pad_error = None
+        self.source_ended = False
+        self.pipeline.add(self.sinks["video"])
+        link_chain(self.pipeline, audio, pcm, self.sinks["audio"])
+        link_chain(self.pipeline, source, demux)
+        demux.connect("pad-added", self.link_pad)
+        source.get_static_pad("src").add_probe(Gst.PadProbeType.EVENT_DOWNSTREAM, self.on_source_event)
+        play(Gst, self.pipeline)
+
+    def link_pad(self, demux, pad):
+        """Link a demuxer pad on the streaming thread and defer any error to the worker."""
+        target = self.pad_targets.get(pad.get_name())
+        if target is not None and pad.link(target.get_static_pad("sink")) != self.Gst.PadLinkReturn.OK:
+            self.pad_error = pad.get_name()
+
+    def on_source_event(self, pad, info):
+        """Observe EOS even if an absent audio pad prevents a pipeline EOS message."""
+        if info.get_event().type == self.Gst.EventType.EOS:
+            self.source_ended = True
+        return self.Gst.PadProbeReturn.OK
+
+    async def consume(self):
+        """Reconnect after EOS and withdraw contracts when media stops arriving."""
+        loop = asyncio.get_running_loop()
+        while True:
+            self.build_pipeline()
+            while not check_bus(self.Gst, self.pipeline, allow_eos=True) and not self.source_ended:
+                if self.pad_error:
+                    raise WorkerDiagnostic("unsupported_format", f"Cannot link the NDI {self.pad_error} pad.")
+                now = loop.time()
+                if self.generation and (now - self.last_sample["video"] > SIGNAL_TIMEOUT
+                        or (self.audio_active and now - self.last_sample["audio"] > SIGNAL_TIMEOUT)):
+                    self.metrics["signal_losses"] += 1
+                    await self.reset()
+                for _ in range(4):
+                    received = False
+                    for endpoint, sink in self.sinks.items():
+                        sample = sink.emit("try-pull-sample", 0)
+                        if sample is not None:
+                            await self.ingest(endpoint, sample, now)
+                            received = True
+                    if not received:
+                        break
+                await self.open_generation(now)
+                await asyncio.sleep(0.002)
+            if self.generation is not None:
+                self.metrics["signal_losses"] += 1
+            await self.reset()
+            self.close_pipeline()
+            await asyncio.sleep(RECONNECT_DELAY)
+
+    async def ingest(self, endpoint, sample, now):
+        """Normalize a sample and keep both streams on their shared GStreamer timeline."""
+        buffer = sample.get_buffer()
+        if buffer.has_flags(self.Gst.BufferFlags.GAP):
+            return
+        caps = sample.get_caps()
+        previous = self.caps.get(endpoint)
+        changed = previous is None or not previous.is_equal(caps)
+        if (previous is not None and changed) or (endpoint == "audio" and self.generation and not self.audio_active):
+            await self.reset()
+            changed = True
+        self.caps[endpoint] = caps
+        self.last_sample[endpoint] = now
+        payload, flags = None, 0
+        if endpoint == "video":
+            if changed:
+                self.video_info = self.GstVideo.VideoInfo.new_from_caps(caps)
+                if self.video_info is None or self.video_info.finfo.name not in {"UYVY", "BGRA"}:
+                    raise WorkerDiagnostic("unsupported_format", "Unsupported packed NDI video format.")
+            if self.first_video is None:
+                self.first_video = now
+            payload = self.video_payload(buffer)
+            native = int(buffer.get_flags())
+            flags = sum(shared for bit, shared in self.flags if native & bit)
+        frame = from_gst_buffer(self.Gst, buffer, sample.get_segment(), video_flags=flags, payload=payload)
+        previous_timing = self.last_timing.get(endpoint)
+        if previous_timing is not None:
+            previous_pts, previous_duration = previous_timing
+            if frame.pts < previous_pts:
+                await self.reset()
+                return
+            if frame.flags & DISCONT or frame.pts > previous_pts + previous_duration + 10_000_000:
+                self.metrics["capture_discontinuities"] += 1
+                frame = replace(frame, flags=frame.flags | DISCONT)
+        self.last_timing[endpoint] = (frame.pts, frame.duration)
+        if self.generation is None:
+            self.frames[endpoint] = frame
+        else:
+            self.write(endpoint, frame)
+
+    def video_payload(self, buffer):
+        """Copy packed rows only when the decoder's memory stride differs from the SHM layout."""
+        info = self.video_info
+        meta = self.GstVideo.buffer_get_video_meta(buffer)
+        if meta is None:
+            if buffer.get_size() != info.size:
+                raise WorkerDiagnostic("unsupported_format", "NDI video lacks canonical stride metadata.")
+            return None
+        stride, offset, target_stride = meta.stride[0], meta.offset[0], info.stride[0]
+        if stride == target_stride and offset == 0 and buffer.get_size() == info.size:
+            return None
+        row_bytes = info.width * 4 if info.finfo.name == "BGRA" else ((info.width + 1) // 2) * 4
+        rows = (info.height + 1) // 2 if info.interlace_mode == self.GstVideo.VideoInterlaceMode.ALTERNATE else info.height
+        if (meta.n_planes != 1 or offset < 0 or min(stride, target_stride) < row_bytes
+                or offset + stride * (rows - 1) + row_bytes > buffer.get_size()
+                or target_stride * rows > info.size):
+            raise WorkerDiagnostic("unsupported_format", "Unsupported NDI video stride.")
+        image = bytearray(info.size)
+        with buffer.map(self.Gst.MapFlags.READ) as mapping:
+            for row in range(rows):
+                start, target = offset + row * stride, row * target_stride
+                image[target:target + row_bytes] = mapping.data[start:start + row_bytes]
+        return bytes(image)
+
+    async def open_generation(self, now):
+        """Publish video with current audio, or video alone when no audio arrives."""
+        if self.generation is not None or "video" not in self.frames or now - self.last_sample["video"] > SIGNAL_TIMEOUT:
+            return
+        self.audio_active = "audio" in self.frames and now - self.last_sample["audio"] <= SIGNAL_TIMEOUT
+        if self.audio_active:
+            if abs(self.frames["video"].pts - self.frames["audio"].pts) > MAX_START_SKEW:
+                return
+        elif now - self.first_video < SIGNAL_TIMEOUT:
+            return
+        video = describe_caps(self.caps["video"], "video", video=True)
+        audio = [describe_caps(self.caps["audio"], "audio", video=False)] if self.audio_active else []
+        size = validate_caps(video, audio)["video"][1]
+        video_slots = min(8, (MAX_BYTES - 64) // (size + 64))
+        buffers = {"video": (video_slots, size)}
+        if audio:
+            buffers["audio"] = AUDIO_RING
+        self.generation = self.context.create_shm_generation("out", video=video, audio=audio, buffers=buffers)
+        for endpoint in buffers:
+            self.write(endpoint, self.frames[endpoint])
+        self.frames.clear()
+        await self.generation.publish()
+        self.metrics.update(generation=self.generation.generation, video_caps=video["caps"])
+        if audio:
+            self.metrics["audio_caps"] = audio[0]["caps"]
+        await self.context.set_state("running")
+
+    def write(self, endpoint, frame):
+        """Count SHM backpressure without blocking other consumers."""
+        if endpoint in self.discontinuous:
+            frame = replace(frame, flags=frame.flags | DISCONT)
+        if self.generation.write(endpoint, frame):
+            self.discontinuous.discard(endpoint)
+            counter = "video_frames" if endpoint == "video" else "audio_buffers"
+            self.metrics[counter] += 1
+        else:
+            self.discontinuous.add(endpoint)
+            self.metrics["shm_drops"] += 1
+
+    async def reset(self):
+        """Withdraw stale media and prepare to negotiate the next generation."""
+        if self.generation is not None:
+            await self.generation.close()
+            self.generation = None
+        self.caps.clear()
+        self.frames.clear()
+        self.last_sample.clear()
+        self.last_timing.clear()
+        self.discontinuous = {"video", "audio"}
+        self.first_video = None
+        self.audio_active = False
+        for key in ("generation", "video_caps", "audio_caps"):
+            self.metrics.pop(key, None)
+        if self.context.status_snapshot()["state"] != "waiting_signal":
+            await self.context.set_state("waiting_signal")
+
+    def close_pipeline(self):
+        """Release the native receiver and both sinks."""
+        if self.pipeline is not None:
+            self.pipeline.set_state(self.Gst.State.NULL)
+            self.pipeline = None
+
+    async def get_status(self):
+        """Report capture metrics and surface any receiver task failure."""
+        if getattr(self, "task", None) is not None and self.task.done():
+            self.task.result()
+        status = await super().get_status()
+        status["metrics"] = dict(getattr(self, "metrics", {}))
+        return status
+
+    async def stop(self):
+        """Cancel receiving and release only the resources owned by this node."""
+        if getattr(self, "task", None) is not None:
+            self.task.cancel()
+            await asyncio.gather(self.task, return_exceptions=True)
+            self.task = None
+        try:
+            if getattr(self, "pipeline", None) is not None:
+                self.close_pipeline()
+        finally:
+            try:
+                if getattr(self, "generation", None) is not None:
+                    await self.generation.close()
+                    self.generation = None
+            finally:
+                if getattr(self, "ndi_config", None) is not None:
+                    self.ndi_config.cleanup()
+                    self.ndi_config = None
+                    if self.previous_config_dir is None:
+                        os.environ.pop("NDI_CONFIG_DIR", None)
+                    else:
+                        os.environ["NDI_CONFIG_DIR"] = self.previous_config_dir

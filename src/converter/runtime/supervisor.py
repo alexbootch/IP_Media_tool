@@ -21,7 +21,7 @@ from converter.node_sdk.worker import TRANSITIONS, utc_now
 from converter.node_sdk.media import validate_contract
 from converter.runtime.diagnostics import exception_details
 from converter.runtime.node_logs import FORMATTER, NodeLogs, node_log_record, preview_line
-from converter.runtime.protocol import MAX_STATUS, encode_frame, envelope, read_frame, write_frame
+from converter.runtime.protocol import MAX_STATUS, PREVIEW_NODE_TYPES, encode_frame, envelope, read_frame, write_frame
 
 
 RETRY_LIMIT = 3
@@ -190,7 +190,7 @@ class Supervisor:
             node_id = canonical_id(arguments["node_id"])
             entry = self.entries.get(node_id)
             contract = self.contracts.get((node_id, "out"))
-            if (entry is None or entry.config["type"] != "sdi-input" or not entry.desired_running
+            if (entry is None or entry.config["type"] not in PREVIEW_NODE_TYPES or not entry.desired_running
                     or entry.status["state"] != "running" or contract is None):
                 return {"contract": None}
             return {"contract": contract, "media_root": str(self.media_root)}

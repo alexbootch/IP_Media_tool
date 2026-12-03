@@ -1,4 +1,4 @@
-"""Read an SDI input's live SHM contract and encode a disposable RAM-only preview."""
+"""Read an input's live SHM contract and encode a disposable RAM-only preview."""
 
 from array import array
 from fractions import Fraction
@@ -57,17 +57,17 @@ class CapturePreview:
         Gst = self.Gst
         video = self.video
         if video is None:
-            raise ConfigError("unsupported_format", "SDI preview requires a video stream.")
-        self.pipeline = Gst.Pipeline.new("sdi-preview")
+            raise ConfigError("unsupported_format", "Preview requires a video stream.")
+        self.pipeline = Gst.Pipeline.new("input-preview")
         self.source = make(Gst, "appsrc", caps=Gst.Caps.from_string(video["caps"]), is_live=True,
                            format=Gst.Format.TIME, block=False, max_bytes=0, max_buffers=1)
         chain = [self.source]
-        if video["interlace_mode"] == "interleaved":
+        if video["interlace_mode"] in {"interleaved", "alternate"}:
             if video["format"] in {"v210", "r210"}:
                 chain.extend([make(Gst, "videoconvert"), make(Gst, "capsfilter", caps=Gst.Caps.from_string(
                     "video/x-raw,format=I422_10LE,interlace-mode=interleaved"))])
             deinterlacer = make(Gst, "deinterlace")
-            set_enum(deinterlacer, "fields", "top")
+            set_enum(deinterlacer, "fields", "all" if video["interlace_mode"] == "alternate" else "top")
             set_enum(deinterlacer, "method", "linear")
             chain.append(deinterlacer)
         width, height = preview_size(video)
@@ -82,7 +82,8 @@ class CapturePreview:
     def drain_audio(self):
         """Accumulate each PCM channel's peak between thumbnail intervals."""
         for track, peaks in zip(self.audio, self.pending_peaks):
-            if track["format"] not in {"S16LE", "S32LE"}:
+            sample_type = {"S16LE": "h", "S32LE": "i", "F32LE": "f"}.get(track["format"])
+            if sample_type is None:
                 continue
             for _ in range(16):
                 frame = self.reader.read(track["endpoint_id"])
@@ -90,21 +91,23 @@ class CapturePreview:
                     break
                 if frame.flags & GAP:
                     continue
-                samples = array("h" if track["format"] == "S16LE" else "i")
+                samples = array(sample_type)
                 samples.frombytes(frame.data)
                 if sys.byteorder != "little":
                     samples.byteswap()
                 for channel in range(track["channels"]):
                     values = samples[channel::track["channels"]]
                     if values:
-                        peaks[channel] = max(peaks[channel], max(values), -min(values))
+                        peak = max(max(values), -min(values))
+                        if math.isfinite(peak):
+                            peaks[channel] = max(peaks[channel], peak)
 
     def meter_levels(self):
         """Return channel peaks in dBFS and reset the accumulation window."""
         result = []
         for track, peaks in zip(self.audio, self.pending_peaks):
-            full_scale = 2 ** (15 if track["format"] == "S16LE" else 31)
-            result.extend(round(20 * math.log10(max(0.001, peak / full_scale)), 1) for peak in peaks)
+            full_scale = {"S16LE": 2 ** 15, "S32LE": 2 ** 31, "F32LE": 1}.get(track["format"], 1)
+            result.extend(round(20 * math.log10(min(1, max(0.001, peak / full_scale))), 1) for peak in peaks)
             peaks[:] = [0] * len(peaks)
         return result
 

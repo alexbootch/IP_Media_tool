@@ -1,0 +1,7 @@
+[data-node-type="ndi-input"] > .node-ndi-input__fields {
+  display: grid;
+  gap: var(--node-field-gap);
+}
+[data-node-type="ndi-input"] .node-ndi-input__fields > button {
+  justify-self: start;
+}

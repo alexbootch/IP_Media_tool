@@ -37,6 +37,7 @@
       "decklinkaudiosink",
       "appsrc",
       "capsfilter",
+      "audioconvert",
       "videoconvert",
       "videoscale",
       "videorate",

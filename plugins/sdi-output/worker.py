@@ -77,8 +77,8 @@ class Worker(NodeWorker):
         Gst = self.Gst
         target = describe_caps(target_caps, "video", video=True)
         source_scan, target_scan = source["interlace_mode"], target["interlace_mode"]
-        if source_scan not in {None, "progressive", "interleaved"}:
-            raise WorkerDiagnostic("unsupported_format", "SDI output requires progressive or interleaved raw frames.")
+        if source_scan not in {None, "progressive", "interleaved", "alternate"}:
+            raise WorkerDiagnostic("unsupported_format", "SDI output requires progressive frames or supported interlaced fields.")
         same_raster = all(source[key] == target[key] for key in (
             "width", "height", "framerate", "pixel_aspect_ratio", "interlace_mode"))
         # The DeckLink mode's field order is implicit in sink caps.
@@ -90,7 +90,7 @@ class Worker(NodeWorker):
         if same_raster and same_order:
             return [convert, final]
         elements = []
-        if source_scan == "interleaved":
+        if source_scan in {"interleaved", "alternate"}:
             deinterlace = make(Gst, "deinterlace")
             set_enum(deinterlace, "method", self.settings.get("deinterlace_method", "linear"))
             set_enum(deinterlace, "fields", "all")
@@ -115,14 +115,14 @@ class Worker(NodeWorker):
         return elements
 
     def build_pipeline(self, contract):
-        """Validate embedded PCM without a resampler or mixer, then assemble both branches."""
+        """Validate embedded PCM and assemble both branches without resampling or remixing."""
         Gst = self.Gst
         video, tracks = contract["video"], contract["audio"]
         if video is None or len(tracks) != 1:
             raise WorkerDiagnostic("unsupported_format", "SDI output requires video and one interleaved PCM bank.")
         audio = tracks[0]
         if (audio["channels"] not in {2, 8, 16} or audio["sample_rate"] != 48000
-                or audio["format"] not in {"S16LE", "S32LE"} or audio["layout"] != "interleaved"):
+                or audio["format"] not in {"S16LE", "S32LE", "F32LE"} or audio["layout"] != "interleaved"):
             raise WorkerDiagnostic("unsupported_format", "DeckLink requires 48 kHz interleaved PCM with 2, 8 or 16 channels.")
         self.pipeline = Gst.Pipeline.new("sdi-playout")
         # The DeckLink clock stands still until both sinks enable hardware playback.
@@ -132,10 +132,17 @@ class Worker(NodeWorker):
         audio_sink = make(Gst, "decklinkaudiosink", persistent_id=self.persistent_id, **{"async": False})
         # The live appsrc branches need the pipeline clock before submitting their first PTS.
         target = self.target_caps(video_sink)
+        audio_conversion = []
+        if audio["format"] == "F32LE":
+            # DeckLink takes integer PCM. Keep the negotiated rate and channel count.
+            audio_conversion = [
+                make(Gst, "audioconvert"),
+                make(Gst, "capsfilter", caps=Gst.Caps.from_string("audio/x-raw,format=S32LE")),
+            ]
         sources = {}
         for kind, description, sink, conversion in (
             ("video", video, video_sink, self.video_chain(video, target)),
-            ("audio", audio, audio_sink, []),
+            ("audio", audio, audio_sink, audio_conversion),
         ):
             maximum = 8 if kind == "video" else 16
             app = make(Gst, "appsrc", caps=Gst.Caps.from_string(description["caps"]),

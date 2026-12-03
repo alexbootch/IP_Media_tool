@@ -1,4 +1,4 @@
-"""On-demand SDI preview sessions and a bounded MJPEG fan-out."""
+"""On-demand input preview sessions and a bounded MJPEG fan-out."""
 
 import asyncio
 from dataclasses import dataclass, field
@@ -46,7 +46,7 @@ class Preview:
 
 
 class PreviewPool:
-    """Share one temporary SHM reader and encoder per SDI input across viewers."""
+    """Share one temporary SHM reader and encoder per input across viewers."""
 
     def __init__(self, root, runtime_socket):
         """Bind subprocesses to the same immutable release and private runtime socket."""

@@ -40,8 +40,8 @@ def play(Gst, pipeline):
         raise WorkerDiagnostic("pipeline_error", "GStreamer could not switch the media pipeline to PLAYING.")
 
 
-def check_bus(Gst, pipeline):
-    """Handle latency updates and surface terminal messages without logging debug paths."""
+def check_bus(Gst, pipeline, *, allow_eos=False):
+    """Handle latency and errors, optionally returning true at EOS for a reconnecting source."""
     mask = Gst.MessageType.ERROR | Gst.MessageType.EOS | Gst.MessageType.LATENCY
     bus = pipeline.get_bus()
     while (message := bus.pop_filtered(mask)) is not None:
@@ -52,8 +52,11 @@ def check_bus(Gst, pipeline):
             factory = message.src.get_factory() if isinstance(message.src, Gst.Element) else None
             name = factory.get_name() if factory is not None else "pipeline"
             raise WorkerDiagnostic("pipeline_error", f"GStreamer {name}: {error.domain}/{error.code}.")
+        elif allow_eos:
+            return True
         else:
             raise WorkerDiagnostic("pipeline_error", "GStreamer ended the live media stream.")
+    return False
 
 
 def decklink_id(context, direction):
