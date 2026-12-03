@@ -1,6 +1,7 @@
 """Local mmap rings. Each reader has its own cursor; no reader can block a write."""
 
 from dataclasses import dataclass
+import errno
 import fcntl
 import mmap
 import os
@@ -13,8 +14,14 @@ from converter.config.validation import ConfigError, canonical_id
 
 
 HEADER = struct.Struct("<8sIIQ")
+SEQUENCE = struct.Struct("<Q")
+SEQUENCE_OFFSET = HEADER.size - SEQUENCE.size
 SLOT = struct.Struct("<QqqqII")
-MAGIC = b"IPMSHM01"
+# Linux 64-bit struct flock, including trailing alignment.
+FILE_LOCK = struct.Struct("@hhqqi0q")
+RING_VERSION = 2
+RING_ABI = "mmap_ring_v2"
+MAGIC = b"IPMSHM02"
 MAX_BYTES = 128 * 1024 * 1024
 MAX_FRAME = 32 * 1024 * 1024
 MAX_SLOTS = 64
@@ -61,7 +68,7 @@ def ring_size(slots, slot_bytes):
 
 
 class Ring:
-    """Single writer with independent read-only mappings and nonblocking flock."""
+    """Single writer with independent readers and nonblocking per-slot locks."""
 
     def __init__(self, path, slots, slot_bytes, *, create=False):
         """Allocate backing pages up front; consumers verify the file and header."""
@@ -93,45 +100,61 @@ class Ring:
         """Locate a slot within the validated fixed-size layout."""
         return HEADER.size + ((sequence - 1) % self.slots) * (SLOT.size + self.slot_bytes)
 
+    def _lock_slot(self, offset, kind):
+        """Lock one slot via this open file description, even inside one process."""
+        request = FILE_LOCK.pack(kind, os.SEEK_SET, offset, SLOT.size + self.slot_bytes, 0)
+        try:
+            fcntl.fcntl(self.fd, fcntl.F_OFD_SETLK, request)
+        except OSError as error:
+            if kind != fcntl.F_UNLCK and error.errno in {errno.EACCES, errno.EAGAIN}:
+                return False
+            raise
+        return True
+
     def write(self, frame):
-        """Commit one sample, dropping it immediately if any reader holds the lock."""
+        """Commit one sample without waiting for readers of any slot."""
         if not self.writable or self.mapping is None:
             raise ValueError("SHM writer is closed or read-only")
         if not 0 < len(frame.data) <= self.slot_bytes or frame.pts < 0 or frame.duration <= 0 or frame.dts < -1 or frame.flags & ~KNOWN_FLAGS:
             raise ValueError("Invalid SHM frame")
-        try:
-            fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+        sequence = self.cursor + 1
+        offset = self._offset(sequence)
+        if not self._lock_slot(offset, fcntl.F_WRLCK):
             self.dropped += 1
             return False
         try:
-            sequence = HEADER.unpack_from(self.mapping)[3] + 1
-            offset = self._offset(sequence)
             start = offset + SLOT.size
             flags = frame.flags | (DISCONT if self.dropped else 0)
             self.mapping[start:start + len(frame.data)] = frame.data
             SLOT.pack_into(self.mapping, offset, sequence, frame.pts, frame.dts, frame.duration, flags, len(frame.data))
-            HEADER.pack_into(self.mapping, 0, MAGIC, self.slots, self.slot_bytes, sequence)
+            # Readers fetch the committed sequence with pread, independently of slot copies.
+            if os.pwrite(self.fd, SEQUENCE.pack(sequence), SEQUENCE_OFFSET) != SEQUENCE.size:
+                raise ConfigError("transport_error", "Incomplete SHM sequence commit.")
+            self.cursor = sequence
             self.dropped = 0
             return True
         finally:
-            fcntl.flock(self.fd, fcntl.LOCK_UN)
+            self._lock_slot(offset, fcntl.F_UNLCK)
 
     def read(self, *, newest=False):
         """Copy the next retained sample or start at the newest committed slot."""
         if self.writable or self.mapping is None:
             raise ValueError("SHM reader is closed or writable")
-        try:
-            fcntl.flock(self.fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        except BlockingIOError:
+        committed = os.pread(self.fd, SEQUENCE.size, SEQUENCE_OFFSET)
+        if len(committed) != SEQUENCE.size:
+            raise ConfigError("transport_error", "Incomplete SHM sequence read.")
+        latest = SEQUENCE.unpack(committed)[0]
+        if latest <= self.cursor:
+            return None
+        sequence = latest if newest else max(self.cursor + 1, latest - self.slots + 1)
+        offset = self._offset(sequence)
+        if not self._lock_slot(offset, fcntl.F_RDLCK):
             return None
         try:
-            latest = HEADER.unpack_from(self.mapping)[3]
-            if latest <= self.cursor:
-                return None
-            sequence = latest if newest else max(self.cursor + 1, latest - self.slots + 1)
-            offset = self._offset(sequence)
             stored, pts, dts, duration, flags, length = SLOT.unpack_from(self.mapping, offset)
+            if stored > sequence and (stored - sequence) % self.slots == 0:
+                # The writer wrapped after our header read. Refresh on the next call.
+                return None
             if stored != sequence or not 0 < length <= self.slot_bytes or pts < 0 or dts < -1 or duration <= 0 or flags & ~KNOWN_FLAGS:
                 raise ConfigError("transport_error", "Corrupted SHM frame header.")
             start = offset + SLOT.size
@@ -140,7 +163,7 @@ class Ring:
             self.cursor = sequence
             return result
         finally:
-            fcntl.flock(self.fd, fcntl.LOCK_UN)
+            self._lock_slot(offset, fcntl.F_UNLCK)
 
     def close(self):
         """Release the mapping and descriptor without waiting for another process."""

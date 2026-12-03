@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from converter.config.validation import ConfigError
 from converter.node_sdk.gst_shm import validate_caps
-from converter.node_sdk.shm import MAX_BYTES, Ring, ring_path, ring_size
+from converter.node_sdk.shm import MAX_BYTES, RING_ABI, RING_VERSION, Ring, ring_path, ring_size
 
 
 class GenerationRetired(Exception):
@@ -40,7 +40,7 @@ def validate_contract(schemas, root, contract, *, inspect_rings=False):
     size = 0
     for item in endpoints:
         descriptor = item["descriptor"]
-        if item["descriptor_version"] != 1 or descriptor.keys() != {"abi", "slots", "slot_bytes"} or descriptor["abi"] != "mmap_ring_v1":
+        if item["descriptor_version"] != RING_VERSION or descriptor.keys() != {"abi", "slots", "slot_bytes"} or descriptor["abi"] != RING_ABI:
             raise ConfigError("unsupported_format", "Unsupported SHM descriptor.")
         size += ring_size(descriptor["slots"], descriptor["slot_bytes"])
         if size > MAX_BYTES:
@@ -69,8 +69,8 @@ class ShmGeneration:
             "schema_version": 1, "source_node_id": context.node_id, "source_port_id": source_port_id,
             "instance_id": context.instance_id, "contract_revision": 1, "transport_generation": self.generation,
             "state": "ready", "video": copy.deepcopy(video), "audio": copy.deepcopy(audio),
-            "endpoints": [{"endpoint_id": key, "transport": "shm", "descriptor_version": 1,
-                           "descriptor": {"abi": "mmap_ring_v1", "slots": values[0], "slot_bytes": values[1]}} for key, values in buffers.items()],
+            "endpoints": [{"endpoint_id": key, "transport": "shm", "descriptor_version": RING_VERSION,
+                           "descriptor": {"abi": RING_ABI, "slots": values[0], "slot_bytes": values[1]}} for key, values in buffers.items()],
             "timing": {"model_version": 1, "clock_domain_id": self.generation, "timestamp_unit": "ns"},
         }
         validate_contract(context.schemas, context.media_root, self._contract)

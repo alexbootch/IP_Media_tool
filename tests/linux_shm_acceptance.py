@@ -1,5 +1,7 @@
 """Manual Linux integration scenario. Uses a private release, runtime and /dev/shm."""
 
+from contextlib import ExitStack
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -13,9 +15,34 @@ from uuid import uuid4
 
 from converter.runtime.client import RuntimeClient
 from converter.config.validation import ConfigError
+from converter.node_sdk.shm import DISCONT, MediaFrame, Ring
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def exercise_slot_contention(directory):
+    """Hold a reader on one slot and verify unrelated writes and wraparound."""
+    path = directory / "slot-contention.ring"
+    with ExitStack() as cleanup:
+        writer = Ring(path, 2, 16, create=True)
+        cleanup.callback(writer.close)
+        reader = Ring(path, 2, 16)
+        cleanup.callback(reader.close)
+        first, second, third = (MediaFrame(bytes([value]), value, 1) for value in (1, 2, 3))
+        assert writer.write(first)
+        offset = reader._offset(1)
+        assert reader._lock_slot(offset, fcntl.F_RDLCK)
+        try:
+            assert writer.write(second), "Reading slot 1 blocked a write into slot 2"
+            assert not writer.write(third), "A wrapped write overwrote a locked slot"
+        finally:
+            reader._lock_slot(offset, fcntl.F_UNLCK)
+        assert writer.write(third)
+        retained, latest = reader.read(), reader.read()
+        assert retained is not None and retained.data == second.data and retained.skipped == 1
+        assert latest is not None and latest.data == third.data and latest.flags & DISCONT
+        assert reader.read() is None
 
 
 def write_json(path, data):
@@ -123,6 +150,7 @@ def main():
         raise SystemExit("Run manually on Linux only.")
     with tempfile.TemporaryDirectory(prefix="ipm-shm-", dir="/dev/shm") as workspace:
         directory = Path(workspace)
+        exercise_slot_contention(directory)
         release = directory / "release"
         shutil.copytree(ROOT / "src", release / "src", ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copytree(ROOT / "schemas", release / "schemas")
