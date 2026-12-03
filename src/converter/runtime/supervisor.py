@@ -34,7 +34,18 @@ LOG_EVENT_LIMIT = 24
 SESSION_COUNTERS = (
     "video_frames", "video_buffers", "audio_buffers", "shm_drops", "shm_skipped",
     "startup_drops", "late_drops", "capture_discontinuities", "signal_losses",
+    "timestamp_drops", "format_drops",
 )
+CAPTURE_RESET_REASONS = {
+    "video_timeout": "Відеосигнал зник",
+    "audio_timeout": "Аудіосигнал зник",
+    "source_eos": "Джерело завершило потік",
+    "audio_joined": "З’явилася аудіодоріжка",
+    "video_format_changed": "Змінився формат відео",
+    "audio_format_changed": "Змінився формат аудіо",
+    "video_timestamp_reset": "Часові мітки відео тривало не просуваються",
+    "audio_timestamp_reset": "Часові мітки аудіо тривало не просуваються",
+}
 LOGGER = logging.getLogger("ip-media-tool.runtime")
 
 
@@ -599,7 +610,8 @@ class Supervisor:
             entry.last_worker_revision = status["status_revision"]
             entry.last_seen = time.monotonic()
             if state != previous:
-                self._log(entry, "worker.state." + state, error=status["error"])
+                reason = status["metrics"].get("capture_reset_reason") if state == "waiting_signal" else None
+                self._log(entry, "worker.state." + state, error=status["error"], message=CAPTURE_RESET_REASONS.get(reason))
             if state == "error":
                 return
 

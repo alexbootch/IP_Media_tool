@@ -6,9 +6,11 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 from converter.config.validation import ConfigError, SchemaRegistry
+from converter.node_sdk.runner import load_worker
+from converter.node_sdk.shm import DISCONT, MediaFrame
 from converter.node_sdk.worker import WorkerContext
 from converter.runtime.protocol import MAX_FRAME, encode_frame
 from converter.runtime.supervisor import Supervisor, WorkerEntry
@@ -132,6 +134,49 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         await self.context.set_state("starting")
         with self.assertRaises(ConfigError):
             await self.context.set_state("error")
+
+    async def test_ndi_short_caps_change_keeps_the_published_generation(self):
+        """Require consistent new caps before withdrawing the active NDI contract."""
+        worker = load_worker(ROOT, "ndi-input")(self.context)
+        old_caps, new_caps = Mock(), Mock()
+        old_caps.is_equal.side_effect = lambda caps: caps is old_caps
+        new_caps.is_equal.side_effect = lambda caps: caps is new_caps
+        worker.caps, worker.pending_caps = {"video": old_caps}, {}
+        worker.generation, worker.discontinuous = object(), set()
+        worker.metrics = {"format_drops": 0}
+        worker.reset = AsyncMock()
+        self.assertFalse(await worker.accept_caps("video", new_caps, 1.0))
+        self.assertTrue(await worker.accept_caps("video", old_caps, 1.05))
+        self.assertFalse(await worker.accept_caps("video", new_caps, 1.1))
+        worker.reset.assert_not_awaited()
+        self.assertTrue(await worker.accept_caps("video", new_caps, 1.4))
+        worker.reset.assert_awaited_once_with("video_format_changed")
+
+    async def test_ndi_one_backward_timestamp_preserves_the_contract(self):
+        """Drop an isolated rewind and mark the next valid sample discontinuous."""
+        worker = load_worker(ROOT, "ndi-input")(self.context)
+        caps = Mock()
+        caps.is_equal.return_value = True
+        worker.caps, worker.pending_caps = {"audio": caps}, {}
+        worker.generation, worker.audio_active = Mock(), True
+        worker.generation.write.return_value = True
+        worker.Gst = SimpleNamespace(BufferFlags=SimpleNamespace(GAP=1))
+        worker.last_sample, worker.last_timing = {"audio": 0.9}, {"audio": (100, 10)}
+        worker.metrics = {"timestamp_drops": 0, "audio_buffers": 0}
+        worker.rewind_since, worker.discontinuous = {}, set()
+        worker.reset = AsyncMock()
+        sample = Mock()
+        sample.get_buffer.return_value.has_flags.return_value = False
+        sample.get_caps.return_value = caps
+        with patch(f"{type(worker).__module__}.from_gst_buffer",
+                   side_effect=[MediaFrame(b"pcm", 95, 10), MediaFrame(b"pcm", 110, 10)]):
+            await worker.ingest("audio", sample, 1.0)
+            worker.generation.write.assert_not_called()
+            await worker.ingest("audio", sample, 1.1)
+        worker.reset.assert_not_awaited()
+        self.assertEqual(worker.metrics["timestamp_drops"], 1)
+        self.assertNotIn("audio", worker.discontinuous)
+        worker.generation.write.assert_called_once_with("audio", MediaFrame(b"pcm", 110, 10, flags=DISCONT))
 
     async def test_stop_cancels_pending_start_without_a_process(self):
         """A long dependency preflight must not delay a manual stop until it times out."""

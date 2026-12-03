@@ -18,6 +18,8 @@ const SESSION_COUNTER_LABELS = {
   late_drops: "Відкинуто через запізнення",
   capture_discontinuities: "Розриви під час захоплення",
   signal_losses: "Втрати сигналу",
+  timestamp_drops: "Відкинуто через часові мітки",
+  format_drops: "Відкинуто під час зміни формату",
 };
 const sessionNumber = new Intl.NumberFormat("uk-UA");
 const sessionTime = new Intl.DateTimeFormat("uk-UA", { dateStyle: "short", timeStyle: "medium" });

@@ -17,6 +17,8 @@ from converter.node_sdk.shm import MAX_BYTES
 
 SIGNAL_TIMEOUT = 1
 RECONNECT_DELAY = 1
+FORMAT_CONFIRM_SECONDS = 0.2
+TIMESTAMP_RESET_SECONDS = 0.5
 MAX_START_SKEW = 250_000_000
 AUDIO_RING = (16, 512 * 1024)
 DISCOVERY_FIELDS = ("discovery_server_enabled", "discovery_servers", "receive_groups")
@@ -44,11 +46,13 @@ class Worker(NodeWorker):
         self.settings = self.context.config["settings"]
         self.previous_config_dir = os.environ.get("NDI_CONFIG_DIR")
         self.caps, self.frames, self.last_sample, self.last_timing = {}, {}, {}, {}
+        self.pending_caps, self.rewind_since = {}, {}
         self.discontinuous = {"video", "audio"}
         self.first_video = None
         self.audio_active = False
         self.metrics = {"video_frames": 0, "audio_buffers": 0, "shm_drops": 0,
-                        "capture_discontinuities": 0, "signal_losses": 0}
+                        "capture_discontinuities": 0, "signal_losses": 0,
+                        "timestamp_drops": 0, "format_drops": 0}
         self.ndi_config = tempfile.TemporaryDirectory(prefix="ip-media-ndi-input-")
         path = Path(self.ndi_config.name)
         config = receive_config(discovery_settings(self.settings))
@@ -112,7 +116,8 @@ class Worker(NodeWorker):
                 if self.generation and (now - self.last_sample["video"] > SIGNAL_TIMEOUT
                         or (self.audio_active and now - self.last_sample["audio"] > SIGNAL_TIMEOUT)):
                     self.metrics["signal_losses"] += 1
-                    await self.reset()
+                    reason = "video_timeout" if now - self.last_sample["video"] > SIGNAL_TIMEOUT else "audio_timeout"
+                    await self.reset(reason)
                 for _ in range(4):
                     received = False
                     for endpoint, sink in self.sinks.items():
@@ -126,7 +131,7 @@ class Worker(NodeWorker):
                 await asyncio.sleep(0.002)
             if self.generation is not None:
                 self.metrics["signal_losses"] += 1
-            await self.reset()
+            await self.reset("source_eos")
             self.close_pipeline()
             await asyncio.sleep(RECONNECT_DELAY)
 
@@ -136,13 +141,11 @@ class Worker(NodeWorker):
         if buffer.has_flags(self.Gst.BufferFlags.GAP):
             return
         caps = sample.get_caps()
+        if not await self.accept_caps(endpoint, caps, now):
+            return
         previous = self.caps.get(endpoint)
         changed = previous is None or not previous.is_equal(caps)
-        if (previous is not None and changed) or (endpoint == "audio" and self.generation and not self.audio_active):
-            await self.reset()
-            changed = True
         self.caps[endpoint] = caps
-        self.last_sample[endpoint] = now
         payload, flags = None, 0
         if endpoint == "video":
             if changed:
@@ -158,17 +161,39 @@ class Worker(NodeWorker):
         previous_timing = self.last_timing.get(endpoint)
         if previous_timing is not None:
             previous_pts, previous_duration = previous_timing
-            if frame.pts < previous_pts:
-                await self.reset()
+            if frame.pts <= previous_pts:
+                self.metrics["timestamp_drops"] += 1
+                self.discontinuous.add(endpoint)
+                if now - self.rewind_since.setdefault(endpoint, now) >= TIMESTAMP_RESET_SECONDS:
+                    await self.reset(f"{endpoint}_timestamp_reset")
                 return
             if frame.flags & DISCONT or frame.pts > previous_pts + previous_duration + 10_000_000:
                 self.metrics["capture_discontinuities"] += 1
                 frame = replace(frame, flags=frame.flags | DISCONT)
+        self.rewind_since.pop(endpoint, None)
+        self.last_sample[endpoint] = now
         self.last_timing[endpoint] = (frame.pts, frame.duration)
         if self.generation is None:
             self.frames[endpoint] = frame
         else:
             self.write(endpoint, frame)
+
+    async def accept_caps(self, endpoint, caps, now):
+        """Keep the current contract while a consistent new format is being confirmed."""
+        previous = self.caps.get(endpoint)
+        audio_joining = endpoint == "audio" and self.generation is not None and not self.audio_active
+        if not audio_joining and (previous is None or previous.is_equal(caps)):
+            self.pending_caps.pop(endpoint, None)
+            return True
+        candidate = self.pending_caps.get(endpoint)
+        if candidate is None or not candidate[0].is_equal(caps):
+            self.pending_caps[endpoint] = (caps, now)
+        elif now - candidate[1] >= FORMAT_CONFIRM_SECONDS:
+            await self.reset("audio_joined" if audio_joining else f"{endpoint}_format_changed")
+            return True
+        self.metrics["format_drops"] += 1
+        self.discontinuous.add(endpoint)
+        return False
 
     def video_payload(self, buffer):
         """Copy packed rows only when the decoder's memory stride differs from the SHM layout."""
@@ -233,7 +258,7 @@ class Worker(NodeWorker):
             self.discontinuous.add(endpoint)
             self.metrics["shm_drops"] += 1
 
-    async def reset(self):
+    async def reset(self, reason):
         """Withdraw stale media and prepare to negotiate the next generation."""
         if self.generation is not None:
             await self.generation.close()
@@ -242,13 +267,17 @@ class Worker(NodeWorker):
         self.frames.clear()
         self.last_sample.clear()
         self.last_timing.clear()
+        self.pending_caps.clear()
+        self.rewind_since.clear()
         self.discontinuous = {"video", "audio"}
         self.first_video = None
         self.audio_active = False
         for key in ("generation", "video_caps", "audio_caps"):
             self.metrics.pop(key, None)
         if self.context.status_snapshot()["state"] != "waiting_signal":
-            await self.context.set_state("waiting_signal")
+            status = self.context.status_snapshot()
+            status.update(state="waiting_signal", metrics={**self.metrics, "capture_reset_reason": reason})
+            await self.context.publish_status(status)
 
     def close_pipeline(self):
         """Release the native receiver and both sinks."""
