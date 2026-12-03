@@ -18,6 +18,7 @@ from converter.hardware.decklink_capabilities import DeckLinkCapabilityManager
 from converter.config.validation import ConfigError, SchemaRegistry, canonical_id, decode_json
 from converter.config.modules import ModuleRegistry
 from converter.config.store import NodeConfigStore
+from converter.ndi.discovery import discover_sources
 from converter.runtime.client import RuntimeClient
 from converter.control.preview import BOUNDARY, PreviewPool
 
@@ -310,6 +311,13 @@ def stop_worker(node_id: str, actor=Depends(node_editor)):
     result = RUNTIME.call("stop", node_id=node_id)
     STORE.record("node.stop", actor["username"], node_id=node_id)
     return result
+
+
+@app.post("/api/ndi/discover")
+async def discover_ndi(request: Request, actor=Depends(node_editor)):
+    """Discover sources only when an editor explicitly requests a scan."""
+    settings = decode_json(await request.body())
+    return await run_in_threadpool(discover_sources, settings)
 
 
 @app.get("/api/hardware/encoder-capabilities")

@@ -1,6 +1,30 @@
 # NDI discovery та groups
 
-Оновлено: 2026-11-17. Медіатракт працює через gst-plugin-ndi. Discovery Server, groups та взаємодія з mDNS належать до NDI runtime, який використовує плагін.
+Пошук джерел використовує провайдер `ndideviceprovider` із gst-plugin-ndi. Discovery Server, групи та взаємодія з mDNS належать до NDI runtime, який використовує плагін.
+
+## Разовий пошук джерел
+
+`POST /api/ndi/discover` доступний адміністратору й оператору. Запит із браузера використовує поточну сесію і CSRF-токен. Майбутній NDI Input викликатиме його при відкритті вибору джерела або явному оновленні списку. Кожен виклик створює окремий процес із власним тимчасовим `ndi-config.v1.json`. Провайдер збирає результати 5 секунд. Загальний ліміт процесу — 12 секунд. Одночасно доступні два пошуки. Після повернення результату процес завершується. Фонового опитування й спільного кешу джерел немає.
+
+Тіло запиту для mDNS і Discovery Server в одному пошуку:
+
+```json
+{
+  "discovery_server_enabled": true,
+  "discovery_servers": ["ndi-discovery.example:5959"],
+  "receive_groups": ["Public", "Studio"]
+}
+```
+
+Порожній об’єкт `{}` запускає пошук через mDNS у групі `Public`. При вимкненому Discovery Server список адрес у чернетці можна зберігати. Відповідь містить `sources` з точними `ndi_name` та `url_address` (або `null`, якщо адресу не повідомлено) і прапор `truncated`, якщо знайдено понад 512 джерел. Порожній список є валідним результатом пошуку.
+
+Модуль можна перевірити вручну на Ubuntu від імені сервісного користувача:
+
+```bash
+cd /opt/ip-media-tool/current
+sudo -H -u ip-media-tool env PYTHONPATH="$PWD/src" PYTHONDONTWRITEBYTECODE=1 \
+  /usr/bin/python3 -c 'import json; from converter.ndi.discovery import discover_sources; print(json.dumps(discover_sources({}), ensure_ascii=False, indent=2))'
+```
 
 ## Конфігурація процесу
 
@@ -10,7 +34,7 @@
 
 Глобальний NDI конфіг користувача сервісу не переписується нодами. Зміна discovery/groups передбачає контрольований перезапуск відповідного worker і його discovery context; hot reload не обіцяється.
 
-Розглянутий GStreamer device provider створює стандартний NDI finder, а sink — NDI sender. Отже, базовий шлях — налаштувати runtime перед стартом плагіна. [Device provider source](https://github.com/GStreamer/gst-plugins-rs/blob/main/net/ndi/src/device_provider/imp.rs), [sink source](https://github.com/GStreamer/gst-plugins-rs/blob/main/net/ndi/src/ndisink/imp.rs). Зафіксувати точну ревізію при виборі plugin release; main не є pin версії.
+GStreamer device provider створює стандартний NDI finder, а sink — NDI sender. Налаштування застосовуються до ініціалізації runtime. [Device provider у gst-plugin-ndi 0.15.4](https://github.com/GStreamer/gst-plugins-rs/blob/0.15.4/net/ndi/src/device_provider/imp.rs) · [NDI sink у gst-plugin-ndi 0.15.4](https://github.com/GStreamer/gst-plugins-rs/blob/0.15.4/net/ndi/src/ndisink/imp.rs)
 
 ## Одночасний mDNS і Discovery Server
 
@@ -28,4 +52,4 @@
 - Відмова сервера не вимикає доступний локальний discovery; каталог оновлюється після відновлення сервера.
 - Перевірено всі чотири комбінації вмикання сервера на input/output; зміна конфігурації однієї ноди не впливає на іншу. Подвійне оголошення виходу не входить у вимоги.
 
-Ці сценарії виконуються пізніше за планом, після каркаса системи. Поточна робота — аналіз і документування.
+Разовий пошук можна перевірити вже зараз. Сценарії, які потребують NDI Input або Output, виконуються після реалізації відповідних нод.
