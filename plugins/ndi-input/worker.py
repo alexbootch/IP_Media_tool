@@ -50,6 +50,7 @@ class Worker(NodeWorker):
         self.discontinuous = {"video", "audio"}
         self.first_video = None
         self.audio_active = False
+        self.timestamp_mode = "auto"
         self.metrics = {"video_frames": 0, "audio_buffers": 0, "shm_drops": 0,
                         "capture_discontinuities": 0, "signal_losses": 0,
                         "timestamp_drops": 0, "format_drops": 0}
@@ -74,6 +75,8 @@ class Worker(NodeWorker):
         if self.settings.get("url_address"):
             source.set_property("url-address", self.settings["url_address"])
         set_enum(source, "color-format", "uyvy-bgra")
+        set_enum(source, "timestamp-mode", self.timestamp_mode)
+        self.metrics["timestamp_mode"] = self.timestamp_mode
         demux = make(Gst, "ndisrcdemux")
         self.sinks = {
             kind: make(Gst, "appsink", sync=False, **{"async": False}, max_buffers=limit,
@@ -85,6 +88,7 @@ class Worker(NodeWorker):
         self.pad_targets = {"video": self.sinks["video"], "audio": audio}
         self.pad_error = None
         self.source_ended = False
+        self.reconnect_reason = None
         self.pipeline.add(self.sinks["video"])
         link_chain(self.pipeline, audio, pcm, self.sinks["audio"])
         link_chain(self.pipeline, source, demux)
@@ -105,7 +109,7 @@ class Worker(NodeWorker):
         return self.Gst.PadProbeReturn.OK
 
     async def consume(self):
-        """Reconnect after EOS and withdraw contracts when media stops arriving."""
+        """Reopen both branches together after EOS or a change of timestamp mode."""
         loop = asyncio.get_running_loop()
         while True:
             self.build_pipeline()
@@ -125,15 +129,21 @@ class Worker(NodeWorker):
                         if sample is not None:
                             await self.ingest(endpoint, sample, now)
                             received = True
-                    if not received:
+                        if self.reconnect_reason:
+                            break
+                    if not received or self.reconnect_reason:
                         break
+                if self.reconnect_reason:
+                    break
                 await self.open_generation(now)
                 await asyncio.sleep(0.002)
-            if self.generation is not None:
+            reconnect_reason = self.reconnect_reason
+            if self.generation is not None and reconnect_reason is None:
                 self.metrics["signal_losses"] += 1
-            await self.reset("source_eos")
+            await self.reset(reconnect_reason or "source_eos")
             self.close_pipeline()
-            await asyncio.sleep(RECONNECT_DELAY)
+            if reconnect_reason is None:
+                await asyncio.sleep(RECONNECT_DELAY)
 
     async def ingest(self, endpoint, sample, now):
         """Normalize a sample and keep both streams on their shared GStreamer timeline."""
@@ -165,7 +175,12 @@ class Worker(NodeWorker):
                 self.metrics["timestamp_drops"] += 1
                 self.discontinuous.add(endpoint)
                 if now - self.rewind_since.setdefault(endpoint, now) >= TIMESTAMP_RESET_SECONDS:
-                    await self.reset(f"{endpoint}_timestamp_reset")
+                    if self.timestamp_mode == "auto":
+                        # Switch both streams to the receiver clock before publishing again.
+                        self.timestamp_mode = "receive-time"
+                        self.reconnect_reason = f"{endpoint}_receive_time"
+                    else:
+                        await self.reset(f"{endpoint}_timestamp_reset")
                 return
             if frame.flags & DISCONT or frame.pts > previous_pts + previous_duration + 10_000_000:
                 self.metrics["capture_discontinuities"] += 1

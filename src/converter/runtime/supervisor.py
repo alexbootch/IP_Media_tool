@@ -45,6 +45,8 @@ CAPTURE_RESET_REASONS = {
     "audio_format_changed": "Змінився формат аудіо",
     "video_timestamp_reset": "Часові мітки відео тривало не просуваються",
     "audio_timestamp_reset": "Часові мітки аудіо тривало не просуваються",
+    "video_receive_time": "Часові мітки відео зависли, перемикаємо аудіо й відео на час прийому",
+    "audio_receive_time": "Часові мітки аудіо зависли, перемикаємо аудіо й відео на час прийому",
 }
 LOGGER = logging.getLogger("ip-media-tool.runtime")
 

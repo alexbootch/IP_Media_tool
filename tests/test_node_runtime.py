@@ -152,8 +152,8 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await worker.accept_caps("video", new_caps, 1.4))
         worker.reset.assert_awaited_once_with("video_format_changed")
 
-    async def test_ndi_one_backward_timestamp_preserves_the_contract(self):
-        """Drop an isolated rewind and mark the next valid sample discontinuous."""
+    async def test_ndi_switches_clock_only_after_a_sustained_timestamp_stall(self):
+        """Mark an isolated rewind and reopen both branches for a sustained stall."""
         worker = load_worker(ROOT, "ndi-input")(self.context)
         caps = Mock()
         caps.is_equal.return_value = True
@@ -164,6 +164,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         worker.last_sample, worker.last_timing = {"audio": 0.9}, {"audio": (100, 10)}
         worker.metrics = {"timestamp_drops": 0, "audio_buffers": 0}
         worker.rewind_since, worker.discontinuous = {}, set()
+        worker.timestamp_mode, worker.reconnect_reason = "auto", None
         worker.reset = AsyncMock()
         sample = Mock()
         sample.get_buffer.return_value.has_flags.return_value = False
@@ -177,6 +178,14 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(worker.metrics["timestamp_drops"], 1)
         self.assertNotIn("audio", worker.discontinuous)
         worker.generation.write.assert_called_once_with("audio", MediaFrame(b"pcm", 110, 10, flags=DISCONT))
+        self.assertEqual(worker.timestamp_mode, "auto")
+        with patch(f"{type(worker).__module__}.from_gst_buffer", return_value=MediaFrame(b"pcm", 110, 10)):
+            await worker.ingest("audio", sample, 2.0)
+            self.assertIsNone(worker.reconnect_reason)
+            await worker.ingest("audio", sample, 2.6)
+        self.assertEqual(worker.timestamp_mode, "receive-time")
+        self.assertEqual(worker.reconnect_reason, "audio_receive_time")
+        worker.reset.assert_not_awaited()
 
     async def test_stop_cancels_pending_start_without_a_process(self):
         """A long dependency preflight must not delay a manual stop until it times out."""
