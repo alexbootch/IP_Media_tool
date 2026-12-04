@@ -8,11 +8,13 @@ ASSUME_YES=0
 BASE_ONLY=0
 ISSUES=0
 TEMP_DIR=
+NVIDIA_POLICY_TEMP=
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 PROJECT_DIR=$(cd -- "$SCRIPT_DIR/../.." && pwd)
 PACKAGE_FILE="$PROJECT_DIR/packaging/ubuntu-24.04.packages"
 DECKLINK_BASELINE=16.4a1
 NVIDIA_BASELINE=580.178.04
+NVIDIA_UPDATE_POLICY=/etc/apt/apt.conf.d/99-ip-media-tool-nvidia-manual
 PACKAGES=()
 MISSING=()
 
@@ -20,7 +22,10 @@ log() { printf '%s\n' "$*"; }
 warn() { printf 'WARNING: %s\n' "$*" >&2; }
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 issue() { warn "$*"; ISSUES=$((ISSUES + 1)); }
-cleanup() { if [[ -n "$TEMP_DIR" && -d "$TEMP_DIR" ]]; then rm -rf -- "$TEMP_DIR"; fi; }
+cleanup() {
+    if [[ -n "$NVIDIA_POLICY_TEMP" ]]; then rm -f -- "$NVIDIA_POLICY_TEMP"; fi
+    if [[ -n "$TEMP_DIR" && -d "$TEMP_DIR" ]]; then rm -rf -- "$TEMP_DIR"; fi
+}
 trap cleanup EXIT
 trap 'printf "ERROR: command failed at line %s (exit %s). No automatic rollback of OS packages was attempted.\n" "$LINENO" "$?" >&2' ERR
 
@@ -29,7 +34,7 @@ usage() {
 Usage: sudo bash tools/install/install-components.sh [--yes] [--base-only]
        bash tools/install/install-components.sh --check [--base-only]
 
---check      Inspect installed prerequisites; do not install packages or update APT.
+--check      Inspect installed prerequisites without changing packages or APT configuration.
 --yes        Accept the displayed APT installation transaction without its prompt.
 --base-only  Prepare the distribution runtime; missing NDI does not affect exit status.
 --help       Show this help.
@@ -38,6 +43,7 @@ Exit codes: 0 = selected scope satisfied; 1 = installation/command error;
             2 = unresolved prerequisites (including NDI unless --base-only).
 
 No drivers, application code, Python pip packages or SDKs are downloaded/built.
+Install mode excludes a verified NVIDIA driver and its libraries from unattended-upgrades.
 No Converter services, media pipelines, tests, reboots or Git operations run.
 Distribution package maintainer scripts may start their own services (e.g. Avahi).
 USAGE
@@ -87,6 +93,31 @@ installed() {
     [[ "$status" == 'install ok installed' ]]
 }
 
+# Keep the NVIDIA exception separate from the system and administrator APT configuration.
+configure_nvidia_manual_updates() {
+    if [[ -L "$NVIDIA_UPDATE_POLICY" || ( -e "$NVIDIA_UPDATE_POLICY" && ! -f "$NVIDIA_UPDATE_POLICY" ) ]]; then
+        return 1
+    fi
+    NVIDIA_POLICY_TEMP=$(mktemp /etc/apt/apt.conf.d/.ip-media-tool-nvidia.XXXXXXXX) || return 1
+    cat > "$NVIDIA_POLICY_TEMP" <<'APT_POLICY' || return 1
+// Managed by IP Media Tool. NVIDIA driver packages are updated manually.
+Unattended-Upgrade::Package-Blacklist {
+    "^nvidia-(?!container-|docker)";
+    "^libnvidia-(?!container)";
+    "^xserver-xorg-video-nvidia-";
+    "^linux-(modules|objects|signatures)-nvidia-";
+};
+APT_POLICY
+    if ! cmp -s -- "$NVIDIA_POLICY_TEMP" "$NVIDIA_UPDATE_POLICY"; then
+        chmod 0644 "$NVIDIA_POLICY_TEMP" &&
+            mv -fT -- "$NVIDIA_POLICY_TEMP" "$NVIDIA_UPDATE_POLICY" || return 1
+    else
+        rm -f -- "$NVIDIA_POLICY_TEMP" || return 1
+    fi
+    NVIDIA_POLICY_TEMP=
+    log "NVIDIA: automatic driver updates excluded via $NVIDIA_UPDATE_POLICY; manual APT updates remain available."
+}
+
 check_driver() {
     local vendor=$1 label=$2 module=$3 expected=$4 found=0 bound=0 device value driver version
     for device in /sys/bus/pci/devices/*; do
@@ -128,6 +159,7 @@ check_driver() {
         warn "$label version differs from the inventory baseline; no automatic driver replacement. Media compatibility remains to be verified."
     fi
     if [[ "$module" == nvidia ]]; then
+        local driver_issues=$ISSUES
         if ! command -v nvidia-smi >/dev/null || ! timeout 15s nvidia-smi --query-gpu=name,driver_version --format=csv,noheader; then
             issue 'NVIDIA: nvidia-smi is unavailable or unsuccessful. Repair the driver/userspace installation manually.'
         fi
@@ -141,6 +173,10 @@ check_driver() {
             done
         else
             issue 'ldconfig is unavailable; NVIDIA userspace library availability could not be checked.'
+        fi
+        if [[ "$MODE" == install ]] && ((ISSUES == driver_issues)); then
+            configure_nvidia_manual_updates ||
+                issue "NVIDIA: could not configure the unattended-upgrades exception at $NVIDIA_UPDATE_POLICY."
         fi
     fi
 }

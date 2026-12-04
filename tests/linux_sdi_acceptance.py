@@ -11,20 +11,23 @@ from converter.config.validation import ConfigError, canonical_id, read_json
 from converter.runtime.client import RuntimeClient
 
 
-def snapshot(client, node_ids):
-    """Read the normal runtime statuses and verify the three roles and wiring in the graph."""
+SDI_ROUTE = ("sdi-input", "sdi-output", "sdi-input")
+
+
+def snapshot(client, node_ids, node_types=SDI_ROUTE):
+    """Read runtime statuses and verify each role and the producer-to-sender generation."""
     workers = [client.call("status", node_id=node_id) for node_id in node_ids]
     if any(item["state"] != "running" for item in workers):
         raise RuntimeError("All three graph nodes must be running: " + ", ".join(
             f"{node_id}={item['state']}" for node_id, item in zip(node_ids, workers)))
     statuses = [item["status"] for item in workers]
-    if [item["node_type"] for item in statuses] != ["sdi-input", "sdi-output", "sdi-input"]:
-        raise RuntimeError("Provide UUIDs for source input, SDI output, and loopback input in that order.")
-    metrics = [item["metrics"] for item in statuses]
+    if tuple(item["node_type"] for item in statuses) != node_types:
+        raise RuntimeError("Expected running roles in this order: " + ", ".join(node_types))
+    metrics = [{**item["metrics"], "instance_id": item["instance_id"]} for item in statuses]
     if not all(item.get("generation") for item in metrics) or metrics[0]["generation"] != metrics[1]["generation"]:
         raise RuntimeError("Wait for source/consumer generation metrics and check the output connection.")
     if any("av_pairs" not in metrics[index] for index in (0, 2)):
-        raise RuntimeError("Enable the A/V marker measurement on both input nodes.")
+        raise RuntimeError("Wait for embedded audio and enable A/V marker measurement on both inputs.")
     return metrics
 
 
@@ -33,23 +36,24 @@ def average(before, after):
     return (after["av_sum_ns"] - before["av_sum_ns"]) / (after["av_pairs"] - before["av_pairs"])
 
 
-def collect(client, node_ids, baseline, wanted, deadline):
+def collect(client, node_ids, baseline, wanted, deadline, node_types=SDI_ROUTE):
     """Wait for fresh marker pairs without combining generations or ignoring route loss."""
     while time.monotonic() < deadline:
-        now = snapshot(client, node_ids)
-        if any(old["generation"] != new["generation"] for old, new in zip(baseline, now)):
-            raise RuntimeError("An SDI signal or transport generation changed during measurement.")
+        now = snapshot(client, node_ids, node_types)
+        if any((old["instance_id"], old["generation"]) != (new["instance_id"], new["generation"])
+               for old, new in zip(baseline, now)):
+            raise RuntimeError("A worker or transport generation changed during measurement.")
         if all(now[index]["av_pairs"] - baseline[index]["av_pairs"] >= wanted for index in (0, 2)):
             return now
         time.sleep(1)
     raise RuntimeError("Too few flash/click pairs. Check the physical loopback and marker levels.")
 
 
-def check_route(client, node_ids, pairs, deadline, budget_ns):
-    """Compare two windows of physical A/V offsets and check route loss counters."""
-    baseline = snapshot(client, node_ids)
-    middle = collect(client, node_ids, baseline, pairs // 2, deadline)
-    end = collect(client, node_ids, middle, pairs - pairs // 2, deadline)
+def check_route(client, node_ids, pairs, deadline, budget_ns, node_types=SDI_ROUTE):
+    """Compare two windows of measured A/V offsets and check route loss counters."""
+    baseline = snapshot(client, node_ids, node_types)
+    middle = collect(client, node_ids, baseline, pairs // 2, deadline, node_types)
+    end = collect(client, node_ids, middle, pairs - pairs // 2, deadline, node_types)
     first_added = average(baseline[2], middle[2]) - average(baseline[0], middle[0])
     second_added = average(middle[2], end[2]) - average(middle[0], end[0])
     losses = {}
@@ -76,18 +80,18 @@ def check_route(client, node_ids, pairs, deadline, budget_ns):
         raise RuntimeError("Added A/V offset or drift exceeded the selected budget.")
     if any(losses.values()):
         raise RuntimeError("The route reported dropped frames during measurement.")
-    print("Physical SDI loopback A/V acceptance passed")
+    print("A/V acceptance passed: " + " → ".join(node_types))
 
 
-def configure_markers(client, node_dir, node_ids, enabled):
+def configure_markers(client, node_dir, node_ids, enabled, input_types=("sdi-input", "sdi-input")):
     """Set the diagnostic on the two stopped inputs through the runtime config writer."""
     changes = []
-    for node_id in node_ids:
+    for node_id, node_type in zip(node_ids, input_types, strict=True):
         canonical_id(node_id)
         config = read_json(node_dir / f"{node_id}.json")
         worker = client.call("status", node_id=node_id)
-        if config["id"] != node_id or config["type"] != "sdi-input":
-            raise RuntimeError("Marker setup requires two SDI Input node IDs.")
+        if config["id"] != node_id or config["type"] != node_type:
+            raise RuntimeError(f"Marker setup expected {node_type} for {node_id}.")
         if worker["state"] != "stopped" or worker["process_alive"] or worker["restart_pending"]:
             raise RuntimeError(f"Stop the input node before configuring markers: {node_id}")
         if config["settings"].get("measure_av", False) != enabled:

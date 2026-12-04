@@ -59,22 +59,37 @@ def read_list(settings, field, default, max_items, max_length):
     return list(dict.fromkeys(normalized))
 
 
-def receive_config(settings):
-    """Translate a receiver's discovery settings to the native NDI JSON format."""
-    allowed = {"discovery_server_enabled", "discovery_servers", "receive_groups"}
-    if not isinstance(settings, dict) or settings.keys() - allowed:
-        raise ConfigError("invalid_config", "Unknown NDI discovery settings.")
+def discovery_addresses(settings):
+    """Validate addresses and return the effective server list for one NDI process."""
     enabled = settings.get("discovery_server_enabled", False)
     if type(enabled) is not bool:
         raise ConfigError("invalid_config", "Discovery Server must be enabled or disabled.")
     servers = read_list(settings, "discovery_servers", [], 8, 260)
     if (enabled and not servers) or any(not valid_server(server) for server in servers):
         raise ConfigError("invalid_config", "Specify valid Discovery Server addresses.")
+    return ",".join(servers) if enabled else ""
+
+
+def receive_config(settings):
+    """Translate a receiver's discovery settings to the native NDI JSON format."""
+    allowed = {"discovery_server_enabled", "discovery_servers", "receive_groups"}
+    if not isinstance(settings, dict) or settings.keys() - allowed:
+        raise ConfigError("invalid_config", "Unknown NDI discovery settings.")
+    addresses = discovery_addresses(settings)
     groups = read_list(settings, "receive_groups", ["Public"], 32, 128)
     return {"ndi": {
-        "networks": {"discovery": ",".join(servers) if enabled else ""},
+        "networks": {"discovery": addresses},
         "groups": {"recv": ",".join(groups or ["Public"])},
     }}
+
+
+def send_config(settings):
+    """Translate the sender's isolated discovery and publication groups to native JSON."""
+    addresses = discovery_addresses(settings)
+    groups = ",".join(read_list(settings, "send_groups", ["Public"], 32, 128) or ["Public"])
+    if len(groups.encode("utf-8")) > 248:
+        raise ConfigError("invalid_config", "NDI publication groups exceed 248 UTF-8 bytes.")
+    return {"ndi": {"networks": {"discovery": addresses}, "groups": {"send": groups}}}
 
 
 def discover_sources(settings):

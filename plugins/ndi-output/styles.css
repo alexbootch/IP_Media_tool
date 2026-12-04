@@ -1,0 +1,4 @@
+[data-node-type="ndi-output"] > .node-ndi-output__fields {
+  display: grid;
+  gap: var(--node-field-gap);
+}

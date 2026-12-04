@@ -43,6 +43,7 @@ export function mount(container, { readOnly, request }) {
 
   let dirty = false;
   let pending = null;
+  let measureAv;
 
   /** Update the select while retaining an unchanged draft or a saved offline source. */
   function showSources(sources, selected) {
@@ -76,11 +77,12 @@ export function mount(container, { readOnly, request }) {
     if (settings.discovery_server_enabled && !settings.discovery_servers.length) {
       throw new Error("Вкажіть адресу Discovery Server.");
     }
-    return { ndi_name, url_address, ...settings };
+    return { ndi_name, url_address, ...settings, ...(measureAv === undefined ? {} : { measure_av: measureAv }) };
   }
 
   /** Load saved discovery settings without contacting the network. */
   function applySettings(settings) {
+    measureAv = settings.measure_av;
     serverEnabled.checked = settings.discovery_server_enabled ?? false;
     servers.disabled = readOnly || !serverEnabled.checked;
     servers.required = serverEnabled.checked;

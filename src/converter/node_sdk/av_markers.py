@@ -3,7 +3,7 @@
 from collections import deque
 from struct import unpack_from
 
-from converter.node_sdk import DISCONT
+from converter.node_sdk.shm import DISCONT
 
 
 MATCH_NS = 250_000_000
@@ -20,8 +20,8 @@ class Markers:
         self.sample_bytes = 2 if audio["format"] == "S16LE" else 4
         self.sample_stride = self.sample_bytes * audio["channels"]
         self.sample_rate = audio["sample_rate"]
-        self.threshold = 1 << (self.sample_bytes * 8 - 3)
-        self.unpack_fmt = "<h" if self.sample_bytes == 2 else "<i"
+        self.unpack_fmt = {"S16LE": "<h", "S32LE": "<i", "F32LE": "<f"}[audio["format"]]
+        self.threshold = 0.25 if audio["format"] == "F32LE" else 1 << (self.sample_bytes * 8 - 3)
         self.events = {"video": deque(maxlen=4), "audio": deque(maxlen=4)}
         self.last_click = -REFRACTORY_NS
         self.bright = None
@@ -29,7 +29,7 @@ class Markers:
 
     def observe(self, kind, frame):
         """Extract one marker edge and pair it without comparing independent clocks."""
-        if self.format not in {"UYVY", "v210"}:
+        if self.format not in {"UYVY", "v210", "BGRA"}:
             return
         if frame.flags & DISCONT:
             for queue in self.events.values():
@@ -47,11 +47,13 @@ class Markers:
             self.match()
 
     def video_is_bright(self, data):
-        """Read the center luma of a packed UYVY or v210 frame."""
+        """Detect a black-to-white transition at the center of a packed frame."""
         x, y = self.width // 2, self.height // 2
         row = self.stride * y
         if self.format == "UYVY":
             return data[row + x * 2 + 1] >= 128
+        if self.format == "BGRA":
+            return data[row + x * 4 + 1] >= 128
         group, pixel = divmod(x, 6)
         word, component = divmod(2 * pixel + 1, 3)
         packed = unpack_from("<I", data, row + group * 16 + word * 4)[0]

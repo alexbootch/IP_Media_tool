@@ -10,6 +10,7 @@ import tempfile
 from converter.config.validation import ConfigError
 from converter.ndi.discovery import receive_config
 from converter.node_sdk import DISCONT, NodeWorker, WorkerDiagnostic
+from converter.node_sdk.av_markers import Markers
 from converter.node_sdk.gst_pipeline import check_bus, link_chain, make, play, set_enum
 from converter.node_sdk.gst_shm import describe_caps, from_gst_buffer, gst, validate_caps, video_flag_map
 from converter.node_sdk.shm import MAX_BYTES
@@ -42,7 +43,7 @@ class Worker(NodeWorker):
 
     async def start(self):
         """Apply private NDI settings and start the bounded receiver loop."""
-        self.task = self.pipeline = self.generation = self.ndi_config = None
+        self.task = self.pipeline = self.generation = self.ndi_config = self.markers = None
         self.settings = self.context.config["settings"]
         self.previous_config_dir = os.environ.get("NDI_CONFIG_DIR")
         self.caps, self.frames, self.last_sample, self.last_timing = {}, {}, {}, {}
@@ -255,6 +256,8 @@ class Worker(NodeWorker):
         for endpoint in buffers:
             self.write(endpoint, self.frames[endpoint])
         self.frames.clear()
+        if audio and self.settings.get("measure_av", False):
+            self.markers = Markers(video, audio[0], self.video_info.stride[0])
         await self.generation.publish()
         self.metrics.update(generation=self.generation.generation, video_caps=video["caps"])
         if audio:
@@ -269,6 +272,8 @@ class Worker(NodeWorker):
             self.discontinuous.discard(endpoint)
             counter = "video_frames" if endpoint == "video" else "audio_buffers"
             self.metrics[counter] += 1
+            if self.markers is not None:
+                self.markers.observe(endpoint, frame)
         else:
             self.discontinuous.add(endpoint)
             self.metrics["shm_drops"] += 1
@@ -287,6 +292,7 @@ class Worker(NodeWorker):
         self.discontinuous = {"video", "audio"}
         self.first_video = None
         self.audio_active = False
+        self.markers = None
         for key in ("generation", "video_caps", "audio_caps"):
             self.metrics.pop(key, None)
         if self.context.status_snapshot()["state"] != "waiting_signal":
@@ -306,6 +312,8 @@ class Worker(NodeWorker):
             self.task.result()
         status = await super().get_status()
         status["metrics"] = dict(getattr(self, "metrics", {}))
+        if getattr(self, "markers", None) is not None:
+            status["metrics"].update(self.markers.metrics)
         return status
 
     async def stop(self):
