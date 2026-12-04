@@ -1,5 +1,7 @@
 """Small GStreamer helpers shared by workers that bridge hardware and SHM."""
 
+import re
+
 from converter.node_sdk.worker import WorkerDiagnostic
 
 
@@ -49,9 +51,21 @@ def check_bus(Gst, pipeline, *, allow_eos=False):
             pipeline.recalculate_latency()
         elif message.type == Gst.MessageType.ERROR:
             error, _ = message.parse_error()
-            factory = message.src.get_factory() if isinstance(message.src, Gst.Element) else None
+            source = message.src
+            factory = source.get_factory() if isinstance(source, Gst.Element) else None
             name = factory.get_name() if factory is not None else "pipeline"
-            raise WorkerDiagnostic("pipeline_error", f"GStreamer {name}: {error.domain}/{error.code}.")
+            if name == "appsrc" and re.fullmatch(r"sdi-(?:video-source|audio-source-[0-9]{1,2})", source.get_name()):
+                name = f"{name} ({source.get_name()})"
+            detail = message.parse_error_details()
+            reason = ""
+            if detail is not None:
+                found, flow = detail.get_int("flow-return")
+                if found:
+                    try:
+                        reason = f" · {Gst.FlowReturn(flow).value_nick} ({flow})"
+                    except ValueError:
+                        reason = f" · flow-return {flow}"
+            raise WorkerDiagnostic("pipeline_error", f"GStreamer {name}: {error.domain}/{error.code}{reason}.")
         elif allow_eos:
             return True
         else:

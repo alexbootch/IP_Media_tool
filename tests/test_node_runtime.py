@@ -112,43 +112,46 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             plugin.audio_channel_counts([{"channels": 17, "sample_rate": 48000, "format": "F32LE", "layout": "interleaved"}])
 
     def test_sdi_output_pcm_padding_preserves_channel_order(self):
-        """Verify that one four-channel bank and two stereo banks fill the same slots."""
+        """Verify padding on successive PCM frames and the offset of a second bank."""
         plugin = sys.modules[load_worker(ROOT, "sdi-output").__module__]
-        samples = [1, 2, 3, 4]
-        single = plugin.audio_channel_matrix(4, 8, 0)
-        first = plugin.audio_channel_matrix(2, 8, 0)
-        second = plugin.audio_channel_matrix(2, 8, 2)
-        expected = samples + [0] * 4
-        self.assertEqual([sum(sample * gain for sample, gain in zip(samples, row)) for row in single], expected)
-        self.assertEqual([sum(sample * gain for sample, gain in zip(samples, left + right))
-                          for left, right in zip(first, second)], expected)
+        stereo = struct.pack("<4h", 1000, -2000, 3000, -4000)
+        for offset, expected in (
+            (0, (1000, -2000, 0, 0, 0, 0, 0, 0, 3000, -4000, 0, 0, 0, 0, 0, 0)),
+            (2, (0, 0, 1000, -2000, 0, 0, 0, 0, 0, 0, 3000, -4000, 0, 0, 0, 0)),
+        ):
+            with self.subTest(offset=offset):
+                self.assertEqual(plugin.pad_pcm(stereo, 2, 2, 8, offset), struct.pack("<16h", *expected))
 
     def test_sdi_output_gstreamer_pads_four_channels_with_digital_silence(self):
-        """Check actual PCM from the GStreamer audio branch without opening DeckLink."""
-        from converter.node_sdk.gst_pipeline import make, play
+        """Check the NDI float-to-SDI path, including silent slots and playout PTS."""
+        from converter.node_sdk.gst_pipeline import check_bus, make, play
         from converter.node_sdk.gst_shm import gst
 
         worker = load_worker(ROOT, "sdi-output")(self.context)
         Gst = worker.Gst = gst()
         worker.pipeline = Gst.Pipeline.new("sdi-audio-padding-test")
-        sink = make(Gst, "appsink", sync=False, **{"async": False})
+        worker.metrics = {"audio_buffers": 0}
+        sink = make(Gst, "appsink", caps=worker.pcm_caps(8, "S32LE"), sync=False, **{"async": False})
         track = {
-            "channels": 4, "format": "S16LE", "endpoint_id": "audio",
-            "caps": "audio/x-raw,format=S16LE,rate=48000,channels=4,layout=interleaved,channel-mask=(bitmask)0",
+            "channels": 4, "format": "F32LE", "endpoint_id": "audio",
+            "caps": "audio/x-raw,format=F32LE,rate=48000,channels=4,layout=interleaved,channel-mask=(bitmask)0",
         }
         try:
             _, source, _ = worker.add_audio([track], sink, 8)["audio:0"]
             play(Gst, worker.pipeline)
-            buffer = Gst.Buffer.new_wrapped(struct.pack("<4h", 1000, -2000, 3000, -4000))
-            buffer.pts = 0
-            buffer.duration = Gst.SECOND // 48000
-            self.assertEqual(source.emit("push-buffer", buffer), Gst.FlowReturn.OK)
+            duration = Gst.SECOND // 48000
+            frame = MediaFrame(struct.pack("<4f", 0.25, -0.25, 0.5, -0.5), pts=120, duration=duration)
+            worker.push("audio:0", source, frame, origin=100, anchor=1000)
             sample = sink.emit("try-pull-sample", 2 * Gst.SECOND)
+            check_bus(Gst, worker.pipeline)
             self.assertIsNotNone(sample)
             self.assertEqual(sample.get_caps().get_structure(0).get_int("channels"), (True, 8))
-            data = sample.get_buffer()
-            self.assertEqual(struct.unpack("<8h", data.extract_dup(0, data.get_size())),
-                             (1000, -2000, 3000, -4000, 0, 0, 0, 0))
+            buffer = sample.get_buffer()
+            self.assertEqual((buffer.pts, buffer.duration), (1020, duration))
+            pcm = struct.unpack("<8i", buffer.extract_dup(0, buffer.get_size()))
+            for actual, expected in zip(pcm[:4], (1 << 29, -(1 << 29), 1 << 30, -(1 << 30))):
+                self.assertAlmostEqual(actual, expected, delta=1)
+            self.assertEqual(pcm[4:], (0, 0, 0, 0))
         finally:
             worker.pipeline.set_state(Gst.State.NULL)
 
