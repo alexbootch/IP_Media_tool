@@ -4,6 +4,8 @@ import asyncio
 import copy
 import json
 from pathlib import Path
+import struct
+import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
@@ -11,7 +13,7 @@ from unittest.mock import AsyncMock, Mock, patch
 from converter.config.validation import ConfigError, SchemaRegistry
 from converter.node_sdk.runner import load_worker
 from converter.node_sdk.shm import DISCONT, MediaFrame
-from converter.node_sdk.worker import WorkerContext
+from converter.node_sdk.worker import WorkerContext, WorkerDiagnostic
 from converter.runtime.protocol import MAX_FRAME, encode_frame
 from converter.runtime.supervisor import Supervisor, WorkerEntry
 
@@ -96,6 +98,59 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         await self.context.set_state("starting")
         with self.assertRaises(ConfigError):
             await self.context.set_state("running")
+
+    def test_sdi_output_selects_smallest_supported_pcm_bank(self):
+        """Choose the smallest hardware bank for a single or grouped PCM stream."""
+        plugin = sys.modules[load_worker(ROOT, "sdi-output").__module__]
+        for banks, expected in (([], (0, 2)), ([1], (1, 2)), ([2], (2, 2)),
+                                ([4], (4, 8)), ([1, 1, 1, 1], (4, 8)),
+                                ([8], (8, 8)), ([5, 4], (9, 16)), ([16], (16, 16))):
+            with self.subTest(banks=banks):
+                tracks = [{"channels": count, "sample_rate": 48000, "format": "F32LE", "layout": "interleaved"} for count in banks]
+                self.assertEqual(plugin.audio_channel_counts(tracks), expected)
+        with self.assertRaises(WorkerDiagnostic):
+            plugin.audio_channel_counts([{"channels": 17, "sample_rate": 48000, "format": "F32LE", "layout": "interleaved"}])
+
+    def test_sdi_output_pcm_padding_preserves_channel_order(self):
+        """Verify that one four-channel bank and two stereo banks fill the same slots."""
+        plugin = sys.modules[load_worker(ROOT, "sdi-output").__module__]
+        samples = [1, 2, 3, 4]
+        single = plugin.audio_channel_matrix(4, 8, 0)
+        first = plugin.audio_channel_matrix(2, 8, 0)
+        second = plugin.audio_channel_matrix(2, 8, 2)
+        expected = samples + [0] * 4
+        self.assertEqual([sum(sample * gain for sample, gain in zip(samples, row)) for row in single], expected)
+        self.assertEqual([sum(sample * gain for sample, gain in zip(samples, left + right))
+                          for left, right in zip(first, second)], expected)
+
+    def test_sdi_output_gstreamer_pads_four_channels_with_digital_silence(self):
+        """Check actual PCM from the GStreamer audio branch without opening DeckLink."""
+        from converter.node_sdk.gst_pipeline import make, play
+        from converter.node_sdk.gst_shm import gst
+
+        worker = load_worker(ROOT, "sdi-output")(self.context)
+        Gst = worker.Gst = gst()
+        worker.pipeline = Gst.Pipeline.new("sdi-audio-padding-test")
+        sink = make(Gst, "appsink", sync=False, **{"async": False})
+        track = {
+            "channels": 4, "format": "S16LE", "endpoint_id": "audio",
+            "caps": "audio/x-raw,format=S16LE,rate=48000,channels=4,layout=interleaved,channel-mask=(bitmask)0",
+        }
+        try:
+            _, source, _ = worker.add_audio([track], sink, 8)["audio:0"]
+            play(Gst, worker.pipeline)
+            buffer = Gst.Buffer.new_wrapped(struct.pack("<4h", 1000, -2000, 3000, -4000))
+            buffer.pts = 0
+            buffer.duration = Gst.SECOND // 48000
+            self.assertEqual(source.emit("push-buffer", buffer), Gst.FlowReturn.OK)
+            sample = sink.emit("try-pull-sample", 2 * Gst.SECOND)
+            self.assertIsNotNone(sample)
+            self.assertEqual(sample.get_caps().get_structure(0).get_int("channels"), (True, 8))
+            data = sample.get_buffer()
+            self.assertEqual(struct.unpack("<8h", data.extract_dup(0, data.get_size())),
+                             (1000, -2000, 3000, -4000, 0, 0, 0, 0))
+        finally:
+            worker.pipeline.set_state(Gst.State.NULL)
 
     async def test_live_media_withdrawal_has_a_correlated_request(self):
         """Withdraw a published generation while the worker is still running."""

@@ -17,6 +17,27 @@ FRACTIONAL_RATES = {"2398": Fraction(24000, 1001), "2997": Fraction(30000, 1001)
 SD_RATES = {"ntsc": Fraction(30000, 1001), "ntsc2398": Fraction(24000, 1001),
             "ntsc-p": Fraction(30000, 1001), "pal": Fraction(25), "pal-p": Fraction(25)}
 MAX_START_SKEW = 250_000_000
+DECKLINK_CHANNELS = (2, 8, 16)
+PCM_FORMATS = {"S16LE", "S32LE", "F32LE"}
+
+
+def audio_channel_counts(tracks):
+    """Select the smallest DeckLink bank that can carry all source channels."""
+    channels = 0
+    for track in tracks:
+        if (track["sample_rate"] != 48000 or track["format"] not in PCM_FORMATS
+                or track["layout"] != "interleaved" or track["channels"] < 1):
+            raise WorkerDiagnostic("unsupported_format", "SDI output requires 48 kHz interleaved PCM.")
+        channels += track["channels"]
+    for capacity in DECKLINK_CHANNELS:
+        if channels <= capacity:
+            return channels, capacity
+    raise WorkerDiagnostic("unsupported_format", f"DeckLink supports at most 16 audio channels; the contract has {channels}.")
+
+
+def audio_channel_matrix(channels, capacity, offset):
+    """Copy channels to consecutive slots and leave every other slot silent."""
+    return [[float(output == offset + source) for source in range(channels)] for output in range(capacity)]
 
 
 def mode_rate(mode):
@@ -50,7 +71,7 @@ class Worker(NodeWorker):
     async def on_contract(self, local_port_id, contract):
         """Tear down both branches at a generation boundary before binding a new reader."""
         await self.stop()
-        for key in ("generation", "video_caps", "audio_caps"):
+        for key in ("generation", "video_caps", "audio_caps", "audio_input_channels", "audio_output_channels"):
             self.metrics.pop(key, None)
         if self.context.status_snapshot()["state"] != "waiting_source":
             await self.context.set_state("waiting_source")
@@ -114,16 +135,78 @@ class Worker(NodeWorker):
         elements.append(final)
         return elements
 
+    def pcm_caps(self, channels, fmt):
+        """Describe embedded PCM slots as ordered channels without speaker remapping."""
+        return self.Gst.Caps.from_string(
+            f"audio/x-raw,format={fmt},rate=48000,channels={channels},layout=interleaved,channel-mask=(bitmask)0")
+
+    def audio_mapper(self, channels, capacity, offset):
+        """Configure and verify the exact one-to-one channel map for a PCM bank."""
+        Gst = self.Gst
+        convert = make(Gst, "audioconvert")
+        set_enum(convert, "dithering", "none")
+        matrix = audio_channel_matrix(channels, capacity, offset)
+        rows = ["<" + ", ".join(f"(float){value}" for value in row) + ">" for row in matrix]
+        Gst.util_set_object_arg(convert, "mix-matrix", "<" + ", ".join(rows) + ">")
+        if [list(row) for row in convert.get_property("mix-matrix")] != matrix:
+            raise WorkerDiagnostic("unsupported_format", "GStreamer rejected the SDI audio channel map.")
+        return convert
+
+    def add_audio(self, tracks, sink, capacity):
+        """Create an ordered, padded DeckLink audio bank for this contract."""
+        Gst = self.Gst
+        if not tracks:
+            silence = make(Gst, "audiotestsrc", is_live=True)
+            set_enum(silence, "wave", "silence")
+            link_chain(self.pipeline, silence, make(Gst, "capsfilter", caps=self.pcm_caps(capacity, "S32LE")), sink)
+            return {}
+
+        multiple = len(tracks) > 1
+        mixer = None
+        if multiple:
+            # The banks occupy disjoint channels and share the same timestamp origin.
+            mixer = make(Gst, "audiomixer", ignore_inactive_pads=True)
+            set_enum(mixer, "start-time-selection", "first")
+            link_chain(self.pipeline, mixer, make(Gst, "capsfilter", caps=self.pcm_caps(capacity, "S32LE")), sink)
+        sources = {}
+        offset = 0
+        for index, track in enumerate(tracks):
+            channels, fmt = track["channels"], track["format"]
+            maximum = 16
+            app = self.make_source(track, maximum)
+            if multiple or channels != capacity:
+                output_format = "S32LE" if multiple or fmt == "F32LE" else fmt
+                mapped = make(Gst, "capsfilter", caps=self.pcm_caps(capacity, output_format))
+                chain = [self.audio_mapper(channels, capacity, offset), mapped]
+            elif fmt == "F32LE":
+                chain = [make(Gst, "audioconvert"), make(
+                    Gst, "capsfilter", caps=Gst.Caps.from_string("audio/x-raw,format=S32LE"))]
+            else:
+                chain = []
+            if mixer is None:
+                link_chain(self.pipeline, app, *chain, sink)
+            else:
+                link_chain(self.pipeline, app, *chain)
+                if not chain[-1].link(mixer):
+                    raise WorkerDiagnostic("unsupported_format", "Cannot link a mapped PCM bank to the SDI audio aggregator.")
+            sources[f"audio:{index}"] = (track["endpoint_id"], app, maximum)
+            offset += channels
+        return sources
+
+    def make_source(self, description, maximum):
+        """Make a bounded live source with the contract's caps and timestamps."""
+        Gst = self.Gst
+        return make(Gst, "appsrc", caps=Gst.Caps.from_string(description["caps"]),
+                    is_live=True, format=Gst.Format.TIME, do_timestamp=False, block=False,
+                    max_bytes=0, max_buffers=maximum)
+
     def build_pipeline(self, contract):
-        """Validate embedded PCM and assemble both branches without resampling or remixing."""
+        """Build one video output and the chosen embedded PCM bank."""
         Gst = self.Gst
         video, tracks = contract["video"], contract["audio"]
-        if video is None or len(tracks) != 1:
-            raise WorkerDiagnostic("unsupported_format", "SDI output requires video and one interleaved PCM bank.")
-        audio = tracks[0]
-        if (audio["channels"] not in {2, 8, 16} or audio["sample_rate"] != 48000
-                or audio["format"] not in {"S16LE", "S32LE", "F32LE"} or audio["layout"] != "interleaved"):
-            raise WorkerDiagnostic("unsupported_format", "DeckLink requires 48 kHz interleaved PCM with 2, 8 or 16 channels.")
+        if video is None:
+            raise WorkerDiagnostic("unsupported_format", "SDI output requires a video stream.")
+        input_channels, capacity = audio_channel_counts(tracks)
         self.pipeline = Gst.Pipeline.new("sdi-playout")
         # The DeckLink clock stands still until both sinks enable hardware playback.
         # Its sinks map the shared pipeline clock to hardware as playback starts.
@@ -132,24 +215,11 @@ class Worker(NodeWorker):
         audio_sink = make(Gst, "decklinkaudiosink", persistent_id=self.persistent_id, **{"async": False})
         # The live appsrc branches need the pipeline clock before submitting their first PTS.
         target = self.target_caps(video_sink)
-        audio_conversion = []
-        if audio["format"] == "F32LE":
-            # DeckLink takes integer PCM. Keep the negotiated rate and channel count.
-            audio_conversion = [
-                make(Gst, "audioconvert"),
-                make(Gst, "capsfilter", caps=Gst.Caps.from_string("audio/x-raw,format=S32LE")),
-            ]
-        sources = {}
-        for kind, description, sink, conversion in (
-            ("video", video, video_sink, self.video_chain(video, target)),
-            ("audio", audio, audio_sink, audio_conversion),
-        ):
-            maximum = 8 if kind == "video" else 16
-            app = make(Gst, "appsrc", caps=Gst.Caps.from_string(description["caps"]),
-                       is_live=True, format=Gst.Format.TIME, do_timestamp=False, block=False,
-                       max_bytes=0, max_buffers=maximum)
-            link_chain(self.pipeline, app, *conversion, sink)
-            sources[kind] = (description["endpoint_id"], app, maximum)
+        video_source = self.make_source(video, 8)
+        link_chain(self.pipeline, video_source, *self.video_chain(video, target), video_sink)
+        sources = {"video": (video["endpoint_id"], video_source, 8)}
+        sources.update(self.add_audio(tracks, audio_sink, capacity))
+        self.metrics.update(audio_input_channels=input_channels, audio_output_channels=capacity)
         self.sinks = (video_sink, audio_sink)
         play(Gst, self.pipeline)
         return sources
@@ -163,7 +233,7 @@ class Worker(NodeWorker):
         return max(0, clock.get_time() - base)
 
     async def consume(self, contract):
-        """Read both endpoints fairly and retain one play-out epoch for their relative PTS."""
+        """Read all endpoints fairly with one play-out epoch for their relative PTS."""
         Gst = self.Gst
         sources = self.build_pipeline(contract)
         pending, last_pts, submitted = {}, {}, {}
@@ -233,7 +303,7 @@ class Worker(NodeWorker):
             buffer.dts += anchor
         if app.emit("push-buffer", buffer) != Gst.FlowReturn.OK:
             raise WorkerDiagnostic("pipeline_error", "DeckLink appsrc stopped accepting frames.")
-        self.metrics[kind + "_buffers"] += 1
+        self.metrics["video_buffers" if kind == "video" else "audio_buffers"] += 1
 
     async def get_status(self):
         """Report negotiated playback settings and loss counters through the SDK heartbeat."""

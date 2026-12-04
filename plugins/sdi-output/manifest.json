@@ -38,6 +38,8 @@
       "appsrc",
       "capsfilter",
       "audioconvert",
+      "audiomixer",
+      "audiotestsrc",
       "videoconvert",
       "videoscale",
       "videorate",

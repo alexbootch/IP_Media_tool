@@ -619,6 +619,12 @@ export function initializeGraph({ request, role, notify }) {
       }
       const delay = detail.status?.metrics?.playout_delay_ms;
       if (Number.isFinite(delay)) rows.push(["Буфер відтворення", `${sessionNumber.format(delay)} мс`]);
+      const inputChannels = detail.status?.metrics?.audio_input_channels;
+      const outputChannels = detail.status?.metrics?.audio_output_channels;
+      if (Number.isInteger(inputChannels) && Number.isInteger(outputChannels)) {
+        const silent = outputChannels - inputChannels;
+        rows.push(["Аудіоканали", `${inputChannels} → ${outputChannels}${silent ? ` · тиша: ${silent}` : ""}`]);
+      }
     }
     if (detail.status?.error?.message) rows.push(["Остання помилка", detail.status.error.message]);
     const contents = document.createDocumentFragment();
