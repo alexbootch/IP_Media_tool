@@ -101,6 +101,7 @@ async def serve():
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     lock = os.open(path.parent / ".runtime.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     server, supervisor, endpoint, media = None, None, None, None
+    samples = []
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if path.exists() or path.is_symlink():
@@ -120,6 +121,7 @@ async def serve():
         endpoint = RuntimeServer(supervisor)
         server = await asyncio.start_unix_server(endpoint.handle, path=path, limit=65540, backlog=32)
         os.chmod(path, 0o600)
+        samples = [asyncio.create_task(supervisor.sample_process_usage()), asyncio.create_task(supervisor.sample_gpu_usage())]
         stopped = asyncio.Event()
         loop = asyncio.get_running_loop()
 
@@ -134,6 +136,9 @@ async def serve():
         loop.add_signal_handler(signal.SIGINT, request_shutdown)
         await stopped.wait()
     finally:
+        for task in samples:
+            task.cancel()
+        await asyncio.gather(*samples, return_exceptions=True)
         if supervisor is not None:
             supervisor.closing = True
         if server is not None:

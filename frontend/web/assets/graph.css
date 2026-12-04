@@ -113,6 +113,7 @@
 .graph-card-body { padding: 7px 9px; }
 .graph-card-type { display: block; font-size: 11px; }
 .graph-card-status { margin: 4px 0 0; overflow-wrap: anywhere; font-size: 11px; }
+.graph-card-resources { margin: 4px 0 0; font-variant-numeric: tabular-nums; }
 .graph-card-status[data-state="running"] { color: var(--accent); }
 .graph-card-status[data-state="error"] { color: var(--danger); }
 .graph-card-ports { display: grid; grid-template-columns: 1fr 1fr; }

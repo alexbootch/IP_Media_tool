@@ -17,6 +17,7 @@ from uuid import uuid4
 
 from converter.config.validation import ConfigError, canonical_id, decode_json
 from converter.hardware.decklink.profile import DEFAULT_PROFILE
+from converter.hardware.resource_usage import GPU_INTERVAL, HOST_INTERVAL, process_counters, process_gpu_usage
 from converter.node_sdk.worker import TRANSITIONS, utc_now
 from converter.node_sdk.media import validate_contract
 from converter.runtime.diagnostics import exception_details
@@ -118,6 +119,43 @@ class Supervisor:
         self.contracts = {}
         self.events = OrderedDict()
         self.node_logs = NodeLogs(log_dir) if log_dir is not None else None
+        self.process_usage = {}
+        self.gpu_usage = {}
+
+    def live_processes(self):
+        """Return the current worker PIDs and instance identities for resource sampling."""
+        return {entry.process.pid: entry.instance_id for entry in self.entries.values()
+                if entry.process is not None and entry.process.returncode is None}
+
+    async def sample_process_usage(self):
+        """Sample CPU as a percentage of one logical core and RAM as worker RSS."""
+        hz, page_size = os.sysconf("SC_CLK_TCK"), os.sysconf("SC_PAGE_SIZE")
+        previous_time, previous = 0, {}
+        while not self.closing:
+            workers = self.live_processes()
+            now, counters = await asyncio.to_thread(process_counters, workers)
+            current, usage = {}, {}
+            elapsed = now - previous_time
+            for pid, (started, ticks, pages) in counters.items():
+                identity = (workers[pid], pid)
+                key = (*identity, started)
+                current[key] = ticks
+                old = previous.get(key)
+                percent = None
+                if old is not None and ticks >= old and elapsed > 0:
+                    percent = round(100 * (ticks - old) / (hz * elapsed), 1)
+                usage[identity] = {"cpu_percent": percent, "rss_bytes": pages * page_size if pages >= 0 else None}
+            self.process_usage = usage
+            previous_time, previous = now, current
+            await asyncio.sleep(HOST_INTERVAL)
+
+    async def sample_gpu_usage(self):
+        """Keep GPU queries off the supervisor loop and discard stale process identities."""
+        while not self.closing:
+            workers = self.live_processes()
+            samples = await asyncio.to_thread(process_gpu_usage, workers) if workers else {}
+            self.gpu_usage = {(workers[pid], pid): rows for pid, rows in samples.items()}
+            await asyncio.sleep(GPU_INTERVAL)
 
     def snapshot(self, node_id=None, *, include_session=False):
         """Report absent workers as stopped without inventing an instance UUID."""
@@ -128,6 +166,11 @@ class Supervisor:
                 return {"node_id": node_id, "state": "stopped", "status": None, "process_alive": False, "restart_pending": False, "restart_count": 0}
             alive = entry.process is not None and entry.process.returncode is None
             result = {"node_id": node_id, "state": entry.status["state"], "status": copy.deepcopy(entry.status), "process_alive": alive, "restart_pending": entry.desired_running and entry.restart_task is not None and not entry.restart_task.done(), "restart_count": entry.restart_count, "last_exit_code": entry.last_exit_code}
+            if alive:
+                identity = (entry.instance_id, entry.process.pid)
+                usage, gpu = self.process_usage.get(identity), self.gpu_usage.get(identity)
+                if usage is not None or gpu is not None:
+                    result["resources"] = {**(usage or {}), "gpus": gpu}
             if include_session and entry.session_started_at is not None:
                 end = entry.session_ended_clock if entry.session_ended_clock is not None else time.monotonic()
                 result["session"] = {

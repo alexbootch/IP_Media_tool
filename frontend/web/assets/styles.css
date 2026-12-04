@@ -25,6 +25,52 @@
 .decklink-panel + .gpu-panel {
   margin-left: 0;
 }
+
+.resource-panel {
+  flex: 1 0 100%;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.resource-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 8px 12px;
+  list-style: none;
+  cursor: pointer;
+}
+
+.resource-summary::-webkit-details-marker { display: none; }
+
+.resource-item {
+  display: inline-flex;
+  gap: 6px;
+  align-items: baseline;
+  font-variant-numeric: tabular-nums;
+}
+
+.resource-item > span,
+.resource-chevron { color: var(--muted); }
+.resource-item strong { font-weight: 600; }
+.resource-network { flex-wrap: wrap; }
+.resource-chevron { margin-left: auto; }
+.resource-panel[open] .resource-chevron { transform: rotate(180deg); }
+
+.resource-detail {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 12px 24px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--line);
+}
+
+.resource-detail h2 { margin: 0; font-size: 12px; }
+.resource-detail p { margin: 6px 0 0; }
+.resource-detail p span { display: block; color: var(--muted); }
 .decklink-mode-list {
   padding-left: 20px;
   font-size: 11px;

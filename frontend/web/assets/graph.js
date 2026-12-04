@@ -1,4 +1,5 @@
 import { showError } from "/assets/api.js";
+import { formatBytes, formatPercent } from "/assets/resource-usage.js";
 
 const STATUS = {
   stopped: "Зупинено", starting: "Запуск…", stopping: "Зупинка…", running: "Працює",
@@ -167,6 +168,18 @@ export function initializeGraph({ request, role, notify }) {
       card.status.textContent = runtimeReady ? `${STATUS[state] ?? state}${detail ? ` · ${detail}` : ""}` : "Статус недоступний";
       card.status.title = worker?.error?.message ?? card.status.textContent;
       card.dot.title = card.status.textContent;
+      const usage = runtimeReady && worker?.process_alive ? worker.resources : null;
+      card.resources.hidden = !usage;
+      if (usage) {
+        card.resources.textContent = `CPU ${formatPercent(usage.cpu_percent)} · RAM ${formatBytes(usage.rss_bytes)}`;
+        if (usage.gpus?.length === 1) {
+          const [gpu] = usage.gpus;
+          if (Number.isFinite(gpu.gpu_percent)) card.resources.textContent += ` · GPU ${formatPercent(gpu.gpu_percent)}`;
+          if (Number.isFinite(gpu.vram_used_mib)) card.resources.textContent += ` · VRAM ${formatBytes(gpu.vram_used_mib * 1048576)}`;
+        } else if (usage.gpus?.length > 1) {
+          card.resources.textContent += ` · GPU ×${usage.gpus.length}`;
+        }
+      }
       card.edit.title = editable(config) ? "Налаштувати" : "Переглянути";
       card.edit.setAttribute("aria-label", card.edit.title);
       card.header.classList.toggle("can-move", movable(config));
@@ -428,8 +441,11 @@ export function initializeGraph({ request, role, notify }) {
       const name = element("strong", config.name);
       name.title = config.name;
       const status = element("p", "", "graph-card-status small-text");
+      const resources = element("p", "", "graph-card-resources muted small-text");
+      resources.hidden = true;
+      resources.title = "CPU у відсотках одного логічного ядра. RAM — резидентна пам’ять воркера (RSS).";
       const body = element("div", "", "graph-card-body");
-      body.append(element("span", module?.name ?? `${config.type} · Модуль недоступний`, "muted graph-card-type"), status);
+      body.append(element("span", module?.name ?? `${config.type} · Модуль недоступний`, "muted graph-card-type"), status, resources);
       const controlsHost = element("div", "", "graph-card-module");
       const portList = element("div", "", "graph-card-ports");
       const actions = element("div", "", "graph-card-actions");
@@ -442,7 +458,7 @@ export function initializeGraph({ request, role, notify }) {
       if (canEdit) actions.append(iconButton("≡", "Журнал", () => openNodeLog(config)));
       header.append(dot, name, actions);
       root.append(header, controlsHost, body, portList);
-      const card = { root, header, dot, status, portList, edit, start, stop, config, module, ports: [], anchors: new Map() };
+      const card = { root, header, dot, status, resources, portList, edit, start, stop, config, module, ports: [], anchors: new Map() };
       cards.set(config.id, card);
       renderPorts(card, config, module);
       header.addEventListener("pointerdown", (event) => beginDrag(event, config, card));
@@ -605,6 +621,15 @@ export function initializeGraph({ request, role, notify }) {
     ui.infoNotice.hidden = Boolean(session);
     ui.infoNotice.textContent = session ? "" : "Для цієї ноди ще немає статистики сесії.";
     const rows = [["Стан", STATUS[detail.state] ?? detail.state]];
+    const usage = detail.process_alive ? detail.resources : null;
+    if (usage) {
+      rows.push(["CPU · одне ядро = 100 %", formatPercent(usage.cpu_percent)],
+        ["RAM · RSS", formatBytes(usage.rss_bytes)]);
+      for (const gpu of usage.gpus ?? []) {
+        const vram = Number.isFinite(gpu.vram_used_mib) ? formatBytes(gpu.vram_used_mib * 1048576) : "—";
+        rows.push([`GPU ${gpu.gpu_index}`, `${formatPercent(gpu.gpu_percent)} · NVENC ${formatPercent(gpu.encoder_percent)} · NVDEC ${formatPercent(gpu.decoder_percent)} · VRAM ${vram}`]);
+      }
+    }
     if (session) {
       rows.push(["Початок", sessionTime.format(new Date(session.started_at))],
         ["Тривалість сесії", formatElapsed(session.elapsed_seconds)],

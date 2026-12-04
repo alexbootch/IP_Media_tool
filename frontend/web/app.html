@@ -59,6 +59,22 @@
           </section>
         </details>
         <div class="account-area"><span id="account-avatar" class="avatar small">…</span><div><strong id="account-name">Завантаження…</strong><span id="account-role" class="account-role"></span></div><button id="own-password-button" type="button" class="button text-button">Пароль</button><button id="logout-button" type="button" class="button subtle">Вийти</button></div>
+        <details class="resource-panel" id="resource-panel">
+          <summary class="resource-summary">
+            <span class="resource-item"><span>CPU</span><strong id="resource-cpu">—</strong></span>
+            <span class="resource-item"><span>RAM</span><strong id="resource-ram">—</strong></span>
+            <span class="resource-item"><span>GPU</span><strong id="resource-gpu">—</strong></span>
+            <span class="resource-item"><span>NVENC</span><strong id="resource-encoder">—</strong></span>
+            <span class="resource-item"><span>NVDEC</span><strong id="resource-decoder">—</strong></span>
+            <span class="resource-item"><span>VRAM</span><strong id="resource-vram">—</strong></span>
+            <span class="resource-item resource-network"><span>Мережа</span><strong id="resource-network">—</strong></span>
+            <span class="resource-chevron" aria-hidden="true">⌄</span>
+          </summary>
+          <div class="resource-detail">
+            <section aria-label="Відеокарти"><h2>Відеокарти</h2><div id="resource-adapters"></div></section>
+            <section aria-label="Мережеві інтерфейси"><h2>Мережеві інтерфейси</h2><div id="resource-interfaces"></div></section>
+          </div>
+        </details>
       </header>
       <main class="main-content" id="main-content" aria-busy="true">
         <section id="workspace-view" aria-label="Робочий простір">

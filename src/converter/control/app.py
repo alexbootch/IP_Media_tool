@@ -1,6 +1,7 @@
 """Authentication, user administration and a protected workspace shell."""
 
 from contextlib import asynccontextmanager
+import asyncio
 import hmac
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ from starlette.concurrency import run_in_threadpool
 from converter.security.store import AccessError, IdentityStore
 from converter.hardware.encoder_capabilities import EncoderCapabilityManager
 from converter.hardware.decklink_capabilities import DeckLinkCapabilityManager
+from converter.hardware.resource_usage import HostUsage
 from converter.config.validation import ConfigError, SchemaRegistry, canonical_id, decode_json
 from converter.config.modules import ModuleRegistry
 from converter.config.store import NodeConfigStore
@@ -57,6 +59,7 @@ class PreviewResponse(StreamingResponse):
 
 @asynccontextmanager
 async def lifespan(application):
+    """Initialize shared services and keep telemetry outside request processing."""
     global SCHEMAS, MODULES, NODES
     STORE.initialize()
     SCHEMAS = SchemaRegistry(ROOT / "schemas" / "v1")
@@ -66,9 +69,14 @@ async def lifespan(application):
     NODES.initialize()
     ENCODERS.initialize()
     DECKLINK.initialize()
+    usage = application.state.host_usage = HostUsage()
+    samples = [asyncio.create_task(usage.sample_host()), asyncio.create_task(usage.sample_gpu())]
     try:
         yield
     finally:
+        for task in samples:
+            task.cancel()
+        await asyncio.gather(*samples, return_exceptions=True)
         await PREVIEWS.close()
         ENCODERS.close()
         DECKLINK.close()
@@ -324,6 +332,12 @@ async def discover_ndi(request: Request, actor=Depends(node_editor)):
 @app.get("/api/hardware/encoder-capabilities")
 def encoder_capabilities(current=Depends(identity)):
     return ENCODERS.snapshot()
+
+
+@app.get("/api/hardware/resource-usage")
+async def resource_usage(request: Request, current=Depends(identity)):
+    """Return the last host sample to an authenticated workspace."""
+    return dict(request.app.state.host_usage.snapshot)
 
 
 @app.post("/api/hardware/encoder-capabilities/refresh", status_code=202)
