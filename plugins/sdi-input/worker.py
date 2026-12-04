@@ -39,7 +39,7 @@ class Worker(NodeWorker):
         settings = self.context.config["settings"]
         self.measure_av = settings.get("measure_av", False)
         video = make(self.Gst, "decklinkvideosrc", persistent_id=persistent_id,
-                     buffer_size=2, drop_no_signal_frames=True, output_stream_time=False)
+                     buffer_size=5, drop_no_signal_frames=True, output_stream_time=False)
         set_enum(video, "connection", "sdi")
         set_enum(video, "mode", "auto")
         set_enum(video, "video-format", "auto")
