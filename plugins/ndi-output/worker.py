@@ -14,7 +14,7 @@ from converter.node_sdk.gst_shm import gst, to_gst_buffer, video_flag_map
 
 
 MAX_START_SKEW_NS = 250_000_000
-PUSH_AHEAD_NS = 75_000_000
+PUSH_AHEAD_NS = 40_000_000
 MAX_LATE_NS = 150_000_000
 MEDIA_TIMEOUT = 5
 
