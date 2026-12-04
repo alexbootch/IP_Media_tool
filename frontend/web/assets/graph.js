@@ -443,7 +443,7 @@ export function initializeGraph({ request, role, notify }) {
       const status = element("p", "", "graph-card-status small-text");
       const resources = element("p", "", "graph-card-resources muted small-text");
       resources.hidden = true;
-      resources.title = "CPU у відсотках одного логічного ядра. RAM — резидентна пам’ять воркера (RSS).";
+      resources.title = "CPU у відсотках від усіх логічних ядер сервера. RAM — резидентна пам’ять воркера (RSS).";
       const body = element("div", "", "graph-card-body");
       body.append(element("span", module?.name ?? `${config.type} · Модуль недоступний`, "muted graph-card-type"), status, resources);
       const controlsHost = element("div", "", "graph-card-module");
@@ -623,7 +623,7 @@ export function initializeGraph({ request, role, notify }) {
     const rows = [["Стан", STATUS[detail.state] ?? detail.state]];
     const usage = detail.process_alive ? detail.resources : null;
     if (usage) {
-      rows.push(["CPU · одне ядро = 100 %", formatPercent(usage.cpu_percent)],
+      rows.push(["CPU · усі логічні ядра", formatPercent(usage.cpu_percent)],
         ["RAM · RSS", formatBytes(usage.rss_bytes)]);
       for (const gpu of usage.gpus ?? []) {
         const vram = Number.isFinite(gpu.vram_used_mib) ? formatBytes(gpu.vram_used_mib * 1048576) : "—";

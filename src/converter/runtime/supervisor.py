@@ -128,25 +128,25 @@ class Supervisor:
                 if entry.process is not None and entry.process.returncode is None}
 
     async def sample_process_usage(self):
-        """Sample CPU as a percentage of one logical core and RAM as worker RSS."""
-        hz, page_size = os.sysconf("SC_CLK_TCK"), os.sysconf("SC_PAGE_SIZE")
-        previous_time, previous = 0, {}
+        """Sample each worker's share of all host CPU time and its resident memory."""
+        page_size = os.sysconf("SC_PAGE_SIZE")
+        previous_total, previous = None, {}
         while not self.closing:
             workers = self.live_processes()
-            now, counters = await asyncio.to_thread(process_counters, workers)
+            total, counters = await asyncio.to_thread(process_counters, workers)
             current, usage = {}, {}
-            elapsed = now - previous_time
+            host_ticks = total - previous_total if total is not None and previous_total is not None else 0
             for pid, (started, ticks, pages) in counters.items():
                 identity = (workers[pid], pid)
                 key = (*identity, started)
                 current[key] = ticks
                 old = previous.get(key)
                 percent = None
-                if old is not None and ticks >= old and elapsed > 0:
-                    percent = round(100 * (ticks - old) / (hz * elapsed), 1)
+                if old is not None and ticks >= old and host_ticks > 0:
+                    percent = round(100 * min(ticks - old, host_ticks) / host_ticks, 1)
                 usage[identity] = {"cpu_percent": percent, "rss_bytes": pages * page_size if pages >= 0 else None}
             self.process_usage = usage
-            previous_time, previous = now, current
+            previous_total, previous = total, current
             await asyncio.sleep(HOST_INTERVAL)
 
     async def sample_gpu_usage(self):

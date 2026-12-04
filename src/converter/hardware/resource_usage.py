@@ -167,7 +167,7 @@ def process_gpu_usage(pids):
 
 
 def process_counters(pids):
-    """Read worker CPU ticks, process identity and resident pages from Linux."""
+    """Read worker counters and the host CPU tick total used as their denominator."""
     result = {}
     for pid in pids:
         try:
@@ -177,7 +177,8 @@ def process_counters(pids):
                 result[pid] = (int(fields[19]), int(fields[11]) + int(fields[12]), int(fields[21]))
         except (OSError, ValueError, IndexError):
             continue
-    return time.monotonic(), result
+    host_cpu = cpu_times()
+    return host_cpu[0] if host_cpu is not None else None, result
 
 
 class HostUsage:
