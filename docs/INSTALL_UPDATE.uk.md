@@ -27,7 +27,7 @@ Windows/VS Code -> ручний commit/push -> public main -> ручний updat
 - Root-owned code revision, systemd unit, окремий user ip-media-tool, admin CLI та updater.
 - Захищений каталог accounts/sessions/audit; існуючі environment і акаунти зберігаються.
 
-Драйвери DeckLink/NVIDIA встановлює користувач. Перший startup і admin bootstrap — явні дії за [інструкцією](WEB_AUTH.uk.md). Ручне оновлення відновлює сервіси, які були активні. Медіамаршрути запускаються окремо з графа.
+Драйвери DeckLink/NVIDIA встановлює користувач. Інсталяція та стандартне оновлення вмикають запуск вебсервісу й runtime під час завантаження Ubuntu. Перший запуск у поточній сесії та admin bootstrap виконуються за [інструкцією](WEB_AUTH.uk.md). Ручне оновлення відновлює сервіси, які були активні. Медіамаршрути запускаються окремо з графа.
 
 ## NDI runtime
 

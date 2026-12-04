@@ -29,12 +29,12 @@ Installer отримує конкретний SHA гілки main, завант�
 
 ```bash
 ip-media-tool-admin bootstrap
-sudo systemctl start ip-media-tool
+sudo systemctl start ip-media-tool-runtime ip-media-tool
 ```
 
 CLI запитує логін, ім'я та пароль двічі; пароль не передається як аргумент команди й не друкується. Довжина пароля — 12–128 символів; логін — 3–32 символи a-z, 0-9, крапка, дефіс або підкреслення. Команда використовує sudo локально, потім записує стан від користувача ip-media-tool.
 
-У браузері відкрити http://SERVER-IP:8080. Installer не змінює firewall. Для автозапуску після reboot користувач може окремо виконати sudo systemctl enable ip-media-tool; сам installer enable не виконує.
+У браузері відкрити http://SERVER-IP:8080. Налаштування firewall залежать від адміністратора сервера. Інсталятор вмикає автозапуск вебсервісу й runtime після перезавантаження. Команда вище запускає обидва сервіси в поточній сесії Ubuntu.
 
 ## Подальші оновлення
 

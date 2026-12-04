@@ -22,9 +22,12 @@ NDI_LINKER_CHANGED=0
 CREATED_RELEASE=
 INSTALL_COMMITTED=0
 ACTIVE_UNITS=()
+APPLICATION_UNITS=(ip-media-tool-runtime.service ip-media-tool.service)
 MANAGED_FILES=(
     /etc/systemd/system/ip-media-tool.service
     /etc/systemd/system/ip-media-tool-runtime.service
+    /etc/systemd/system/multi-user.target.wants/ip-media-tool.service
+    /etc/systemd/system/multi-user.target.wants/ip-media-tool-runtime.service
     /etc/logrotate.d/ip-media-tool
     /usr/local/sbin/ip-media-tool-admin
     /usr/local/sbin/ip-media-tool-update
@@ -120,7 +123,7 @@ cleanup() {
         fi
         if ((FILES_CHANGED)); then
             for path in "${MANAGED_FILES[@]}"; do
-                saved="$WORK_DIR/previous/${path##*/}"
+                saved="$WORK_DIR/previous$path"
                 if [[ -e "$saved" || -L "$saved" ]]; then
                     cp -aT --remove-destination -- "$saved" "$path" || recovery_failed=1
                 else
@@ -398,7 +401,7 @@ if [[ -L "$CURRENT" ]]; then
 elif [[ -e "$CURRENT" ]]; then
     die "Expected a release symlink at $CURRENT."
 fi
-for unit in ip-media-tool-runtime.service ip-media-tool.service; do
+for unit in "${APPLICATION_UNITS[@]}"; do
     if systemctl is-active --quiet "$unit"; then ACTIVE_UNITS+=("$unit"); fi
 done
 if ((${#ACTIVE_UNITS[@]} && ! RESTART_RUNNING)); then
@@ -406,7 +409,11 @@ if ((${#ACTIVE_UNITS[@]} && ! RESTART_RUNNING)); then
 fi
 mkdir "$WORK_DIR/previous"
 for path in "${MANAGED_FILES[@]}"; do
-    if [[ -e "$path" || -L "$path" ]]; then cp -a -- "$path" "$WORK_DIR/previous/"; fi
+    if [[ -e "$path" || -L "$path" ]]; then
+        saved="$WORK_DIR/previous$path"
+        mkdir -p -- "${saved%/*}"
+        cp -aT -- "$path" "$saved"
+    fi
 done
 LINK_TEMP="/opt/ip-media-tool/.current.$$"
 STATE_TEMP=$(mktemp /var/lib/ip-media-tool/.installed.XXXXXXXX)
@@ -461,6 +468,7 @@ done
 for unit in "${ACTIVE_UNITS[@]}"; do
     wait_for_service "$unit" || die "$unit did not become ready."
 done
+systemctl enable "${APPLICATION_UNITS[@]}" || die 'Could not enable application services at boot.'
 mv -f -- "$STATE_TEMP" /var/lib/ip-media-tool/installed-revision
 ROLLBACK=0 INSTALL_COMMITTED=1
 if [[ -f "$NDI_PLUGIN_DIR/libgstndi.so" ]]; then
@@ -469,8 +477,8 @@ fi
 prune_releases || printf 'WARNING: release cleanup skipped because current changed.\n' >&2
 printf '\nIP Media Tool web application installed.\n'
 printf '%s\n' 'First setup: ip-media-tool-admin bootstrap' \
-    'Manual start: sudo systemctl start ip-media-tool' \
-    'Manual worker runtime: sudo systemctl start ip-media-tool-runtime (does not start nodes)' \
+    'Boot startup: ip-media-tool-runtime and ip-media-tool are enabled; start media nodes from the graph.' \
+    'Start now: sudo systemctl start ip-media-tool-runtime ip-media-tool' \
     'Browser: http://SERVER-IP:8080' \
     'Logs: /opt/ip-media-tool/logs/' \
     'Updates: ip-media-tool-update (main by default; restores previously active services, without starting media routes)'

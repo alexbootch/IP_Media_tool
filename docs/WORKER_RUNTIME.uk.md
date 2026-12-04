@@ -74,7 +74,7 @@ Viewer читає; admin/operator змінюють. Стандартні session
 
 ## Ручне встановлення, запуск та update
 
-Після commit/push користувач запускає ip-media-tool-update. Installer встановлює runtime unit, але не enable/start. Перший ручний запуск:
+Після commit/push користувач запускає ip-media-tool-update. Інсталятор вмикає автозапуск runtime і вебсервісу після перезавантаження. Для запуску в поточній сесії Ubuntu:
 
 ```bash
 sudo systemctl start ip-media-tool-runtime
