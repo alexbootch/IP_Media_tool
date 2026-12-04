@@ -162,7 +162,9 @@ export function initializeGraph({ request, role, notify }) {
       const active = worker?.process_alive || worker?.restart_pending || state === "starting" || state === "stopping";
       card.root.dataset.state = runtimeReady ? state : "unknown";
       card.status.dataset.state = state;
-      card.status.textContent = runtimeReady ? `${STATUS[state] ?? state}${worker?.restart_pending ? " · Очікує відновлення" : ""}` : "Статус недоступний";
+      const signal = state === "running" && card.root.dataset.direction === "input" ? worker?.video_signal : null;
+      const detail = worker?.restart_pending ? "Очікує відновлення" : signal;
+      card.status.textContent = runtimeReady ? `${STATUS[state] ?? state}${detail ? ` · ${detail}` : ""}` : "Статус недоступний";
       card.status.title = worker?.error?.message ?? card.status.textContent;
       card.dot.title = card.status.textContent;
       card.edit.title = editable(config) ? "Налаштувати" : "Переглянути";

@@ -51,6 +51,19 @@ CAPTURE_RESET_REASONS = {
 LOGGER = logging.getLogger("ip-media-tool.runtime")
 
 
+def video_signal_label(video):
+    """Format negotiated dimensions and progressive frame or interlaced field cadence."""
+    raster = f"{video['width']}×{video['height']}"
+    rate = video["framerate"]
+    scan = video["interlace_mode"]
+    if rate is None or scan not in {"progressive", "interleaved", "alternate", "fields"}:
+        return raster
+    progressive = scan == "progressive"
+    cadence = rate["fps_num"] * (1 if progressive else 2) / rate["fps_den"]
+    display_rate = f"{cadence:.2f}".rstrip("0").rstrip(".")
+    return f"{raster}{'p' if progressive else 'i'}{display_rate}"
+
+
 def same_worker_config(applied, saved):
     """Compare the effective config while allowing newer canvas coordinates."""
     return all(applied.get(key) == saved.get(key) for key in applied.keys() | saved.keys()
@@ -192,6 +205,10 @@ class Supervisor:
                 summary = self.snapshot(key)
                 status = summary.pop("status")
                 summary.update({name: status[name] for name in ("instance_id", "config_revision", "status_revision", "updated_at", "error")})
+                if summary["state"] == "running":
+                    contract = self.contracts.get((key, "out"))
+                    if contract is not None and contract["video"] is not None:
+                        summary["video_signal"] = video_signal_label(contract["video"])
                 if summary["error"] is not None:
                     summary["error_message_truncated"] = len(summary["error"]["message"]) > 256
                     summary["error"] = {**summary["error"], "message": summary["error"]["message"][:256]}
