@@ -13,7 +13,7 @@
     { "id": "in", "name": "Джерело A/V", "direction": "input", "contract_type": "raw_av", "required": true }
   ],
   "requirements": {
-    "gstreamer_factories": ["appsrc", "videoconvert", "audioconvert", "capsfilter", "ndisinkcombiner", "ndisink"],
+    "gstreamer_factories": ["appsrc", "videoconvert", "audioconvert", "audiomixer", "audioresample", "capsfilter", "ndisinkcombiner", "ndisink"],
     "capabilities": []
   }
 }

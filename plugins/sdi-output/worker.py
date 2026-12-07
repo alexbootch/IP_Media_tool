@@ -8,6 +8,7 @@ import re
 from converter.node_sdk import DISCONT, NodeWorker, WorkerDiagnostic
 from converter.node_sdk.gst_pipeline import check_bus, decklink_id, link_chain, make, play, set_enum
 from converter.node_sdk.gst_shm import describe_caps, gst, to_gst_buffer, video_flag_map
+from converter.node_sdk.pcm import PCM_BYTES, pad_pcm
 
 
 PIXEL_FORMATS = {"UYVY": "8bit-yuv", "v210": "10bit-yuv"}
@@ -18,7 +19,6 @@ SD_RATES = {"ntsc": Fraction(30000, 1001), "ntsc2398": Fraction(24000, 1001),
             "ntsc-p": Fraction(30000, 1001), "pal": Fraction(25), "pal-p": Fraction(25)}
 MAX_START_SKEW = 250_000_000
 DECKLINK_CHANNELS = (2, 8, 16)
-PCM_BYTES = {"S16LE": 2, "S32LE": 4, "F32LE": 4}
 
 
 def audio_channel_counts(tracks):
@@ -33,20 +33,6 @@ def audio_channel_counts(tracks):
         if channels <= capacity:
             return channels, capacity
     raise WorkerDiagnostic("unsupported_format", f"DeckLink supports at most 16 audio channels; the contract has {channels}.")
-
-
-def pad_pcm(data, sample_bytes, channels, capacity, offset):
-    """Copy interleaved PCM into ordered DeckLink slots and fill the rest with zeros."""
-    input_stride = channels * sample_bytes
-    output_stride = capacity * sample_bytes
-    frames, remainder = divmod(len(data), input_stride)
-    if remainder:
-        raise WorkerDiagnostic("transport_error", "SDI audio buffer contains an incomplete PCM frame.")
-    output = bytearray(frames * output_stride)
-    for byte_index in range(input_stride):
-        target = offset * sample_bytes + byte_index
-        output[target::output_stride] = data[byte_index::input_stride]
-    return bytes(output)
 
 
 def mode_rate(mode):

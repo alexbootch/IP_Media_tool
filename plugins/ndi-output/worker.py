@@ -11,6 +11,7 @@ from converter.ndi.discovery import send_config
 from converter.node_sdk import ConfigError, DISCONT, NodeWorker, WorkerDiagnostic
 from converter.node_sdk.gst_pipeline import check_bus, link_chain, make, play, set_enum
 from converter.node_sdk.gst_shm import gst, to_gst_buffer, video_flag_map
+from converter.node_sdk.pcm import PCM_BYTES, pad_pcm
 
 
 MAX_START_SKEW_NS = 250_000_000
@@ -70,16 +71,13 @@ class Worker(NodeWorker):
                     max_bytes=0, max_buffers=maximum)
 
     def build_pipeline(self, contract):
-        """Combine UYVY picture and one interleaved float PCM bank for the NDI sender."""
+        """Combine UYVY picture and an interleaved float PCM bank for the NDI sender."""
         Gst = self.Gst
         video, tracks = contract["video"], contract["audio"]
         if (video is None or video["framerate"] is None or video["width"] % 2
                 or video["interlace_mode"] not in {None, "progressive", "interleaved"}):
             raise WorkerDiagnostic("unsupported_format",
                                    "NDI needs fixed-rate progressive or interleaved video with an even width.")
-        if len(tracks) > 1:
-            raise WorkerDiagnostic("unsupported_format", "NDI output requires one interleaved PCM stream.")
-
         self.pipeline = Gst.Pipeline.new("ndi-playout")
         self.sink = make(Gst, "ndisink", ndi_name=self.settings["ndi_name"].strip(), sync=True, **{"async": False})
         combiner = make(Gst, "ndisinkcombiner")
@@ -92,23 +90,63 @@ class Worker(NodeWorker):
         self.link_branch(combiner.get_static_pad("video"), "video", chain)
         sources = {"video": (video["endpoint_id"], app, 4)}
 
-        channels = 0
-        if tracks:
-            track = tracks[0]
-            channels = track["channels"]
-            app = self.make_source(track, 12)
-            chain = [app]
-            if track["format"] != "F32LE":
-                convert = make(Gst, "audioconvert")
-                set_enum(convert, "dithering", "none")
-                caps = Gst.Caps.from_string(track["caps"])
-                caps.set_value("format", "F32LE")
-                chain += [convert, make(Gst, "capsfilter", caps=caps)]
-            self.link_branch(combiner.request_pad_simple("audio"), "audio", chain)
-            sources["audio"] = (track["endpoint_id"], app, 12)
+        channels = sum(track["channels"] for track in tracks)
+        sources.update(self.add_audio(tracks, combiner, channels))
         self.metrics.update(audio_input_channels=channels, audio_output_channels=channels)
         play(Gst, self.pipeline)
         return sources
+
+    def add_audio(self, tracks, combiner, channels):
+        """Align distinct channel ranges by PTS before submitting one PCM bank to NDI."""
+        Gst = self.Gst
+        self.audio_padding = {}
+        if not tracks:
+            return {}
+
+        sources = {}
+        multiple = len(tracks) > 1
+        bank_rate = tracks[0]["sample_rate"]
+        if multiple:
+            if any(track["format"] not in PCM_BYTES for track in tracks):
+                raise WorkerDiagnostic("unsupported_format", "NDI multitrack audio requires S16LE, S32LE or F32LE PCM.")
+            if any(track["sample_rate"] != bank_rate for track in tracks):
+                bank_rate = 48000
+            mixer = make(Gst, "audiomixer", ignore_inactive_pads=True)
+            set_enum(mixer, "start-time-selection", "first")
+            bank_caps = self.pcm_caps("F32LE", bank_rate, channels)
+            self.link_branch(combiner.request_pad_simple("audio"), "audio", [mixer, make(Gst, "capsfilter", caps=bank_caps)])
+
+        offset = 0
+        for index, track in enumerate(tracks):
+            kind = f"audio:{index}" if multiple else "audio"
+            description = track
+            fmt, rate, count = track["format"], track["sample_rate"], track["channels"]
+            if multiple:
+                description = {"caps": self.pcm_caps(fmt, rate, channels).to_string()}
+                self.audio_padding[kind] = (PCM_BYTES[fmt], count, channels, offset)
+            app = self.make_source(description, 12)
+            chain = [app]
+            if fmt != "F32LE":
+                convert = make(Gst, "audioconvert")
+                set_enum(convert, "dithering", "none")
+                caps = Gst.Caps.from_string(description["caps"])
+                caps.set_value("format", "F32LE")
+                chain.extend([convert, make(Gst, "capsfilter", caps=caps)])
+            if multiple:
+                if rate != bank_rate:
+                    chain.extend([make(Gst, "audioresample"), make(Gst, "capsfilter", caps=bank_caps)])
+                pad = mixer.request_pad_simple("sink_%u")
+            else:
+                pad = combiner.request_pad_simple("audio")
+            self.link_branch(pad, "audio", chain)
+            sources[kind] = (track["endpoint_id"], app, 12)
+            offset += count
+        return sources
+
+    def pcm_caps(self, fmt, rate, channels):
+        """Describe ordered NDI slots with no inferred speaker positions."""
+        return self.Gst.Caps.from_string(
+            f"audio/x-raw,format={fmt},rate={rate},channels={channels},layout=interleaved,channel-mask=(bitmask)0")
 
     def link_branch(self, pad, kind, chain):
         """Link a complete branch to the combiner's dedicated audio or video pad."""
@@ -182,6 +220,8 @@ class Worker(NodeWorker):
     def push(self, kind, app, frame, origin, anchor):
         """Translate timestamps by the shared A/V offset and preserve video field flags."""
         Gst = self.Gst
+        if padding := self.audio_padding.get(kind):
+            frame = replace(frame, data=pad_pcm(frame.data, *padding))
         native = sum(bit for bit, shared in self.flags if frame.flags & shared) if kind == "video" else 0
         buffer = to_gst_buffer(Gst, frame, base=origin, video_flags=native)
         buffer.pts += anchor
@@ -191,7 +231,7 @@ class Worker(NodeWorker):
         if result != Gst.FlowReturn.OK:
             check_bus(Gst, self.pipeline)
             raise WorkerDiagnostic("pipeline_error", f"NDI {kind} appsrc push-buffer returned {result.value_nick}.")
-        self.metrics[f"{kind}_buffers"] += 1
+        self.metrics["video_buffers" if kind == "video" else "audio_buffers"] += 1
 
     async def get_status(self):
         """Report sending counters and forward a fatal media task error to the runtime."""
