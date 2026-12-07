@@ -123,13 +123,14 @@ def validate_caps(video, audio):
     return layouts
 
 
-def from_gst_buffer(Gst, buffer, segment, *, video_flags=0, payload=None):
+def from_gst_buffer(Gst, buffer, segment, *, video_flags=0, payload=None, duration=None):
     """Copy a canonical CPU buffer and convert timestamps through its TIME segment."""
     if segment.format != Gst.Format.TIME or segment.rate != 1.0 or segment.applied_rate != 1.0:
         raise ConfigError("unsupported_format", "SHM v1 requires a forward rate-1 TIME segment.")
     pts = segment.to_running_time(Gst.Format.TIME, buffer.pts) if buffer.pts != Gst.CLOCK_TIME_NONE else Gst.CLOCK_TIME_NONE
     dts = segment.to_running_time(Gst.Format.TIME, buffer.dts) if buffer.dts != Gst.CLOCK_TIME_NONE else Gst.CLOCK_TIME_NONE
-    if pts == Gst.CLOCK_TIME_NONE or buffer.duration in {0, Gst.CLOCK_TIME_NONE}:
+    duration = buffer.duration if duration is None else duration
+    if pts == Gst.CLOCK_TIME_NONE or duration in {0, Gst.CLOCK_TIME_NONE}:
         raise ConfigError("unsupported_format", "SHM needs a running-time PTS and positive duration.")
     flags = video_flags
     if buffer.has_flags(Gst.BufferFlags.DISCONT):
@@ -137,7 +138,7 @@ def from_gst_buffer(Gst, buffer, segment, *, video_flags=0, payload=None):
     if buffer.has_flags(Gst.BufferFlags.GAP):
         flags |= GAP
     data = bytes(buffer.extract_dup(0, buffer.get_size())) if payload is None else payload
-    return MediaFrame(data, pts, buffer.duration, -1 if dts == Gst.CLOCK_TIME_NONE else dts, flags)
+    return MediaFrame(data, pts, duration, -1 if dts == Gst.CLOCK_TIME_NONE else dts, flags)
 
 
 def to_gst_buffer(Gst, frame, *, base=0, video_flags=0):

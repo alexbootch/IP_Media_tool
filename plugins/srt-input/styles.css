@@ -1,0 +1,4 @@
+[data-node-type="srt-input"] > .node-srt-input__fields {
+  display: grid;
+  gap: var(--node-field-gap);
+}

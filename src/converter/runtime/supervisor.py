@@ -35,7 +35,7 @@ LOG_EVENT_LIMIT = 24
 SESSION_COUNTERS = (
     "video_frames", "video_buffers", "audio_buffers", "shm_drops", "shm_skipped",
     "startup_drops", "late_drops", "capture_discontinuities", "signal_losses",
-    "timestamp_drops", "format_drops",
+    "timestamp_drops", "format_drops", "srt_reconnects", "decoder_fallbacks",
 )
 CAPTURE_RESET_REASONS = {
     "video_timeout": "Відеосигнал зник",
@@ -48,6 +48,10 @@ CAPTURE_RESET_REASONS = {
     "audio_timestamp_reset": "Часові мітки аудіо тривало не просуваються",
     "video_receive_time": "Часові мітки відео зависли, перемикаємо аудіо й відео на час прийому",
     "audio_receive_time": "Часові мітки аудіо зависли, перемикаємо аудіо й відео на час прийому",
+    "srt_disconnected": "SRT-з’єднання закрилося",
+    "srt_transport_timeout": "SRT-пакети перестали надходити",
+    "srt_program_changed": "SRT Input оновлює програму MPEG-TS",
+    "decoder_changed": "SRT Input перемикається на програмне декодування",
 }
 LOGGER = logging.getLogger("ip-media-tool.runtime")
 

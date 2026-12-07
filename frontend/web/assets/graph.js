@@ -21,6 +21,15 @@ const SESSION_COUNTER_LABELS = {
   signal_losses: "Втрати сигналу",
   timestamp_drops: "Відкинуто через часові мітки",
   format_drops: "Відкинуто під час зміни формату",
+  srt_reconnects: "Повторні спроби підключення SRT",
+  decoder_fallbacks: "Переходи на програмне декодування",
+};
+const SRT_DECODER_LABELS = { nvh264dec: "Апаратний · NVIDIA NVDEC", avdec_h264: "Програмний · CPU" };
+const SRT_DECODER_FALLBACK_LABELS = {
+  hardware_unavailable: "Апаратний декодер недоступний",
+  hardware_unsupported: "Апаратний декодер не прийняв формат потоку",
+  hardware_failed: "Помилка апаратного декодування",
+  hardware_timeout: "Апаратний декодер не видав кадрів вчасно",
 };
 const sessionNumber = new Intl.NumberFormat("uk-UA");
 const sessionTime = new Intl.DateTimeFormat("uk-UA", { dateStyle: "short", timeStyle: "medium" });
@@ -641,6 +650,13 @@ export function initializeGraph({ request, role, notify }) {
       for (const [key, label] of Object.entries(SESSION_COUNTER_LABELS)) {
         const value = session.counters[key];
         if (Number.isFinite(value)) rows.push([label, sessionNumber.format(value)]);
+      }
+      if (detail.status?.node_type === "srt-input") {
+        const metrics = detail.status.metrics;
+        const decoder = SRT_DECODER_LABELS[metrics?.decoder];
+        const reason = SRT_DECODER_FALLBACK_LABELS[metrics?.decoder_fallback_reason];
+        if (decoder) rows.push(["Декодер H.264", decoder]);
+        if (reason) rows.push(["Причина переходу на CPU", reason]);
       }
       const delay = detail.status?.metrics?.playout_delay_ms;
       if (Number.isFinite(delay)) rows.push(["Буфер відтворення", `${sessionNumber.format(delay)} мс`]);
