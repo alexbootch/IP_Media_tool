@@ -72,12 +72,13 @@ install_runtime() {
             "-Dgst-python:pygi-overrides-dir=$prefix/lib/pygi-overrides"
             -Dlibav=enabled -Dwebrtc=enabled -Dlibnice=enabled -Dforce_fallback_for=libnice,SvtJpegxs
             -Dgst-plugins-base:alsa=enabled -Dgst-plugins-base:opus=enabled -Dgst-plugins-good:jpeg=enabled
+            -Dgst-plugins-bad:aom=enabled
             -Dgst-plugins-bad:svtjpegxs=enabled -Dgst-plugins-bad:decklink=enabled -Dgst-plugins-bad:srt=enabled
             -Dgst-plugins-bad:srtp=enabled -Dgst-plugins-bad:x265=enabled -Dgpl=enabled -Dgst-plugins-ugly:x264=enabled)
         factories=(appsrc appsink shmsrc shmsink queue videoconvert videoscale videorate deinterlace interlace
             audioconvert audioresample alsasrc alsasink jpegenc svtjpegxsenc svtjpegxsdec
             decklinkvideosrc decklinkaudiosrc decklinkvideosink decklinkaudiosink mpegtsmux tsdemux srtsrc srtsink
-            h264parse h265parse mpegvideoparse av1parse avdec_h264 avdec_h265 avdec_mpeg2video avdec_av1
+            h264parse h265parse mpegvideoparse av1parse avdec_h264 avdec_h265 avdec_mpeg2video av1dec
             avdec_aac avenc_aac x264enc x265enc webrtcbin nicesrc nicesink opusenc rtph264pay rtpopuspay)
     else
         commit=2d8273151571fcab887cc81de48e87aeb61b5c06

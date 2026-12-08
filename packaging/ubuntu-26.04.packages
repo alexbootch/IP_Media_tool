@@ -21,6 +21,7 @@ nasm
 bison
 flex
 gettext
+fontconfig-config
 gobject-introspection
 libgirepository1.0-dev
 libglib2.0-dev
@@ -30,6 +31,7 @@ libgl-dev
 python3-dev
 python-gi-dev
 libasound2-dev
+libaom-dev
 libavcodec-dev
 libavfilter-dev
 libavformat-dev
