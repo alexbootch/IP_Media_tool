@@ -49,7 +49,17 @@ function boardCard(board, ports) {
   card.append(text("h3", board.model_name));
   card.append(text("p", `Входів: ${ports.filter((port) => port.has_input).length} · Виходів: ${ports.filter((port) => port.has_output).length}`, "muted small-text"));
   if (board.ungrouped) card.append(text("p", "Сумарно для цієї моделі: прив’язка портів до окремих фізичних плат не визначена.", "muted small-text"));
-  if (ports.some((port) => port.query_status !== "complete")) card.append(text("p", "Частину даних про порти не підтверджено.", "gpu-message"));
+  if (ports.some((port) => port.query_status !== "complete")) {
+    const warnings = [...new Set(ports.flatMap((port) => port.warnings ?? []))];
+    const diagnostics = text("details", "", "gpu-message");
+    diagnostics.append(text("summary", "Частину даних про порти не підтверджено"));
+    if (warnings.length) {
+      const list = text("ul", "");
+      for (const warning of warnings) list.append(text("li", warning));
+      diagnostics.append(list);
+    }
+    card.append(diagnostics);
+  }
   card.append(modesPanel(ports));
   return card;
 }

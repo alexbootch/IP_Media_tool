@@ -289,10 +289,14 @@ def probe_encoders(payload):
             interlace = sorted({value for item in sink for value in item["interlace_modes"]})
             widths = [item["width"][1] for item in sink if item["width"]]
             heights = [item["height"][1] for item in sink if item["height"]]
-            bframes = element.find_property("bframes")
+            bframes = element.find_property("bframes") or element.find_property("b-frames")
+            max_b_frames = int(bframes.maximum) if bframes is not None else None
+            if bframes is None and re.fullmatch(r"nvh(?:264|265)(?:device[0-9]+)?enc", name):
+                # Device-bound H.264/HEVC omit this property when NVENC reports zero B-frames.
+                max_b_frames = 0
             lookahead = element.find_property("rc-lookahead")
             rc_modes = []
-            rc_property = element.find_property("rc-mode")
+            rc_property = element.find_property("rc-mode") or element.find_property("rate-control")
             if rc_property is not None:
                 enum_class = getattr(rc_property, "enum_class", None)
                 rc_modes = sorted({value.value_nick for value in getattr(enum_class, "__enum_values__", {}).values()})
@@ -306,7 +310,7 @@ def probe_encoders(payload):
                 "chroma_422": bool(set(formats) & FORMATS_422) and profile_422 if formats and profiles else None,
                 "chroma_444": bool(set(formats) & FORMATS_444) and profile_444 if formats and profiles else None,
                 "field_encoding": bool(set(interlace) & {"interleaved", "mixed", "alternate"}) if interlace else None,
-                "max_b_frames": int(bframes.maximum) if bframes is not None else None,
+                "max_b_frames": max_b_frames,
                 "lookahead_frames": int(lookahead.maximum) if lookahead is not None else None,
                 "temporal_aq": element.find_property("temporal-aq") is not None,
                 "rate_control_modes": rc_modes,

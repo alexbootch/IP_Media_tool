@@ -14,7 +14,7 @@ function parameter(list, label, value) {
   list.append(text("dt", label), text("dd", value ?? "Невідомо"));
 }
 function feature(name, value) {
-  const caption = value === true ? "Оголошено плагіном" : value === false ? "Не оголошено плагіном" : "Невідомо";
+  const caption = value === true ? "Оголошено плагіном" : value === false ? "Не оголошено плагіном" : "Даних плагіна недостатньо для висновку";
   const element = text("span", `${value === true ? "✓" : value === false ? "−" : "?"} ${name}`, `gpu-feature ${value === true ? "available" : value === false ? "unavailable" : "unknown"}`);
   element.title = `${name}: ${caption}`;
   element.setAttribute("aria-label", `${name}: ${caption}`);

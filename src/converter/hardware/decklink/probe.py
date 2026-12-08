@@ -111,13 +111,36 @@ def output_mode_names(Gst):
         Gst.util_set_object_arg(source, "mode", nick)
         if source.get_property("mode").value_nick != nick:
             continue
-        caps = pad.query_caps(None)
-        if not caps.is_fixed():
-            continue
-        modes, _ = parse_modes(caps)
-        for mode in modes:
-            names.setdefault(mode_signature(mode), set()).add(nick)
+        # A single timing can have several colorimetry variants in newer GStreamer.
+        modes, skipped = parse_modes(pad.query_caps(None))
+        signatures = {mode_signature(mode) for mode in modes}
+        if len(signatures) == 1 and not skipped:
+            names.setdefault(signatures.pop(), set()).add(nick)
     return names
+
+
+def group_boards(ports, pci_devices):
+    """Group by serial, with a PCI fallback only when the physical board is unambiguous."""
+    serials = {port["serial_number"] for port in ports if port["serial_number"]}
+    models = {port["model_name"] for port in ports}
+    fallback_id = None
+    if (len(pci_devices) == 1 and pci_devices[0]["kernel_driver"] in {"blackmagic-io", "blackmagic_io", "blackmagic"}
+            and len(models) == 1 and len(serials) <= 1):
+        fallback_id = f"serial:{next(iter(serials))}" if serials else f"pci:{pci_devices[0]['pci_bus_id']}"
+
+    boards = {}
+    for port in ports:
+        board_id = port["board_id"] or fallback_id
+        if board_id is None:
+            continue
+        port["board_id"] = board_id
+        board = boards.setdefault(board_id, {
+            "board_id": board_id, "serial_number": None, "model_name": port["model_name"], "port_ids": [],
+        })
+        if port["serial_number"]:
+            board["serial_number"] = port["serial_number"]
+        board["port_ids"].append(port["port_id"])
+    return list(boards.values())
 
 
 def scan():
@@ -213,12 +236,7 @@ def scan():
             port["identity_status"] = "ambiguous_persistent_id"
             port["query_status"] = "partial"
             port["warnings"].append("Persistent ID повторюється; для цієї сесії порти розрізняються device-number.")
-    boards = {}
-    for port in result:
-        if port["board_id"] is None:
-            continue
-        board = boards.setdefault(port["board_id"], {"board_id": port["board_id"], "serial_number": port["serial_number"], "model_name": port["model_name"], "port_ids": []})
-        board["port_ids"].append(port["port_id"])
+    boards = group_boards(result, driver["pci_devices"])
     if driver["pci_devices"] and not result:
         errors.append("PCI-пристрої Blackmagic присутні, але provider не надав відеопортів. Перевірте драйвер, профіль плати й доступ сервісу.")
     if any(not item["kernel_driver"] for item in driver["pci_devices"]):
@@ -226,7 +244,7 @@ def scan():
     plugin = factory.get_plugin()
     fingerprint = {"ports": result, "driver": driver, "gstreamer": Gst.version_string(), "plugin_version": plugin.get_version() if plugin else None, "probe_source": hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
     return {
-        "schema_version": 1, "ports": result, "boards": list(boards.values()), "driver": driver,
+        "schema_version": 1, "ports": result, "boards": boards, "driver": driver,
         "query_status": "partial" if errors or any(port["query_status"] != "complete" for port in result) else "complete",
         "scan_errors": errors, "gstreamer_version": Gst.version_string(),
         "plugin_version": plugin.get_version() if plugin else None,
