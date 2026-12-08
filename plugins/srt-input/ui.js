@@ -12,7 +12,9 @@ export function mount(container, { readOnly }) {
   fields.className = "node-srt-input__fields";
   container.append(fields);
   const mode = appendField(fields, "Режим SRT", selectField([["caller", "Caller"], ["listener", "Listener"]], "caller"), { readOnly });
-  const address = appendField(fields, "Адреса", document.createElement("input"), { readOnly });
+  const address = appendField(fields, "Адреса", document.createElement("input"), {
+    readOnly, help: "Caller використовує адресу відправника. Listener використовує локальну адресу цього сервера або 0.0.0.0.",
+  });
   address.required = true;
   address.maxLength = 253;
   const port = appendField(fields, "UDP-порт", document.createElement("input"), { readOnly });

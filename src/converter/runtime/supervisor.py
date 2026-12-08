@@ -53,6 +53,13 @@ CAPTURE_RESET_REASONS = {
     "srt_program_changed": "SRT Input оновлює програму MPEG-TS",
     "decoder_changed": "SRT Input перемикається на програмне декодування",
 }
+SRT_LISTENER_MESSAGES = {
+    "listening": "UDP-порт відкрито, очікуємо Caller",
+    "listen_failed": "Не вдалося відкрити UDP-порт. Перевірте локальну адресу й доступність порту.",
+    "caller_rejected": "Caller відхилено через невідповідність Stream ID",
+    "caller_connected": "Caller підключився, очікуємо дані MPEG-TS",
+    "receiving": "Дані MPEG-TS надходять",
+}
 LOGGER = logging.getLogger("ip-media-tool.runtime")
 
 
@@ -663,6 +670,7 @@ class Supervisor:
             if status["status_revision"] <= entry.last_worker_revision:
                 raise ConfigError("invalid_status", "Worker status revision did not increase.")
             previous, state = entry.status["state"], status["state"]
+            previous_listener = entry.status["metrics"].get("srt_listener_stage")
             if state != previous and state not in TRANSITIONS.get(previous, set()):
                 raise ConfigError("invalid_status", "Worker state transition is invalid.")
             if state == "running" and previous != "running" and entry.desired_running:
@@ -678,6 +686,10 @@ class Supervisor:
             if state != previous:
                 reason = status["metrics"].get("capture_reset_reason") if state == "waiting_signal" else None
                 self._log(entry, "worker.state." + state, error=status["error"], message=CAPTURE_RESET_REASONS.get(reason))
+            if status["node_type"] == "srt-input":
+                listener = status["metrics"].get("srt_listener_stage")
+                if isinstance(listener, str) and listener != previous_listener and listener in SRT_LISTENER_MESSAGES:
+                    self._log(entry, "srt.listener", message=SRT_LISTENER_MESSAGES[listener])
             if state == "error":
                 return
 

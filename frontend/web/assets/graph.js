@@ -25,6 +25,13 @@ const SESSION_COUNTER_LABELS = {
   decoder_fallbacks: "Переходи на програмне декодування",
 };
 const SRT_DECODER_LABELS = { nvh264dec: "Апаратний · NVIDIA NVDEC", avdec_h264: "Програмний · CPU" };
+const SRT_LISTENER_LABELS = {
+  listening: "UDP-порт відкритий, очікує Caller",
+  listen_failed: "Не вдалося відкрити UDP-порт. Перевірте локальну адресу й доступність порту.",
+  caller_rejected: "Caller відхилено через невідповідність Stream ID",
+  caller_connected: "Caller підключився, очікуємо дані MPEG-TS",
+  receiving: "Дані MPEG-TS надходять",
+};
 const SRT_DECODER_FALLBACK_LABELS = {
   hardware_unavailable: "Апаратний декодер недоступний",
   hardware_unsupported: "Апаратний декодер не прийняв формат потоку",
@@ -653,8 +660,10 @@ export function initializeGraph({ request, role, notify }) {
       }
       if (detail.status?.node_type === "srt-input") {
         const metrics = detail.status.metrics;
+        const listener = SRT_LISTENER_LABELS[metrics?.srt_listener_stage];
         const decoder = SRT_DECODER_LABELS[metrics?.decoder];
         const reason = SRT_DECODER_FALLBACK_LABELS[metrics?.decoder_fallback_reason];
+        if (listener) rows.push(["SRT Listener", listener]);
         if (decoder) rows.push(["Декодер H.264", decoder]);
         if (reason) rows.push(["Причина переходу на CPU", reason]);
       }
