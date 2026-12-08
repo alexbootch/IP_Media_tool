@@ -43,9 +43,9 @@ jobs:
               -e "s|@RELEASE_TAG@|$RELEASE_VERSION|g" install.sh > release-files/install.sh
           sed "s|@DISTRIBUTION_REPOSITORY@|$GITHUB_REPOSITORY|g" \
               tools/install/ip-media-tool-update.sh > release-files/ip-media-tool-update.sh
-          cp tools/install/install-components.sh packaging/ubuntu-24.04.packages release-files/
+          cp tools/install/install-components.sh packaging/ubuntu-24.04.packages packaging/ubuntu-26.04.packages release-files/
           cd release-files
-          sha256sum install.sh ip-media-tool-update.sh install-components.sh ubuntu-24.04.packages > SHA256SUMS
+          sha256sum install.sh ip-media-tool-update.sh install-components.sh ubuntu-24.04.packages ubuntu-26.04.packages > SHA256SUMS
 
       - name: Publish manually requested release
         env:
@@ -62,7 +62,7 @@ jobs:
           IP Media Tool web control: login, user administration and protected workspace shell.
           Application source is included in the GitHub tag archive. Main updates do not require releases.
           Installer and tests have not been run by this workflow. Initial service startup is manual.
-          NDI runtime packages and media nodes are not included yet.
+          The installer detects Ubuntu 24.04 LTS or Ubuntu 26.04 LTS and selects its package profile.
           NOTES
           gh release create "$RELEASE_VERSION" --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --title "IP Media Tool $RELEASE_VERSION" \

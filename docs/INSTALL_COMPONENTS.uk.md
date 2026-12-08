@@ -48,7 +48,7 @@ sudo bash tools/install/install-components.sh
 sudo bash tools/install/install-components.sh --yes
 ```
 
-Поточний профіль — Ubuntu 24.04 LTS; інші дистрибутиви зупиняються з поясненням. Скрипт не прив'язаний до CPU, RAM чи конкретної моделі GPU/DeckLink. Перелік потрібних пакетів — штатний файл проєкту, без завантаження випадкових install scripts.
+Скрипт вибирає профіль Ubuntu 24.04 LTS або Ubuntu 26.04 LTS за `/etc/os-release` і читає відповідний список пакетів із `packaging/`. Для інших ОС інсталяція зупиняється з поясненням. Профіль 26.04 потребує [перевірки на Linux](UBUNTU_26_04_ACCEPTANCE.uk.md).
 
 ## Поведінка
 

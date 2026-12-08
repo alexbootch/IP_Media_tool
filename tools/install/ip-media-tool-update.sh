@@ -19,6 +19,7 @@ while (($#)); do
         --base-only) BASE_ONLY=1; shift ;;
         --help|-h)
             printf '%s\n' 'ip-media-tool-update [--check] [--channel main|stable] [--version vX.Y.Z] [--base-only]' \
+                'Supported OS: Ubuntu 24.04 LTS and Ubuntu 26.04 LTS.' \
                 'Default: current main commit. No Git login or release publication required.' \
                 'Application updates stop and restore active services. Running media routes will stop.'
             exit 0 ;;
@@ -26,6 +27,15 @@ while (($#)); do
     esac
 done
 if [[ -n "$REQUESTED_TAG" ]]; then CHANNEL=stable; fi
+[[ "$(uname -s)" == Linux && -r /etc/os-release ]] || die 'Run on the Ubuntu server.'
+OS_PROFILE=$(
+    source /etc/os-release
+    printf '%s:%s' "${ID:-}" "${VERSION_ID:-}"
+)
+case "$OS_PROFILE" in
+    ubuntu:24.04|ubuntu:26.04) ;;
+    *) die "Supported profiles: Ubuntu 24.04 LTS and Ubuntu 26.04 LTS. Detected: $OS_PROFILE." ;;
+esac
 [[ "$REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die 'Invalid public repository.'
 [[ "$CHANNEL" == main || "$CHANNEL" == stable ]] || die 'Channel must be main or stable.'
 if [[ -n "$REQUESTED_TAG" ]]; then [[ "$REQUESTED_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || die 'Invalid release tag; expected vX.Y.Z.'; fi
@@ -68,7 +78,7 @@ REVISION=$(/usr/bin/python3 -c 'import json,sys; print(json.load(open(sys.argv[1
 [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]] || die 'Invalid commit SHA returned by GitHub.'
 INSTALLED=none
 if [[ -r /var/lib/ip-media-tool/installed-revision ]]; then read -r INSTALLED < /var/lib/ip-media-tool/installed-revision; fi
-printf 'Installed: %s\nAvailable %s: %s\n' "$INSTALLED" "$CHANNEL" "$REVISION"
+printf 'OS: %s\nInstalled: %s\nAvailable %s: %s\n' "$OS_PROFILE" "$INSTALLED" "$CHANNEL" "$REVISION"
 if [[ "$MODE" == check ]]; then exit 0; fi
 download "https://raw.githubusercontent.com/$REPOSITORY/$REVISION/install.sh" "$WORK_DIR/install.sh"
 ARGS=(--channel "$CHANNEL" --revision "$REVISION" --restart-running)

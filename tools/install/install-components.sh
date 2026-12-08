@@ -11,7 +11,6 @@ TEMP_DIR=
 NVIDIA_POLICY_TEMP=
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 PROJECT_DIR=$(cd -- "$SCRIPT_DIR/../.." && pwd)
-PACKAGE_FILE="$PROJECT_DIR/packaging/ubuntu-24.04.packages"
 DECKLINK_BASELINE=16.4a1
 NVIDIA_BASELINE=580.178.04
 NVIDIA_UPDATE_POLICY=/etc/apt/apt.conf.d/99-ip-media-tool-nvidia-manual
@@ -42,6 +41,7 @@ Usage: sudo bash tools/install/install-components.sh [--yes] [--base-only]
 Exit codes: 0 = selected scope satisfied; 1 = installation/command error;
             2 = unresolved prerequisites (including NDI unless --base-only).
 
+Supported OS: Ubuntu 24.04 LTS and Ubuntu 26.04 LTS.
 No drivers, application code, Python pip packages or SDKs are downloaded/built.
 Install mode excludes a verified NVIDIA driver and its libraries from unattended-upgrades.
 No Converter services, media pipelines, tests, reboots or Git operations run.
@@ -62,12 +62,18 @@ done
 [[ -r /etc/os-release ]] || die '/etc/os-release is unavailable.'
 # OS-owned file, not a repository-supplied script.
 source /etc/os-release
-[[ "${ID:-}" == ubuntu && "${VERSION_ID:-}" == 24.04 ]] ||
-    die "Supported installer profile: Ubuntu 24.04 LTS. Detected: ${PRETTY_NAME:-unknown}."
+case "${ID:-}:${VERSION_ID:-}" in
+    ubuntu:24.04|ubuntu:26.04) PACKAGE_FILE="$PROJECT_DIR/packaging/ubuntu-$VERSION_ID.packages" ;;
+    *) die "Supported profiles: Ubuntu 24.04 LTS and Ubuntu 26.04 LTS. Detected: ${PRETTY_NAME:-unknown}." ;;
+esac
 for tool in dpkg-query dpkg awk grep readlink mktemp timeout; do
     command -v "$tool" >/dev/null || die "Required base OS command is missing: $tool"
 done
-[[ -r "$PACKAGE_FILE" ]] || die "Missing package list: $PACKAGE_FILE. Use the complete checkout."
+if [[ ! -r "$PACKAGE_FILE" ]]; then
+    # The standalone release assets place the manifest beside this script.
+    PACKAGE_FILE="$SCRIPT_DIR/${PACKAGE_FILE##*/}"
+fi
+[[ -r "$PACKAGE_FILE" ]] || die "Missing package list for Ubuntu $VERSION_ID. Use the complete checkout or download the matching release manifest."
 while IFS= read -r package || [[ -n "$package" ]]; do
     package=${package%%#*}
     [[ -n "$package" ]] || continue

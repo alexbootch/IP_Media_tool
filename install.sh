@@ -169,6 +169,7 @@ while (($#)); do
         --restart-running) RESTART_RUNNING=1; shift ;;
         --help|-h)
             printf '%s\n' 'sudo bash install.sh [--channel main|stable] [--version vX.Y.Z] [--base-only]' \
+                'Supported OS: Ubuntu 24.04 LTS and Ubuntu 26.04 LTS.' \
                 'Installs web UI, system dependencies, ip-media-tool-admin and ip-media-tool-update.' \
                 'Initial service startup is manual; --restart-running stops and restores active application services.'
             exit 0 ;;
@@ -183,7 +184,10 @@ OS_PROFILE=$(
     source /etc/os-release
     printf '%s:%s' "${ID:-}" "${VERSION_ID:-}"
 )
-[[ "$OS_PROFILE" == ubuntu:24.04 ]] || die 'Supported profile: Ubuntu 24.04 LTS.'
+case "$OS_PROFILE" in
+    ubuntu:24.04|ubuntu:26.04) ;;
+    *) die "Supported profiles: Ubuntu 24.04 LTS and Ubuntu 26.04 LTS. Detected: $OS_PROFILE." ;;
+esac
 [[ "$REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die 'Invalid public repository.'
 [[ "$CHANNEL" == main || "$CHANNEL" == stable ]] || die 'Channel must be main or stable.'
 if [[ -n "$REQUESTED_TAG" ]]; then [[ "$REQUESTED_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || die 'Invalid release tag; expected vX.Y.Z.'; fi
@@ -264,18 +268,23 @@ if [[ -z "$REVISION" ]]; then
     REVISION=$(/usr/bin/python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sha"])' "$WORK_DIR/commit.json")
 fi
 [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]] || die 'GitHub returned an invalid commit.'
-printf 'Installing IP Media Tool: channel=%s commit=%s\n' "$CHANNEL" "$REVISION"
+printf 'Installing IP Media Tool: OS=%s channel=%s commit=%s\n' "$OS_PROFILE" "$CHANNEL" "$REVISION"
 download "https://codeload.github.com/$REPOSITORY/tar.gz/$REVISION" "$WORK_DIR/source.tar.gz"
 mkdir "$WORK_DIR/source"
 tar -xzf "$WORK_DIR/source.tar.gz" --strip-components=1 --no-same-owner --no-same-permissions -C "$WORK_DIR/source"
 SOURCE="$WORK_DIR/source"
+PACKAGE_PROFILE="packaging/ubuntu-${OS_PROFILE#ubuntu:}.packages"
+[[ -f "$SOURCE/$PACKAGE_PROFILE" ]] || die "Selected commit does not support $OS_PROFILE (missing $PACKAGE_PROFILE)."
 for file in src/converter/control/app.py frontend/web/login.html packaging/systemd/ip-media-tool.service packaging/systemd/ip-media-tool-runtime.service packaging/logrotate/ip-media-tool tools/install/ip-media-tool-admin.sh tools/install/ip-media-tool-update.sh; do
     [[ -f "$SOURCE/$file" ]] || die "Selected commit does not contain $file. Use a commit/channel with the web application."
 done
 PREREQUISITE_STATUS=0
 # The web control plane can be installed independently of NDI and optional media hardware.
 bash "$SOURCE/tools/install/install-components.sh" --yes --base-only || PREREQUISITE_STATUS=$?
-((PREREQUISITE_STATUS != 1)) || die 'System dependency installation failed; active application unchanged.'
+case "$PREREQUISITE_STATUS" in
+    0|2) ;;
+    *) die 'System dependency installation failed; active application unchanged.' ;;
+esac
 for package in python3-fastapi python3-uvicorn python3-argon2 python3-jsonschema; do
     [[ "$(dpkg-query -W -f='${Status}' "$package" 2>/dev/null || true)" == 'install ok installed' ]] || die "Web dependency missing: $package"
 done
