@@ -39,7 +39,8 @@ libswscale-dev
 libgnutls28-dev
 libjpeg-dev
 libopus-dev
-libsrt-openssl-dev
+# The installer uses an existing OpenSSL development package if present.
+libsrt-gnutls-dev
 libsrtp2-dev
 libssl-dev
 libx264-dev

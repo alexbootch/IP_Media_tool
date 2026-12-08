@@ -74,10 +74,20 @@ if [[ ! -r "$PACKAGE_FILE" ]]; then
     PACKAGE_FILE="$SCRIPT_DIR/${PACKAGE_FILE##*/}"
 fi
 [[ -r "$PACKAGE_FILE" ]] || die "Missing package list for Ubuntu $VERSION_ID. Use the complete checkout or download the matching release manifest."
+
+installed() {
+    local status
+    status=$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null) || return 1
+    [[ "$status" == 'install ok installed' ]]
+}
+
 while IFS= read -r package || [[ -n "$package" ]]; do
     package=${package%%#*}
     [[ -n "$package" ]] || continue
     [[ "$package" =~ ^[a-z0-9][a-z0-9.+-]*$ ]] || die "Invalid package entry: $package"
+    if [[ "$package" == libsrt-gnutls-dev ]] && installed libsrt-openssl-dev; then
+        package=libsrt-openssl-dev
+    fi
     PACKAGES+=("$package")
 done < "$PACKAGE_FILE"
 ((${#PACKAGES[@]} > 0)) || die 'Empty package list.'
@@ -92,12 +102,6 @@ fi
 
 log "Converter prerequisites: $PRETTY_NAME / $(dpkg --print-architecture) / kernel $(uname -r)"
 log "Mode: $MODE; recorded driver baseline: Desktop Video $DECKLINK_BASELINE, NVIDIA $NVIDIA_BASELINE"
-
-installed() {
-    local status
-    status=$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null) || return 1
-    [[ "$status" == 'install ok installed' ]]
-}
 
 # Keep the NVIDIA exception separate from the system and administrator APT configuration.
 configure_nvidia_manual_updates() {
@@ -204,11 +208,21 @@ done
 if [[ "$MODE" == install && ${#MISSING[@]} -gt 0 ]]; then
     log 'Refreshing APT indexes; no repositories or PPAs will be added.'
     apt-get update
-    # Refuse removals and any driver/kernel/container changes before installation.
+    # Let the simulation show conflicting removals; the actual installation forbids them.
     TEMP_DIR=$(mktemp -d /tmp/converter-components.XXXXXXXX)
-    apt-get --simulate --no-remove --no-upgrade --no-install-recommends install "${MISSING[@]}" > "$TEMP_DIR/apt-plan.txt"
-    cat "$TEMP_DIR/apt-plan.txt"
-    if awk '/^(Inst|Remv) / {print $2}' "$TEMP_DIR/apt-plan.txt" |
+    APT_PLAN="$TEMP_DIR/apt-plan.txt"
+    if ! apt-get --simulate -o APT::Get::Remove=true --no-upgrade --no-install-recommends \
+        install "${MISSING[@]}" > "$APT_PLAN" 2>&1; then
+        cat "$APT_PLAN" >&2
+        die 'APT could not resolve the component dependencies. No installation transaction started.'
+    fi
+    cat "$APT_PLAN"
+    APT_REMOVALS=$(awk '/^(Remv|Purg) / {print $2}' "$APT_PLAN")
+    if [[ -n "$APT_REMOVALS" ]]; then
+        printf 'APT would remove these installed packages:\n%s\n' "$APT_REMOVALS" >&2
+        die 'Component installation would remove existing packages. No installation transaction started.'
+    fi
+    if awk '/^Inst / {print $2}' "$APT_PLAN" |
         grep -Eq '^(desktopvideo|blackmagic|nvidia-|libnvidia-|linux-|kube|docker|containerd)'; then
         die 'APT proposes changing protected driver/kernel/container packages. Resolve dependencies manually; no installation transaction started.'
     fi
