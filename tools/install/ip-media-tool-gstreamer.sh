@@ -12,7 +12,7 @@ die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 
 # Select binaries, libraries, plugins and typelibs from the same prefix.
 select_runtime() {
-    local prefix=$1 version=$2 extra_plugins=${3-}
+    local prefix=$1 version=$2 extra_plugins=${3-} font_config
     export PATH="$prefix/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     export LD_LIBRARY_PATH="$prefix/lib"
     export GI_TYPELIB_PATH="$prefix/lib/girepository-1.0"
@@ -23,6 +23,14 @@ select_runtime() {
     export GST_PLUGIN_SCANNER_1_0="$GST_PLUGIN_SCANNER"
     export GST_REGISTRY="${XDG_CACHE_HOME:-${HOME:-/tmp}/.cache}/gstreamer-1.0/ip-media-tool-$version.bin"
     unset GST_PLUGIN_PATH GST_PLUGIN_SYSTEM_PATH
+    if [[ -z "${FONTCONFIG_FILE:-}" ]]; then
+        for font_config in /etc/fonts/fonts.conf /usr/share/fontconfig/fonts.conf; do
+            if [[ -r "$font_config" ]]; then
+                export FONTCONFIG_FILE="$font_config"
+                break
+            fi
+        done
+    fi
 }
 
 # Initialize the staged runtime in its own environment before promotion.
@@ -47,11 +55,14 @@ for namespace in ("Gst", "GstVideo", "GstWebRTC"):
     gi.require_version(namespace, "1.0")
 from gi.repository import Gst, GstVideo, GstWebRTC
 from gi.overrides import Gst as overrides
+from gi.overrides import _gi_gst as bindings
 
 Gst.init(None)
 assert Gst.version_string() == f"GStreamer {sys.argv[2]}"
 assert Path(overrides.__file__).resolve().is_relative_to(sys.argv[1])
+assert Path(bindings.__file__).resolve().is_relative_to(sys.argv[1])
 assert GstVideo.VideoInfo and GstWebRTC.WebRTCSessionDescription
+print(f"Python GI: {Gst.version_string()} ({overrides.__file__})")
 PY
     fi
 )
@@ -59,17 +70,18 @@ PY
 # Build pinned upstream sources into a staging directory on the destination filesystem.
 install_runtime() {
     local version=$1 commit prefix="$ROOT/$1" staged flag
-    local -a options factories
+    local -a options factories overrides
     if [[ -e "$prefix" || -L "$prefix" ]]; then
-        [[ ! -L "$prefix" && -f "$prefix/.ip-media-tool-runtime" ]] || die "Unmanaged runtime path: $prefix"
-        return
+        if [[ ! -L "$prefix" && -f "$prefix/.ip-media-tool-runtime" ]]; then
+            return
+        fi
+        die "Existing runtime path has no installation marker: $prefix. Remove the previous runtime manually and retry."
     fi
     options=(--buildtype=release --libdir=lib --libexecdir=libexec -Dtests=disabled -Dexamples=disabled
         -Ddoc=disabled -Ddevtools=disabled -Dges=disabled -Dtools=enabled -Dgst-plugins-bad:nvcodec=enabled)
     if [[ "$version" == "$PRIMARY" ]]; then
         commit=3ced45da096032bdac8e0922faa492a079c3180e
         options+=(-Dpython=enabled -Dpython-exe=/usr/bin/python3 -Dintrospection=enabled
-            "-Dgst-python:pygi-overrides-dir=$prefix/lib/pygi-overrides"
             -Dlibav=enabled -Dwebrtc=enabled -Dlibnice=enabled -Dforce_fallback_for=libnice,SvtJpegxs
             -Dgst-plugins-base:alsa=enabled -Dgst-plugins-base:opus=enabled -Dgst-plugins-good:jpeg=enabled
             -Dgst-plugins-bad:aom=enabled
@@ -96,6 +108,12 @@ install_runtime() {
     meson compile -C "$WORK/build" --jobs "${IP_MEDIA_TOOL_BUILD_JOBS:-4}"
     meson install -C "$WORK/build" --no-rebuild --destdir "$WORK/stage"
     staged="$WORK/stage$prefix"
+    if [[ "$version" == "$PRIMARY" ]]; then
+        # gst-python installs both its Python sources and compiled bindings under gi/overrides by default.
+        mapfile -t overrides < <(find "$staged" -path '*/gi/overrides/Gst.py' -type f)
+        ((${#overrides[@]} == 1)) || die "Expected one installed gst-python gi/overrides directory for GStreamer $version."
+        ln -s -- "$(realpath --relative-to="$staged/lib" -- "${overrides[0]%/*}")" "$staged/lib/pygi-overrides"
+    fi
     verify_runtime "$staged" "$version" "${factories[@]}"
     flag="$staged/.ip-media-tool-runtime"
     printf '%s %s\n' "$version" "$commit" > "$flag"

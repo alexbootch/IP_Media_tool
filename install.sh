@@ -376,20 +376,11 @@ if [[ ! -d "$RELEASE_DIR" ]]; then
 fi
 NDI_PLUGIN_DIR="$RELEASE_DIR/lib/gstreamer-1.0"
 NDI_MANAGE_SYSTEM=0
-NDI_REMOVE_SYSTEM=()
 NDI_INSPECT=(gst-inspect-1.0)
 printf '%s\n' "$NDI_RUNTIME_DIR" > "$WORK_DIR/ndi-linker.conf"
 if [[ "$OS_PROFILE" == ubuntu:26.04 ]]; then
     MANAGED_FILES+=(/usr/local/sbin/ip-media-tool-gstreamer)
     NDI_INSPECT=(bash "$RELEASE_DIR/tools/install/ip-media-tool-gstreamer.sh" primary gst-inspect-1.0)
-    if [[ "$(readlink -- "$NDI_SYSTEM_PLUGIN" 2>/dev/null || true)" == "$NDI_PLUGIN_TARGET" ]]; then
-        NDI_REMOVE_SYSTEM+=("$NDI_SYSTEM_PLUGIN")
-    fi
-    if [[ -f "$NDI_LINKER_CONFIG" && ! -L "$NDI_LINKER_CONFIG" ]] &&
-        cmp -s -- "$WORK_DIR/ndi-linker.conf" "$NDI_LINKER_CONFIG"; then
-        NDI_REMOVE_SYSTEM+=("$NDI_LINKER_CONFIG")
-    fi
-    MANAGED_FILES+=("${NDI_REMOVE_SYSTEM[@]}")
     if [[ "$(dpkg --print-architecture)" == amd64 && ! -f "$NDI_PLUGIN_DIR/libgstndi.so" ]]; then
         die 'The amd64 release is missing the bundled NDI plugin.'
     fi
@@ -475,11 +466,6 @@ fi
 ln -s -- "$RELEASE_DIR" "$LINK_TEMP"
 POINTER_SWITCHED=1
 mv -Tf -- "$LINK_TEMP" "$CURRENT"
-if ((${#NDI_REMOVE_SYSTEM[@]})); then
-    NDI_LINKER_CHANGED=1
-    rm -f -- "${NDI_REMOVE_SYSTEM[@]}"
-    ldconfig
-fi
 if ((NDI_MANAGE_SYSTEM)); then
     NDI_LINKER_CHANGED=1
     if [[ -f "$NDI_PLUGIN_DIR/libgstndi.so" ]]; then

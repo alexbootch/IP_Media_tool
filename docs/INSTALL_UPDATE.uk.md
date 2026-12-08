@@ -53,9 +53,33 @@ sudo ip-media-tool-gstreamer remove-legacy
 
 ### Перехід зі старої інсталяції на Ubuntu 26.04
 
-1. Після публікації змін виконай `ip-media-tool-update`. Нові збірки встановляться в окремий каталог, тому старі залишаться доступними для відкату під час інсталяції.
-2. Перевір `systemctl cat ip-media-tool ip-media-tool-runtime`. Якщо раніше вручну додавав `EnvironmentFile=/etc/ip-media-tool/gstreamer-1.28.9.env`, прибери цей запис з відповідного drop-in, зберігши інші налаштування. Виконай `sudo systemctl daemon-reload` і перезапусти обидва сервіси. Запусти свій граф і перевір SDI та NDI.
-3. Після перевірки можна видалити попередню ручну збірку з `/opt/gstreamer/1.28.9`. Для системної 1.28.2 спершу перевір план `apt-get --simulate purge` зі списком установлених пакетів цієї версії. На тестовому сервері APT також запропонував видалити `packagekit` і `software-properties-common`. Видалення цих пакетів потребує окремого рішення адміністратора. `apt autoremove` для цього переходу не потрібен.
+Зупини обидва сервіси. Перевір `systemctl cat ip-media-tool ip-media-tool-runtime`. Якщо раніше вручну додавав `EnvironmentFile=/etc/ip-media-tool/gstreamer-1.28.9.env`, прибери цей запис з відповідного drop-in, зберігши інші налаштування. Інсталятор встановить нові збірки після ручного очищення.
+
+```bash
+sudo systemctl stop ip-media-tool ip-media-tool-runtime &&
+sudo flock -n /run/lock/ip-media-tool-gstreamer.lock bash -e <<'BASH'
+for dir in /opt/ip-media-tool/gstreamer /opt/gstreamer/1.28.9; do
+    [[ -e "$dir" || -L "$dir" ]] || continue
+    if [[ ! -d "$dir" || "$(realpath -e -- "$dir")" != "$dir" ]] || mountpoint -q -- "$dir"; then
+        printf 'Unexpected runtime path: %s\n' "$dir" >&2
+        exit 1
+    fi
+    rm -rf --one-file-system -- "$dir"
+done
+ndi_plugin=/usr/lib/x86_64-linux-gnu/gstreamer-1.0/libgstndi.so
+ndi_config=/etc/ld.so.conf.d/ip-media-tool-ndi.conf
+if [[ "$(readlink -- "$ndi_plugin" 2>/dev/null || true)" == /opt/ip-media-tool/current/lib/gstreamer-1.0/libgstndi.so ]]; then
+    rm -- "$ndi_plugin"
+fi
+if [[ -f "$ndi_config" && ! -L "$ndi_config" ]] &&
+    cmp -s -- "$ndi_config" <(printf '%s\n' /opt/ip-media-tool/current/lib/ndi); then
+    rm -- "$ndi_config"
+    ldconfig
+fi
+BASH
+```
+
+Для системної 1.28.2 спершу переглянь план APT. На тестовому сервері APT також запропонував видалити `packagekit` і `software-properties-common`. Підтверджуй транзакцію лише якщо погоджуєш увесь список видалення.
 
 ```bash
 mapfile -t gst1282 < <(
@@ -66,7 +90,11 @@ mapfile -t gst1282 < <(
 if ((${#gst1282[@]})); then sudo apt-get --simulate purge "${gst1282[@]}"; fi
 ```
 
-Якщо весь список видалення погоджений, у тому самому терміналі виконай `sudo apt-get purge "${gst1282[@]}"` і звір список під час підтвердження APT. Для ручної збірки спершу звір канонічний шлях командою `realpath -e /opt/gstreamer/1.28.9`. Якщо вона повертає рівно `/opt/gstreamer/1.28.9`, команда `sudo rm -r -- /opt/gstreamer/1.28.9` видаляє попередню ручну збірку. Нова збірка лежить в `/opt/ip-media-tool/gstreamer/1.28.9`.
+Якщо весь список видалення погоджений, у тому самому терміналі виконай `sudo apt-get purge "${gst1282[@]}"`. Після публікації змін запусти інсталяцію та сервіси. Запусти свій граф і перевір SDI та NDI.
+
+```bash
+ip-media-tool-update && sudo systemctl start ip-media-tool-runtime ip-media-tool
+```
 
 ## NDI runtime
 

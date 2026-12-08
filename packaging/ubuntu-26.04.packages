@@ -22,6 +22,7 @@ bison
 flex
 gettext
 fontconfig-config
+libfontconfig-dev
 gobject-introspection
 libgirepository1.0-dev
 libglib2.0-dev
