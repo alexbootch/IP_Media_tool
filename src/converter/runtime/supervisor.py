@@ -407,7 +407,7 @@ class Supervisor:
             for factory in requirements["gstreamer_factories"]:
                 entry.launch_stage = f"gst_probe:{factory}"
                 try:
-                    await self._probe(["/usr/bin/gst-inspect-1.0", "--exists", factory], environment, 10, capture=False)
+                    await self._probe(["gst-inspect-1.0", "--exists", factory], environment, 10, capture=False)
                 except FileNotFoundError:
                     raise ConfigError("dependency_unavailable", "gst-inspect-1.0 is missing on the server.", 409) from None
                 except TimeoutError:

@@ -14,7 +14,8 @@ Environment=IP_MEDIA_TOOL_COOKIE_SECURE=false
 Environment=IP_MEDIA_TOOL_LOG_DIR=/opt/ip-media-tool/logs
 Environment=NDI_RUNTIME_DIR_V6=/opt/ip-media-tool/current/lib/ndi
 EnvironmentFile=-/etc/ip-media-tool/environment
-ExecStart=/usr/bin/python3 -m uvicorn converter.control.app:app --app-dir /opt/ip-media-tool/current/src --host ${IP_MEDIA_TOOL_BIND} --port ${IP_MEDIA_TOOL_PORT} --workers 1 --no-access-log --proxy-headers --forwarded-allow-ips 127.0.0.1 --limit-concurrency 32 --timeout-graceful-shutdown 5
+Environment=IP_MEDIA_TOOL_GST_REGISTRY=/var/lib/ip-media-tool/hardware/gst-web-1.28.9.bin
+ExecStart=/bin/bash /opt/ip-media-tool/current/tools/install/ip-media-tool-gstreamer.sh application /usr/bin/python3 -m uvicorn converter.control.app:app --app-dir /opt/ip-media-tool/current/src --host ${IP_MEDIA_TOOL_BIND} --port ${IP_MEDIA_TOOL_PORT} --workers 1 --no-access-log --proxy-headers --forwarded-allow-ips 127.0.0.1 --limit-concurrency 32 --timeout-graceful-shutdown 5
 Restart=on-failure
 RestartSec=5
 UMask=0077

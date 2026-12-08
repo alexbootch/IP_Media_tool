@@ -222,17 +222,34 @@ for package in "${PACKAGES[@]}"; do
 done
 
 log '=== GStreamer factory availability (no media pipelines) ==='
-if command -v gst-inspect-1.0 >/dev/null; then
+GST_INSPECT=(gst-inspect-1.0)
+GST_PYTHON=(/usr/bin/python3)
+GST_READY=0
+if [[ "$VERSION_ID" == 26.04 ]]; then
+    GST_MANAGER="$PROJECT_DIR/tools/install/ip-media-tool-gstreamer.sh"
+    if [[ "$MODE" == install ]]; then
+        [[ -f "$GST_MANAGER" ]] || die 'Ubuntu 26.04 requires the complete checkout for runtime installation.'
+        bash "$GST_MANAGER" install-primary
+        bash "$GST_MANAGER" ensure-legacy || warn 'Optional GStreamer 1.24.2 installation failed. GStreamer 1.28.9 remains available.'
+    fi
+    GST_INSPECT=(bash "$GST_MANAGER" primary gst-inspect-1.0)
+    GST_PYTHON=(bash "$GST_MANAGER" application /usr/bin/python3)
+    if [[ -r "$GST_MANAGER" && -x /opt/ip-media-tool/gstreamer/1.28.9/bin/gst-inspect-1.0 ]]; then GST_READY=1; fi
+elif command -v gst-inspect-1.0 >/dev/null; then
+    GST_READY=1
+fi
+if ((GST_READY)); then
     # Keep registry inspection out of the service/user caches, even in --check mode.
     if [[ -z "$TEMP_DIR" ]]; then TEMP_DIR=$(mktemp -d /tmp/converter-components.XXXXXXXX); fi
     export GST_REGISTRY="$TEMP_DIR/gst-registry.bin"
-    gst-inspect-1.0 --version
+    export IP_MEDIA_TOOL_GST_REGISTRY="$GST_REGISTRY"
+    "${GST_INSPECT[@]}" --version
     FACTORIES=(shmsrc shmsink videoconvert videoscale videorate deinterlace interlace
         audioconvert audioresample srtsrc srtsink tsdemux mpegtsmux
         webrtcbin nicesrc nicesink udpsrc rtph264pay rtpopuspay opusenc x264enc
         decklinkvideosrc decklinkaudiosrc decklinkvideosink decklinkaudiosink)
     for factory in "${FACTORIES[@]}"; do
-        if timeout 30s gst-inspect-1.0 "$factory" > "$TEMP_DIR/inspect.txt" 2>&1; then
+        if timeout 30s "${GST_INSPECT[@]}" "$factory" > "$TEMP_DIR/inspect.txt" 2>&1; then
             log "OK GStreamer $factory"
         else
             issue "GStreamer factory/plugin unavailable: $factory"
@@ -241,15 +258,15 @@ if command -v gst-inspect-1.0 >/dev/null; then
     done
     if [[ -d /sys/module/nvidia ]]; then
         for factory in nvh264enc nvh265enc; do
-            if timeout 30s gst-inspect-1.0 "$factory" > "$TEMP_DIR/inspect.txt" 2>&1; then
+            if timeout 30s "${GST_INSPECT[@]}" "$factory" > "$TEMP_DIR/inspect.txt" 2>&1; then
                 log "AVAILABLE GStreamer $factory (per-device capabilities not validated)"
             else
-                warn "Optional GPU encoder $factory unavailable; CPU encoding remains possible. No plugin build or driver update will run."
+                warn "Optional GPU encoder $factory unavailable; CPU encoding remains possible. Check the driver and GPU capabilities."
             fi
         done
     fi
     log '=== System Python / GI / GStreamer / GstWebRTC ==='
-    if timeout 30s /usr/bin/python3 - > "$TEMP_DIR/python-gi.txt" 2>&1 <<'PYTHON'
+    if timeout 30s "${GST_PYTHON[@]}" - > "$TEMP_DIR/python-gi.txt" 2>&1 <<'PYTHON'
 import sys
 import traceback
 
@@ -283,7 +300,7 @@ PYTHON
     else
         issue 'System Python GI/GStreamer verification failed or timed out; detailed output follows.'
         cat "$TEMP_DIR/python-gi.txt" >&2
-        log 'ACTION: inspect the failing stage above. Relevant packages: python3-gi, python3-gst-1.0, gir1.2-gstreamer-1.0, gir1.2-gst-plugins-bad-1.0. Do not replace system GI with a pip install.'
+        log 'ACTION: inspect the failing stage above and the runtime for this Ubuntu profile. Keep the system python3-gi package.'
     fi
 else
     issue 'gst-inspect-1.0 is unavailable.'
@@ -294,7 +311,7 @@ if ((!BASE_ONLY)); then
     NDI_RUNTIME_DIR=/opt/ip-media-tool/current/lib/ndi
     NDI_READY=1
     for factory in ndisrc ndisrcdemux ndisinkcombiner ndisink; do
-        if ! timeout 30s gst-inspect-1.0 "$factory" >/dev/null 2>&1; then
+        if ! timeout 30s "${GST_INSPECT[@]}" "$factory" >/dev/null 2>&1; then
             warn "Missing GStreamer element: $factory"
             NDI_READY=0
         fi
