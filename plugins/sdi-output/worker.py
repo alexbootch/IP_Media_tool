@@ -75,8 +75,10 @@ class Worker(NodeWorker):
             self.metrics["generation"] = contract["transport_generation"]
             self.task = asyncio.create_task(self.consume(contract))
 
-    def target_caps(self, sink):
-        """Query dimensions, PAR, scan and pixel format from the configured GStreamer sink."""
+    def target_caps(self, sink, source_colorimetry):
+        """Select fixed DeckLink caps for the requested mode and source colorimetry."""
+        from gi.repository import GstVideo
+
         Gst = self.Gst
         mode = self.settings["mode"]
         set_enum(sink, "mode", mode)
@@ -84,8 +86,37 @@ class Worker(NodeWorker):
         rate = mode_rate(mode)
         cadence = Gst.Caps.from_string(f"video/x-raw,framerate={rate.numerator}/{rate.denominator}")
         target = sink.get_static_pad("sink").query_caps(cadence)
-        if target.get_size() != 1 or not target.is_fixed():
-            raise WorkerDiagnostic("unsupported_format", "The DeckLink sink did not expose fixed output caps.")
+        if target.is_empty() or target.is_any():
+            raise WorkerDiagnostic("unsupported_format", f"DeckLink did not expose output caps for {mode}.")
+
+        # A structure without colorimetry may intersect any filter, but it does not advertise HDR support.
+        advertised = Gst.Caps.new_empty()
+        for index in range(target.get_size()):
+            if target.get_structure(index).has_field("colorimetry"):
+                advertised.append(target.copy_nth(index))
+        color_filter = Gst.Caps.new_empty_simple("video/x-raw")
+
+        if source_colorimetry:
+            color = GstVideo.VideoColorimetry()
+            if color.from_string(source_colorimetry):
+                source_colorimetry = color.to_string() or source_colorimetry
+            color_filter.set_value("colorimetry", source_colorimetry)
+            matching = advertised.intersect(color_filter)
+            if matching.is_fixed():
+                return matching
+            if not matching.is_empty():
+                raise WorkerDiagnostic("unsupported_format",
+                                       f"DeckLink output caps for {mode} and {source_colorimetry} are ambiguous.")
+            if color.transfer in (GstVideo.VideoTransferFunction.SMPTE2084,
+                                  GstVideo.VideoTransferFunction.ARIB_STD_B67):
+                raise WorkerDiagnostic("unsupported_format",
+                                       f"DeckLink does not support source HDR colorimetry {source_colorimetry} in {mode}.")
+        if not target.is_fixed():
+            standard_sdr = "bt601" if mode.removesuffix("-widescreen") in SD_RATES else "bt709"
+            color_filter.set_value("colorimetry", standard_sdr)
+            target = advertised.intersect(color_filter)
+        if not target.is_fixed():
+            raise WorkerDiagnostic("unsupported_format", f"DeckLink output caps for {mode} could not be fixed.")
         return target
 
     def video_chain(self, source, target_caps):
@@ -124,6 +155,8 @@ class Worker(NodeWorker):
                 f"video/x-raw,width={target['width']},height={target['height']},"
                 f"framerate={fields.numerator}/{fields.denominator},interlace-mode=progressive,"
                 f"pixel-aspect-ratio={par['par_num']}/{par['par_den']},format={target['format']}")
+            if target["colorimetry"]:
+                progressive.set_value("colorimetry", target["colorimetry"])
             interlace = make(Gst, "interlace", top_field_first=top_first)
             set_enum(interlace, "field-pattern", "1:1")
             elements.extend([make(Gst, "capsfilter", caps=progressive), interlace])
@@ -201,7 +234,7 @@ class Worker(NodeWorker):
         video_sink = make(Gst, "decklinkvideosink", persistent_id=self.persistent_id, **{"async": False})
         audio_sink = make(Gst, "decklinkaudiosink", persistent_id=self.persistent_id, **{"async": False})
         # The live appsrc branches need the pipeline clock before submitting their first PTS.
-        target = self.target_caps(video_sink)
+        target = self.target_caps(video_sink, video["colorimetry"])
         video_source = self.make_source(Gst.Caps.from_string(video["caps"]), 8, "sdi-video-source")
         link_chain(self.pipeline, video_source, *self.video_chain(video, target), video_sink)
         sources = {"video": (video["endpoint_id"], video_source, 8)}
