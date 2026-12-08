@@ -21,7 +21,7 @@
 
 Цей перенос не потребує C++ compiler або стороннього executable на сервері: NVIDIA runtime і встановлений GStreamer nvcodec самі відкривають effective capabilities. На відміну від повного StreamMachine native helper, окремі hardware-only NVENC flags, які GStreamer не відкриває, тут залишаються unknown (native_hardware_only=null). Підтримку raw hardware-only capabilities можна додати окремим provider пізніше, без фальшивих false у поточному API.
 
-Для прив’язаних до GPU енкодерів H.264 і HEVC детектор читає як `b-frames`, так і `bframes`. Плагін додає цю властивість лише для ненульового ліміту, тому її відсутність у цих енкодерах означає нуль. Позначка `? Interlace` означає, що caps не містять достатньо даних про розгортку.
+Для прив’язаних до GPU енкодерів H.264 і HEVC детектор читає як `b-frames`, так і `bframes`. Плагін додає цю властивість лише для ненульового ліміту, тому її відсутність у цих енкодерах означає нуль. Якщо в caps немає даних про розгортку, детектор викликає `NvEncGetEncodeCaps` для відповідного кодека й CUDA-пристрою. Опитування використовує коротку сесію NVENC із бібліотек драйвера, без ініціалізації кодування та подачі кадрів. Позначка `Interlace · NVENC` показує відповідь драйвера. Поле `field_encoding` і надалі відображає дані GStreamer. Якщо драйвер також не відповів, результат залишається невідомим. [NVIDIA Video Codec SDK 12.1 API](https://github.com/FFmpeg/nv-codec-headers/blob/n12.1.14.0/include/ffnvcodec/nvEncodeAPI.h)
 
 ## Кеш і відмови
 

@@ -13,19 +13,26 @@ function text(tag, content, className = "") {
 function parameter(list, label, value) {
   list.append(text("dt", label), text("dd", value ?? "Невідомо"));
 }
-function feature(name, value) {
-  const caption = value === true ? "Оголошено плагіном" : value === false ? "Не оголошено плагіном" : "Даних плагіна недостатньо для висновку";
+function feature(name, value, description) {
+  const caption = description ?? (value === true ? "Оголошено плагіном" : value === false ? "Не оголошено плагіном" : "Даних перевірки недостатньо для висновку");
   const element = text("span", `${value === true ? "✓" : value === false ? "−" : "?"} ${name}`, `gpu-feature ${value === true ? "available" : value === false ? "unavailable" : "unknown"}`);
   element.title = `${name}: ${caption}`;
   element.setAttribute("aria-label", `${name}: ${caption}`);
   return element;
+}
+/** Label driver-only evidence separately from GStreamer caps. */
+function fieldEncodingFeature(codec) {
+  const native = codec.nvenc_field_encoding;
+  if (codec.field_encoding != null || native == null) return feature("Interlace", codec.field_encoding);
+  const description = native === 0 ? "NVENC не підтримує кодування з полями" : "NVENC підтримує кодування з полями. Режим GStreamer потребує перевірки";
+  return feature("Interlace · NVENC", native > 0, description);
 }
 function codecCard(codec) {
   const card = text("div", "", "gpu-codec-card");
   const heading = text("div", "", "gpu-codec-heading");
   heading.append(text("strong", CODECS[codec.codec] ?? codec.codec), text("code", codec.element));
   const features = text("div", "", "gpu-features");
-  features.append(feature("10-bit", codec.bit_depth_10), feature("4:2:2", codec.chroma_422), feature("4:4:4", codec.chroma_444), feature("Interlace", codec.field_encoding), feature("Temporal AQ", codec.temporal_aq));
+  features.append(feature("10-bit", codec.bit_depth_10), feature("4:2:2", codec.chroma_422), feature("4:4:4", codec.chroma_444), fieldEncodingFeature(codec), feature("Temporal AQ", codec.temporal_aq));
   card.append(heading, features);
   const limits = text("dl", "", "gpu-parameters");
   parameter(limits, "Межі caps", codec.max_width && codec.max_height ? `${codec.max_width} × ${codec.max_height}` : null);

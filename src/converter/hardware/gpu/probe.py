@@ -17,6 +17,8 @@ import sys
 import tempfile
 import uuid
 
+from converter.hardware.gpu import nvenc
+
 
 NVIDIA_VENDOR_ID = "0x10de"
 CODECS = {"video/x-h264": "h264", "video/x-h265": "hevc", "video/x-av1": "av1"}
@@ -142,7 +144,7 @@ def inventory():
         "adapters": adapters, "packages": runtime_packages, "plugins": sorted(set(files)),
         "driver_libraries": sorted(set(driver_files)), "devices": device_permissions,
         "kernel": platform.release(), "groups": sorted(os.getgroups()), "python": sys.version,
-        "probe_source": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        "probe_source": hashlib.sha256(Path(__file__).read_bytes() + Path(nvenc.__file__).read_bytes()).hexdigest(),
         "environment": {key: os.environ.get(key) for key in (
             "CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER", "NVIDIA_VISIBLE_DEVICES", "LD_LIBRARY_PATH",
             "GST_PLUGIN_PATH", "GST_PLUGIN_PATH_1_0", "GST_PLUGIN_SYSTEM_PATH", "GST_PLUGIN_SYSTEM_PATH_1_0",
@@ -323,6 +325,15 @@ def probe_encoders(payload):
     for adapter in targets:
         if adapter["cuda_device_id"] is None:
             continue
+        unknown_field_codecs = {item["codec"] for item in adapter["codecs"] if item["field_encoding"] is None}
+        if unknown_field_codecs:
+            try:
+                field_caps = nvenc.field_encoding(adapter["cuda_device_id"], sorted(unknown_field_codecs))
+            except (AttributeError, OSError):
+                field_caps = {}
+            for item in adapter["codecs"]:
+                if item["codec"] in field_caps:
+                    item["nvenc_field_encoding"] = field_caps[item["codec"]]
         adapter["query_status"] = "complete" if adapter["codecs"] else "unavailable"
         adapter["message"] = None if adapter["codecs"] else "GStreamer не надав прив’язаних до цієї GPU NVENC-енкодерів. Це не доказ відсутності можливостей у самого чипа."
         if errors:
