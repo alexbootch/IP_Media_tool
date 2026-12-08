@@ -50,7 +50,7 @@ def check_bus(Gst, pipeline, *, allow_eos=False):
         if message.type == Gst.MessageType.LATENCY:
             pipeline.recalculate_latency()
         elif message.type == Gst.MessageType.ERROR:
-            error, _ = message.parse_error()
+            error, debug = message.parse_error()
             source = message.src
             factory = source.get_factory() if isinstance(source, Gst.Element) else None
             name = factory.get_name() if factory is not None else "pipeline"
@@ -65,6 +65,15 @@ def check_bus(Gst, pipeline, *, allow_eos=False):
                         reason = f" · {Gst.FlowReturn(flow).value_nick} ({flow})"
                     except ValueError:
                         reason = f" · flow-return {flow}"
+            if name == "decklinkvideosink" and debug:
+                # Report the hardware operation without exposing arbitrary GStreamer debug text.
+                operation = debug.rstrip().rsplit("\n", 1)[-1].strip()
+                if re.fullmatch(
+                    r"Failed to (?:create video frame|schedule frame|start scheduled playback|stop scheduled playback): "
+                    r"0x[0-9a-fA-F]{1,16}|Need a clock to go to PLAYING",
+                    operation,
+                ):
+                    reason += f" · {operation}"
             raise WorkerDiagnostic("pipeline_error", f"GStreamer {name}: {error.domain}/{error.code}{reason}.")
         elif allow_eos:
             return True
