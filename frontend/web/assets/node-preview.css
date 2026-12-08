@@ -32,6 +32,12 @@
   margin: 6px 0 0;
 }
 .node-preview__meters[hidden] { display: none; }
+.node-preview__meters--wrap {
+  grid-auto-flow: row;
+  grid-template-columns: repeat(auto-fill, 16px);
+  max-height: 168px;
+  overflow-y: auto;
+}
 .node-preview__meter {
   position: relative;
   height: 38px;

@@ -15,7 +15,8 @@ from converter.config.validation import ConfigError
 LOGGER = logging.getLogger("ip-media-tool.preview")
 BOUNDARY = "preview-frame"
 PACKET = struct.Struct("!II")
-MAX_META = 1024
+MAX_METER_CHANNELS = 256
+MAX_META = 2048
 MAX_JPEG = 512 * 1024
 MAX_SOURCES = 4
 MAX_VIEWERS = 8

@@ -12,7 +12,7 @@ import time
 from types import SimpleNamespace
 
 from converter.config.validation import ConfigError, SchemaRegistry
-from converter.control.preview import MAX_JPEG, PACKET
+from converter.control.preview import MAX_JPEG, MAX_METER_CHANNELS, PACKET
 from converter.node_sdk.gst_pipeline import check_bus, link_chain, make, play, set_enum
 from converter.node_sdk.gst_shm import gst, to_gst_buffer, video_flag_map
 from converter.node_sdk.media import GenerationRetired, ShmReader
@@ -44,7 +44,14 @@ class CapturePreview:
         self.contract = contract = snapshot["contract"]
         self.video, self.audio = contract["video"], contract["audio"]
         self.flags = video_flag_map()
-        self.pending_peaks = [[0] * track["channels"] for track in self.audio]
+        self.pending_peaks = []
+        remaining = MAX_METER_CHANNELS
+        for track in self.audio:
+            if remaining == 0:
+                break
+            count = min(track["channels"], remaining)
+            self.pending_peaks.append([0] * count)
+            remaining -= count
         self.reader = ShmReader(SimpleNamespace(schemas=schemas, media_root=snapshot["media_root"]), contract)
         try:
             self._setup()
@@ -95,7 +102,7 @@ class CapturePreview:
                 samples.frombytes(frame.data)
                 if sys.byteorder != "little":
                     samples.byteswap()
-                for channel in range(track["channels"]):
+                for channel in range(len(peaks)):
                     values = samples[channel::track["channels"]]
                     if values:
                         peak = max(max(values), -min(values))
@@ -204,7 +211,7 @@ def run(node_id, runtime_socket):
                         except GenerationRetired:
                             state = "waiting"
                         except (ConfigError, OSError, ValueError) as error:
-                            logging.warning("SDI preview setup failed for %s: %s", node_id, error)
+                            logging.warning("Input preview setup failed for %s: %s", node_id, error)
                             failed_generation = generation
             if active:
                 try:
@@ -216,7 +223,7 @@ def run(node_id, runtime_socket):
                         if image:
                             state = "running"
                 except (ConfigError, OSError, ValueError) as error:
-                    logging.warning("SDI preview failed for %s: %s", node_id, error)
+                    logging.warning("Input preview failed for %s: %s", node_id, error)
                     failed_generation = active.contract["transport_generation"]
                     active.close()
                     active = None

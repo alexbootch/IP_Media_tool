@@ -1,4 +1,10 @@
 import { appendField, selectField } from "/assets/node-fields.js";
+import { mountPreview } from "/assets/node-preview.js";
+
+/** Mount the expandable preview of the SRT receiver's published SHM signal. */
+export function mountCard(container, { config, request, viewState }) {
+  return mountPreview(container, { nodeId: config.id, request, viewState, imageAlt: "Відеопрев’ю SRT" });
+}
 
 /** Mount one SRT receiver settings form and preserve unsaved edits. */
 export function mount(container, { readOnly }) {

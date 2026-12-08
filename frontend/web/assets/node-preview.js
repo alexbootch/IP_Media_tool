@@ -30,6 +30,7 @@ export function mountPreview(container, { nodeId, request, viewState, imageAlt }
   /** Reuse the existing bars while a generation has the same channel count. */
   function paintMeters(peaks) {
     if (bars.length !== peaks.length) {
+      meters.classList.toggle("node-preview__meters--wrap", peaks.length > 16);
       meters.replaceChildren();
       bars = peaks.map((_, index) => {
         const meter = document.createElement("div");
@@ -70,7 +71,7 @@ export function mountPreview(container, { nodeId, request, viewState, imageAlt }
     try {
       const data = await request(`${base}/preview-levels`, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(1500)]) });
       if (controller !== active) return;
-      const peaks = Array.isArray(data.peaks) ? data.peaks.slice(0, 16).filter(Number.isFinite) : [];
+      const peaks = Array.isArray(data.peaks) ? data.peaks.filter(Number.isFinite) : [];
       paintMeters(peaks);
       paintStatus(data.state);
     } catch {
@@ -119,8 +120,14 @@ export function mountPreview(container, { nodeId, request, viewState, imageAlt }
     paintStatus("unavailable");
   }
 
+  /** Let overflowing meters scroll without zooming the graph underneath. */
+  function onMeterWheel(event) {
+    if (meters.scrollHeight > meters.clientHeight) event.stopPropagation();
+  }
+
   panel.addEventListener("toggle", toggle);
   image.addEventListener("error", onImageError);
+  meters.addEventListener("wheel", onMeterWheel, { passive: true });
   return {
     /** Pause network and SHM work when the workspace or tab is hidden. */
     updateVisibility(show) {
@@ -132,6 +139,7 @@ export function mountPreview(container, { nodeId, request, viewState, imageAlt }
       stop();
       panel.removeEventListener("toggle", toggle);
       image.removeEventListener("error", onImageError);
+      meters.removeEventListener("wheel", onMeterWheel);
       panel.remove();
     },
   };
