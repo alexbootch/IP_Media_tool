@@ -12,6 +12,7 @@ export function mount(container, { readOnly }) {
   fields.className = "node-srt-input__fields";
   container.append(fields);
   const mode = appendField(fields, "Режим SRT", selectField([["caller", "Caller"], ["listener", "Listener"]], "caller"), { readOnly });
+  const format = appendField(fields, "Контейнер", selectField([["mpegts", "MPEG-TS"], ["matroska", "Matroska"]], "mpegts"), { readOnly });
   const address = appendField(fields, "Адреса", document.createElement("input"), {
     readOnly, help: "Caller використовує адресу відправника. Listener використовує локальну адресу цього сервера або 0.0.0.0.",
   });
@@ -57,7 +58,7 @@ export function mount(container, { readOnly }) {
     readSettings() {
       const host = address.value.trim() || (mode.value === "listener" ? "0.0.0.0" : "");
       if (!host) throw new Error("Вкажіть адресу відправника SRT.");
-      return { mode: mode.value, address: host, port: port.valueAsNumber,
+      return { mode: mode.value, container: format.value, address: host, port: port.valueAsNumber,
         latency_ms: latency.valueAsNumber, stream_id: streamId.value, hardware_decode: hardware.checked };
     },
     /** Load saved receiver settings while the form is untouched. */
@@ -65,6 +66,7 @@ export function mount(container, { readOnly }) {
       if (dirty) return;
       const settings = config?.settings ?? {};
       mode.value = settings.mode ?? "caller";
+      format.value = settings.container ?? "mpegts";
       address.value = settings.address ?? "";
       port.value = settings.port ?? 7001;
       latency.value = settings.latency_ms ?? 125;

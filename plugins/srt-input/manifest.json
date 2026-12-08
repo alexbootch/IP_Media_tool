@@ -13,7 +13,7 @@
     { "id": "out", "name": "Відео й аудіо", "direction": "output", "contract_type": "raw_av", "required": true }
   ],
   "requirements": {
-    "gstreamer_factories": ["srtsrc", "tsdemux", "appsrc", "appsink", "queue", "h264parse", "avdec_h264", "videoconvert", "aacparse", "avdec_aac", "audioconvert", "capsfilter"],
+    "gstreamer_factories": ["srtsrc", "tsdemux", "matroskademux", "appsrc", "appsink", "queue", "h264parse", "h265parse", "mpegvideoparse", "av1parse", "avdec_h264", "avdec_h265", "avdec_mpeg2video", "videoconvert", "aacparse", "avdec_aac", "audioconvert", "capsfilter"],
     "capabilities": []
   }
 }

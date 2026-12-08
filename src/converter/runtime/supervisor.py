@@ -51,14 +51,14 @@ CAPTURE_RESET_REASONS = {
     "srt_disconnected": "SRT-з’єднання закрилося",
     "srt_transport_timeout": "SRT-пакети перестали надходити",
     "srt_program_changed": "SRT Input оновлює програму MPEG-TS",
-    "decoder_changed": "SRT Input перемикається на програмне декодування",
+    "decoder_changed": "SRT Input підбирає інший декодер",
 }
 SRT_LISTENER_MESSAGES = {
     "listening": "UDP-порт відкрито, очікуємо Caller",
     "listen_failed": "Не вдалося відкрити UDP-порт. Перевірте локальну адресу й доступність порту.",
     "caller_rejected": "Caller відхилено через невідповідність Stream ID",
-    "caller_connected": "Caller підключився, очікуємо дані MPEG-TS",
-    "receiving": "Дані MPEG-TS надходять",
+    "caller_connected": "Caller підключився, очікуємо медіадані",
+    "receiving": "Медіадані надходять",
 }
 LOGGER = logging.getLogger("ip-media-tool.runtime")
 

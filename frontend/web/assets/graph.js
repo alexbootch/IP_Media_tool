@@ -24,13 +24,12 @@ const SESSION_COUNTER_LABELS = {
   srt_reconnects: "Повторні спроби підключення SRT",
   decoder_fallbacks: "Переходи на програмне декодування",
 };
-const SRT_DECODER_LABELS = { nvh264dec: "Апаратний · NVIDIA NVDEC", avdec_h264: "Програмний · CPU" };
 const SRT_LISTENER_LABELS = {
   listening: "UDP-порт відкритий, очікує Caller",
   listen_failed: "Не вдалося відкрити UDP-порт. Перевірте локальну адресу й доступність порту.",
   caller_rejected: "Caller відхилено через невідповідність Stream ID",
-  caller_connected: "Caller підключився, очікуємо дані MPEG-TS",
-  receiving: "Дані MPEG-TS надходять",
+  caller_connected: "Caller підключився, очікуємо медіадані",
+  receiving: "Медіадані надходять",
 };
 const SRT_DECODER_FALLBACK_LABELS = {
   hardware_unavailable: "Апаратний декодер недоступний",
@@ -661,10 +660,12 @@ export function initializeGraph({ request, role, notify }) {
       if (detail.status?.node_type === "srt-input") {
         const metrics = detail.status.metrics;
         const listener = SRT_LISTENER_LABELS[metrics?.srt_listener_stage];
-        const decoder = SRT_DECODER_LABELS[metrics?.decoder];
+        const decoder = metrics?.decoder;
         const reason = SRT_DECODER_FALLBACK_LABELS[metrics?.decoder_fallback_reason];
         if (listener) rows.push(["SRT Listener", listener]);
-        if (decoder) rows.push(["Декодер H.264", decoder]);
+        if (metrics?.video_codec) rows.push(["Відеокодек", metrics.video_codec]);
+        if (decoder) rows.push(["Декодер", `${metrics.decoder_hardware ? "Апаратний" : "Програмний"} · ${decoder}`]);
+        if (metrics?.video_shm_format) rows.push(["Формат у SHM", metrics.video_shm_format]);
         if (reason) rows.push(["Причина переходу на CPU", reason]);
       }
       const delay = detail.status?.metrics?.playout_delay_ms;

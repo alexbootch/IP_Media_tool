@@ -1,4 +1,4 @@
-"""Receive MPEG-TS over SRT and publish decoded A/V through SHM."""
+"""Receive containerized SRT and publish decoded A/V through SHM."""
 
 import asyncio
 from dataclasses import replace
@@ -11,8 +11,13 @@ from converter.node_sdk.gst_shm import describe_caps, from_gst_buffer, gst, vali
 from converter.node_sdk.shm import HEADER, MAX_BYTES, SLOT, ring_size
 
 
-SOFTWARE_DECODER = "avdec_h264"
-HARDWARE_DECODER = "nvh264dec"
+VIDEO_CODECS = {
+    "video/x-h264": ("H.264", "h264parse", ("avdec_h264",), ("nvh264dec", "vah264dec")),
+    "video/x-h265": ("H.265", "h265parse", ("avdec_h265",), ("nvh265dec", "vah265dec")),
+    "video/mpeg": ("MPEG-2", "mpegvideoparse", ("avdec_mpeg2video",), ("nvmpeg2videodec", "vampeg2dec")),
+    "video/x-av1": ("AV1", "av1parse", ("dav1ddec", "av1dec", "avdec_av1"), ("nvav1dec", "vaav1dec")),
+}
+PACKED_FORMATS = {8: "UYVY", 10: "v210"}
 RECONNECT_DELAY = 1
 DECODER_TIMEOUT = 10
 MAX_START_SKEW = 250_000_000
@@ -51,6 +56,8 @@ class Worker(NodeWorker):
         """Initialize GStreamer and begin receiving without requiring an available sender."""
         self.task = self.transport = self.pipeline = self.generation = None
         self.settings = self.context.config["settings"]
+        self.matroska = self.settings.get("container", "mpegts") == "matroska"
+        self.rejected_decoders, self.software_fallbacks, self.hardware_failures = set(), set(), {}
         self.Gst = gst()
         self.flags = video_flag_map()
         from gi.repository import GstVideo
@@ -64,7 +71,7 @@ class Worker(NodeWorker):
         self.task = asyncio.create_task(self.consume())
 
     def build_transport(self):
-        """Open one SRT connection and expose bounded TS buffers independently of decoding."""
+        """Open one SRT connection and expose bounded payload buffers independently of decoding."""
         Gst = self.Gst
         address = receiver_address(self.settings["address"])
         port = self.settings["port"]
@@ -103,18 +110,27 @@ class Worker(NodeWorker):
         self.metrics["srt_listener_stage"] = "caller_connected"
 
     def build_pipeline(self):
-        """Build a fresh TS demuxer without reopening the transport connection."""
+        """Build the configured container demuxer and its dynamic track branches."""
         Gst = self.Gst
         self.sinks, self.streams, self.frames, self.last_sample, self.last_end = {}, {}, {}, {}, {}
         self.discontinuous = set()
         self.program_ready = self.program_changed = False
-        self.pad_error = self.video_info = self.generation_wait_since = None
+        self.pad_error = self.video_info = self.generation_wait_since = self.decoder = None
+        self.encoded_depth = 0
+        self.encoded_422 = False
+        self.hardware = False
         self.decoder_rejected = False
         self.video_pad_seen = False
         self.pipeline = Gst.Pipeline.new("srt-decode")
-        self.app = make(Gst, "appsrc", caps=Gst.Caps.from_string("video/mpegts,systemstream=true"),
-                        is_live=True, format=Gst.Format.TIME, block=False, max_bytes=0, max_buffers=TS_BUFFERS)
-        demux = make(Gst, "tsdemux")
+        caps = "video/x-matroska" if self.matroska else "video/mpegts,systemstream=true"
+        self.app = make(Gst, "appsrc", caps=Gst.Caps.from_string(caps), is_live=True,
+                        format=Gst.Format.BYTES if self.matroska else Gst.Format.TIME,
+                        block=False, max_bytes=0, max_buffers=TS_BUFFERS)
+        demux = make(Gst, "matroskademux" if self.matroska else "tsdemux")
+        av1_caps = Gst.Caps.from_string("video/x-av1")
+        self.demux_av1 = self.matroska or any(
+            template.get_caps().can_intersect(av1_caps) for template in demux.get_factory().get_static_pad_templates()
+            if template.direction == Gst.PadDirection.SRC)
         link_chain(self.pipeline, self.app, demux)
         demux.connect("pad-added", self.link_pad)
         demux.connect("pad-removed", self.on_pad_removed)
@@ -122,56 +138,107 @@ class Worker(NodeWorker):
         play(Gst, self.pipeline)
 
     def link_pad(self, demux, pad):
-        """Build a bounded branch for the H.264 video PID or each AAC audio PID."""
+        """Build a bounded branch for the video PID or each AAC audio PID."""
         kind = pad.get_name().split("_", 1)[0]
         if kind not in {"video", "audio"}:
             return
         caps = pad.get_current_caps() or pad.query_caps(None)
         if caps is None or caps.is_empty() or caps.is_any():
-            self.pad_error = "MPEG-TS pad has no media caps."
+            self.pad_error = WorkerDiagnostic("unsupported_format", "The incoming container track has no media caps.")
             return
         structure = caps.get_structure(0)
         if self.program_ready:
             self.program_changed = True
             return
-        hardware_branch = False
+        video_selected = False
         try:
             if kind == "video":
-                if structure.get_name() != "video/x-h264" or self.video_pad_seen:
-                    raise WorkerDiagnostic("unsupported_format", "SRT Input requires one H.264 video track.")
+                if self.video_pad_seen:
+                    raise WorkerDiagnostic("unsupported_format", "SRT Input accepts one video track per incoming program.")
                 endpoint = "video"
                 self.video_pad_seen = True
-                hardware_branch = self.decoder == HARDWARE_DECODER
-                elements = self.video_chain()
+                video_selected = True
+                elements = self.video_chain(structure)
             else:
                 if structure.get_name() != "audio/mpeg" or structure.get_int("mpegversion")[1] not in {2, 4}:
                     raise WorkerDiagnostic("unsupported_format", "SRT Input requires AAC audio tracks.")
                 if sum(key != "video" for key in self.sinks) >= MAX_AUDIO_TRACKS:
                     raise WorkerDiagnostic("unsupported_format", "SRT Input supports up to 16 AAC tracks.")
-                endpoint = "audio-" + pad.get_name().rsplit("_", 1)[-1]
+                track_id = pad.get_name().rsplit("_", 1)[-1]
+                if self.matroska:
+                    track_id = f"{int(track_id):04d}"
+                endpoint = f"audio-{track_id}"
                 elements = self.audio_chain()
             self.attach_branch(pad, endpoint, elements)
         except WorkerDiagnostic as error:
-            if hardware_branch:
+            if video_selected and self.hardware:
                 self.decoder_rejected = True
             else:
-                self.pad_error = str(error)
+                self.pad_error = error
         except (AttributeError, TypeError, ValueError, RuntimeError):
-            if hardware_branch:
+            if video_selected and self.hardware:
                 self.decoder_rejected = True
             else:
-                self.pad_error = "Cannot initialize a decoded SRT branch."
+                self.pad_error = WorkerDiagnostic("pipeline_error", "Cannot initialize a decoded SRT branch.")
 
-    def video_chain(self):
-        """Decode H.264 and negotiate packed system-memory video for SHM."""
+    def video_chain(self, structure):
+        """Select the parser and an installed decoder for the announced video stream."""
         Gst = self.Gst
-        parser = make(Gst, "h264parse", config_interval=-1)
+        media_type = structure.get_name()
+        if media_type not in VIDEO_CODECS or (media_type == "video/mpeg" and structure.get_int("mpegversion")[1] != 2):
+            raise WorkerDiagnostic("unsupported_format", f"Unsupported SRT video type: {media_type}.")
+        codec, parser_name, software, hardware = VIDEO_CODECS[media_type]
+        self.metrics["video_codec"] = codec
+        if self.settings.get("hardware_decode", False):
+            self.decoder = next((name for name in hardware if name not in self.rejected_decoders
+                                 and Gst.ElementFactory.find(name) is not None), None)
+        self.hardware = self.decoder is not None
+        if not self.hardware:
+            self.decoder = next((name for name in software if Gst.ElementFactory.find(name) is not None), None)
+            if self.decoder is None:
+                raise WorkerDiagnostic("dependency_unavailable", f"No software decoder for {codec}: install {' or '.join(software)}.")
+            if self.settings.get("hardware_decode", False):
+                self.metrics["decoder_fallback_reason"] = self.hardware_failures.get(codec, "hardware_unavailable")
+                if codec not in self.software_fallbacks:
+                    self.software_fallbacks.add(codec)
+                    self.metrics["decoder_fallbacks"] += 1
+        self.metrics.update(decoder=self.decoder, decoder_hardware=self.hardware)
+        if self.hardware:
+            self.metrics.pop("decoder_fallback_reason", None)
+        parser = make(Gst, parser_name, **({"config_interval": -1} if media_type in {"video/x-h264", "video/x-h265"} else {}))
         decoder = make(Gst, self.decoder)
-        if self.decoder != SOFTWARE_DECODER:
-            parser.get_static_pad("src").add_probe(Gst.PadProbeType.EVENT_DOWNSTREAM,
-                                                   self.check_decoder_caps, decoder.get_static_pad("sink"))
-        caps = Gst.Caps.from_string("video/x-raw,format=UYVY;video/x-raw(format:Interlaced),format=UYVY,interlace-mode=alternate")
-        return [parser, decoder, make(Gst, "videoconvert"), make(Gst, "capsfilter", caps=caps)]
+        parser.get_static_pad("src").add_probe(Gst.PadProbeType.EVENT_DOWNSTREAM,
+                                               self.check_decoder_caps, decoder.get_static_pad("sink"))
+        output = make(Gst, "capsfilter", caps=self.raw_caps("{UYVY,v210}"))
+        decoder.get_static_pad("src").add_probe(Gst.PadProbeType.EVENT_DOWNSTREAM, self.set_output_depth, output)
+        return [parser, decoder, make(Gst, "videoconvert"), output]
+
+    def raw_caps(self, formats):
+        """Allow packed system memory for both frame buffers and alternate fields."""
+        return self.Gst.Caps.from_string(
+            f"video/x-raw,format={formats};video/x-raw(format:Interlaced),format={formats},interlace-mode=alternate")
+
+    def set_output_depth(self, pad, info, output):
+        """Select the SHM format from the actual decoded component depth before conversion."""
+        Gst = self.Gst
+        event = info.get_event()
+        if event.type != Gst.EventType.CAPS:
+            return Gst.PadProbeReturn.OK
+        video = self.GstVideo.VideoInfo.new_from_caps(event.parse_caps())
+        depth = max(video.finfo.depth[:video.finfo.n_components], default=0) if video is not None else 0
+        if video is not None and (depth < self.encoded_depth or (self.encoded_422 and video.finfo.h_sub[1] > 0)):
+            if self.hardware:
+                self.decoder_rejected = True
+            else:
+                self.pad_error = WorkerDiagnostic("unsupported_format", "The decoder reduced the source bit depth or chroma sampling.")
+            return Gst.PadProbeReturn.DROP
+        if depth not in PACKED_FORMATS:
+            self.pad_error = WorkerDiagnostic("unsupported_format", f"Unsupported decoded video depth for SHM: {depth} bit.")
+            return Gst.PadProbeReturn.DROP
+        caps = self.raw_caps(PACKED_FORMATS[depth])
+        if not output.get_property("caps").is_equal(caps):
+            output.set_property("caps", caps)
+        return Gst.PadProbeReturn.OK
 
     def audio_chain(self):
         """Decode each AAC track to interleaved float PCM at its native rate and layout."""
@@ -198,10 +265,17 @@ class Worker(NodeWorker):
         self.discontinuous.add(endpoint)
 
     def check_decoder_caps(self, pad, info, decoder_sink):
-        """Reject unsupported parsed H.264 caps before they reach the GPU decoder."""
+        """Record known source precision and reject profiles the hardware cannot accept."""
         Gst = self.Gst
         event = info.get_event()
-        if event.type == Gst.EventType.CAPS and not decoder_sink.query_accept_caps(event.parse_caps()):
+        if event.type != Gst.EventType.CAPS:
+            return Gst.PadProbeReturn.OK
+        caps = event.parse_caps()
+        structure = caps.get_structure(0)
+        self.encoded_depth = max((structure.get_value(key) for key in ("bit-depth-luma", "bit-depth-chroma")
+                                  if structure.has_field(key)), default=0)
+        self.encoded_422 = structure.get_string("chroma-format") == "4:2:2"
+        if self.hardware and not decoder_sink.query_accept_caps(caps):
             self.decoder_rejected = True
             return Gst.PadProbeReturn.DROP
         return Gst.PadProbeReturn.OK
@@ -238,24 +312,20 @@ class Worker(NodeWorker):
             await asyncio.sleep(RECONNECT_DELAY)
 
     async def receive(self):
-        """Keep the SRT socket alive when replacing a rejected hardware decoder."""
-        Gst = self.Gst
-        self.decoder = SOFTWARE_DECODER
-        if self.settings.get("hardware_decode", False):
-            if Gst.ElementFactory.find(HARDWARE_DECODER) is not None:
-                self.decoder = HARDWARE_DECODER
-                self.metrics.pop("decoder_fallback_reason", None)
-            else:
-                self.fallback("hardware_unavailable")
+        """Retry decoding on the same socket when the selected container can resume midstream."""
+        if not self.matroska:
+            self.rejected_decoders.clear()
+            self.software_fallbacks.clear()
+            self.hardware_failures.clear()
+        for key in ("video_codec", "decoder", "decoder_hardware", "decoder_fallback_reason"):
+            self.metrics.pop(key, None)
         while True:
-            self.metrics["decoder"] = self.decoder
             reason = None
             try:
                 self.build_pipeline()
                 reason = await self.forward()
             except WorkerDiagnostic as error:
-                if (self.decoder == SOFTWARE_DECODER or not self.video_pad_seen
-                        or error.code != "pipeline_error"):
+                if not self.hardware or error.code != "pipeline_error":
                     raise
                 self.fallback("hardware_failed")
                 reason = "decoder_changed"
@@ -264,16 +334,17 @@ class Worker(NodeWorker):
                 await self.reset(reason)
             if reason in {"srt_disconnected", "srt_transport_timeout"}:
                 return reason
+            if self.matroska:
+                # A rebuilt Matroska demuxer needs the EBML and Tracks headers from a fresh connection.
+                return reason
 
     def fallback(self, reason):
-        """Select software decoding and expose a stable reason without leaking endpoints."""
-        self.decoder = SOFTWARE_DECODER
-        self.metrics["decoder"] = SOFTWARE_DECODER
-        self.metrics["decoder_fallback_reason"] = reason
-        self.metrics["decoder_fallbacks"] += 1
+        """Skip the rejected hardware factory on the next decoder attempt."""
+        self.rejected_decoders.add(self.decoder)
+        self.hardware_failures[self.metrics["video_codec"]] = reason
 
     async def forward(self):
-        """Feed TS into the decoder, retire stale generations and detect stalled decode."""
+        """Feed the demuxer, retire stale generations and detect stalled decode."""
         Gst = self.Gst
         loop = asyncio.get_running_loop()
         last_packet = first_packet = None
@@ -287,7 +358,7 @@ class Worker(NodeWorker):
             if self.program_changed:
                 return "srt_program_changed"
             if self.pad_error:
-                raise WorkerDiagnostic("unsupported_format", self.pad_error)
+                raise self.pad_error
             if self.decoder_rejected:
                 self.fallback("hardware_unsupported")
                 return "decoder_changed"
@@ -299,7 +370,7 @@ class Worker(NodeWorker):
                 if sample is None:
                     break
                 if self.app.emit("push-buffer", sample.get_buffer()) != Gst.FlowReturn.OK:
-                    raise WorkerDiagnostic("pipeline_error", "The SRT demuxer stopped accepting TS buffers.")
+                    raise WorkerDiagnostic("pipeline_error", "The demuxer stopped accepting SRT payload buffers.")
                 if first_packet is None and self.settings["mode"] == "listener":
                     self.metrics["srt_listener_stage"] = "receiving"
                 first_packet = now if first_packet is None else first_packet
@@ -319,24 +390,34 @@ class Worker(NodeWorker):
             await self.open_generation(now)
             last_video = self.last_sample.get("video", first_packet)
             if last_video is not None and now - last_video > DECODER_TIMEOUT:
-                if self.decoder != SOFTWARE_DECODER and self.video_pad_seen:
+                if self.hardware:
                     self.fallback("hardware_timeout")
                     return "decoder_changed"
                 if self.last_sample.get("video") is None:
-                    raise WorkerDiagnostic("unsupported_format", "The MPEG-TS program delivered no decodable H.264 video.")
+                    codec = self.metrics.get("video_codec")
+                    if codec and self.video_pad_seen:
+                        message = f"The incoming program delivered no decodable {codec} frames."
+                    elif not self.demux_av1:
+                        message = "No supported MPEG-TS video track found. This GStreamer tsdemux cannot demultiplex AV1."
+                    else:
+                        message = "No supported video track found in the selected container."
+                    raise WorkerDiagnostic("unsupported_format", message)
                 return "video_timeout"
             if self.generation is not None and any(now - stamp > self.signal_timeout for stamp in self.last_sample.values()):
                 return "audio_timeout" if now - self.last_sample["video"] <= self.signal_timeout else "video_timeout"
             # An announced audio track that never produces samples must not be silently omitted.
             if (self.generation is None and self.generation_wait_since is not None
                     and now - self.generation_wait_since > DECODER_TIMEOUT and "video" in self.last_sample):
-                raise WorkerDiagnostic("unsupported_format", "The MPEG-TS program did not deliver a usable A/V timeline.")
+                raise WorkerDiagnostic("unsupported_format", "The incoming program did not deliver a usable A/V timeline.")
             await asyncio.sleep(0.002)
 
     async def ingest(self, endpoint, sample, now):
-        """Copy one decoded sample on the common MPEG-TS running-time clock."""
+        """Copy one decoded sample on the container's common running-time clock."""
         Gst = self.Gst
         buffer, caps = sample.get_buffer(), sample.get_caps()
+        if self.matroska:
+            # Matroska tracks are declared before the first cluster can produce samples.
+            self.program_ready = True
         if buffer.has_flags(Gst.BufferFlags.GAP):
             return True
         previous = self.streams.get(endpoint)
@@ -395,7 +476,7 @@ class Worker(NodeWorker):
         return True
 
     def video_payload(self, buffer):
-        """Normalize padded UYVY rows to the SDK's canonical system-memory layout."""
+        """Normalize padded UYVY or v210 rows to the canonical SHM layout."""
         info = self.video_info
         meta = self.GstVideo.buffer_get_video_meta(buffer)
         if meta is None or (meta.offset[0] == 0 and meta.stride[0] == info.stride[0]):
@@ -405,7 +486,7 @@ class Worker(NodeWorker):
                 raise WorkerDiagnostic("unsupported_format", "SRT video has no canonical stride metadata.")
         rows = (info.height + 1) // 2 if info.interlace_mode == self.GstVideo.VideoInterlaceMode.ALTERNATE else info.height
         offset, stride, target = meta.offset[0], meta.stride[0], info.stride[0]
-        row_bytes = ((info.width + 1) // 2) * 4
+        row_bytes = ((info.width + 5) // 6) * 16 if info.finfo.name == "v210" else ((info.width + 1) // 2) * 4
         if (meta.n_planes != 1 or min(stride, target) < row_bytes or offset < 0
                 or offset + stride * (rows - 1) + row_bytes > buffer.get_size() or target * rows > info.size):
             raise WorkerDiagnostic("unsupported_format", "Invalid decoded SRT video stride.")
@@ -438,6 +519,7 @@ class Worker(NodeWorker):
         self.frames.clear()
         await self.generation.publish()
         self.metrics["generation"] = self.generation.generation
+        self.metrics["video_shm_format"] = video["format"]
         self.metrics["audio_tracks"] = len(audio)
         self.metrics.pop("capture_reset_reason", None)
         status = self.context.status_snapshot()
@@ -461,7 +543,7 @@ class Worker(NodeWorker):
             await self.generation.close()
             self.generation = None
             self.metrics["signal_losses"] += 1
-        for key in ("generation", "audio_tracks"):
+        for key in ("generation", "audio_tracks", "video_shm_format"):
             self.metrics.pop(key, None)
         if reason:
             self.metrics["capture_reset_reason"] = reason
