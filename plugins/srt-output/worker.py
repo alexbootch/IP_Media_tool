@@ -91,7 +91,8 @@ class Worker(NodeWorker):
         host = f"[{address}]" if ":" in address else address
         uri = f"srt://:{port}?mode=listener" if listener else f"srt://{host}:{port}?mode=caller"
         sink = make(self.Gst, "srtsink", uri=uri, latency=settings.get("latency_ms", 125),
-                    poll_timeout=200, wait_for_connection=False, auto_reconnect=False, **{"async": False})
+                    poll_timeout=1000, wait_for_connection=listener, sync=False,
+                    auto_reconnect=False, **{"async": False})
         stream_id = settings.get("stream_id", "")
         if listener:
             sink.set_property("localaddress", address)
@@ -145,8 +146,10 @@ class Worker(NodeWorker):
         mux = make(Gst, "mpegtsmux", alignment=7)
         network_queue = make(Gst, "queue", max_size_time=250_000_000,
                              max_size_bytes=2_097_152, max_size_buffers=512)
+        # Reframe the TS in 1316-byte buffers and keep PAT/PMT in-band.
+        packetizer = make(Gst, "tsparse", alignment=7, set_timestamps=False)
         # Backpressure may drop whole raw samples before encoding, never multiplexed TS packets here.
-        link_chain(self.pipeline, mux, network_queue, self.sink)
+        link_chain(self.pipeline, mux, network_queue, packetizer, self.sink)
         app = self.make_source(Gst.Caps.from_string(video["caps"]), 4)
         self.link_mux_branch(mux, 256, [app, *build_video(Gst, video, self.settings), queue(Gst)])
         return app, add_audio(self, tracks, mux)

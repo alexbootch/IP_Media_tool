@@ -13,7 +13,7 @@
     { "id": "in", "name": "Джерело A/V", "direction": "input", "contract_type": "raw_av", "required": true }
   ],
   "requirements": {
-    "gstreamer_factories": ["appsrc", "capsfilter", "queue", "mpegtsmux", "srtsink"],
+    "gstreamer_factories": ["appsrc", "capsfilter", "queue", "mpegtsmux", "tsparse", "srtsink"],
     "capabilities": []
   }
 }
