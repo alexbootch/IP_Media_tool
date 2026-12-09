@@ -25,7 +25,7 @@ Windows/VS Code -> ручний commit/push -> public main -> ручний updat
 ## Що встановлюється
 
 - Python, FastAPI, Uvicorn, Argon2 і системні пакети з профілю Ubuntu.
-- Ubuntu 24.04 використовує системний GStreamer. На Ubuntu 26.04 amd64 інсталятор ставить готовий GStreamer 1.28.9 із GitHub Releases через APT.
+- Ubuntu 24.04 використовує системний GStreamer. На Ubuntu 26.04 amd64 інсталятор ставить готові пакети GStreamer 1.28.9 та 1.24.2 із GitHub Releases через APT.
 - Root-owned code revision, systemd unit, окремий user ip-media-tool, admin CLI та updater.
 - Захищений каталог accounts/sessions/audit; існуючі environment і акаунти зберігаються.
 
@@ -37,9 +37,14 @@ Windows/VS Code -> ручний commit/push -> public main -> ручний updat
 
 ### Збірка й публікація `.deb`
 
-1. У GitHub Actions вручну запусти **Build GStreamer 1.28.9 deb**. Workflow збирає пакет на Ubuntu 26.04 amd64. Другий runner встановлює готовий пакет і перевіряє Python GI та реєстрацію плагінів, включно з NDI. Перевірку реального сигналу SDI та NDI виконуй на сервері.
-2. Після успіху завантаж артефакт `gstreamer-1.28.9-1-ubuntu26.04-amd64` і розпакуй його. Опублікуй `ip-media-tool-gstreamer-1289_1.28.9-1_amd64.deb` і `SHA256SUMS` у публічному GitHub Release з тегом `gstreamer-1.28.9-1`. Познач реліз як **pre-release**, щоб `ip-media-tool-update --channel stable` далі знаходив реліз застосунку.
+1. У GitHub Actions вручну запусти **Build GStreamer deb** і вибери `1.28.9` або `1.24.2`. Workflow збирає вибраний пакет на Ubuntu 26.04 amd64. Другий runner встановлює готовий пакет і перевіряє плагіни цієї збірки. Для 1.28.9 він також перевіряє Python GI й реєстрацію NDI. Реальний сигнал і можливості NVENC перевіряй на сервері.
+2. Після успіху завантаж і розпакуй артефакт. Опублікуй відповідний `.deb` і `SHA256SUMS` у публічному GitHub Release. Познач реліз як **pre-release**, щоб `ip-media-tool-update --channel stable` далі знаходив реліз застосунку.
 3. Запусти `ip-media-tool-update` на сервері. Звичайні зміни застосунку не потребують нової збірки `.deb`. Для змін у складі GStreamer підвищуй ревізію пакета й публікуй новий тег.
+
+| Артефакт GitHub Actions | Файл | Тег GitHub Release |
+| --- | --- | --- |
+| `gstreamer-1.28.9-1-ubuntu26.04-amd64` | `ip-media-tool-gstreamer-1289_1.28.9-1_amd64.deb` | `gstreamer-1.28.9-1` |
+| `gstreamer-1.24.2-1-ubuntu26.04-amd64` | `ip-media-tool-gstreamer-1242_1.24.2-1_amd64.deb` | `gstreamer-1.24.2-1` |
 
 ### Перевірка на сервері
 
@@ -51,7 +56,7 @@ ip-media-tool-gstreamer primary gst-inspect-1.0 ndi
 
 ### Додаткова версія 1.24.2
 
-Вже встановлена 1.24.2 доступна через `ip-media-tool-gstreamer legacy`. На чистому сервері `sudo ip-media-tool-gstreamer install-legacy` окремо збирає її в `/opt/ip-media-tool/gstreamer/1.24.2` для тесту H.264 NVENC. Інтерлейс перевіряй на закодованому файлі за `coded-picture-structure=field`. Після тесту збірку можна видалити.
+Інсталятор ставить пакет 1.24.2 у `/opt/ip-media-tool/gstreamer/1.24.2-1` для окремого тесту H.264 NVENC. Якщо пакет недоступний, інсталятор повідомляє про це й продовжує з 1.28.9. Окреме встановлення або повторне ввімкнення — `sudo ip-media-tool-gstreamer install-legacy`. Для тесту запускай `ip-media-tool-gstreamer legacy gst-launch-1.0 ...` і перевіряй `coded-picture-structure=field` у закодованому файлі. Видалення вимикає повторне встановлення 1.24.2 під час оновлень.
 
 ```bash
 sudo ip-media-tool-gstreamer remove-legacy

@@ -1,10 +1,22 @@
-name: Build GStreamer 1.28.9 deb
+name: Build GStreamer deb
 
 on:
   workflow_dispatch:
+    inputs:
+      runtime:
+        description: GStreamer version to package
+        type: choice
+        required: true
+        default: '1.28.9'
+        options:
+          - '1.28.9'
+          - '1.24.2'
 
 permissions:
   contents: read
+
+env:
+  GST_VERSION: ${{ inputs.runtime }}
 
 jobs:
   build:
@@ -23,12 +35,12 @@ jobs:
           sudo apt-get --no-remove --no-install-recommends install -y "${packages[@]}"
 
       - name: Build and package the verified GStreamer runtime
-        run: bash tools/install/ip-media-tool-gstreamer.sh build-primary-deb "$RUNNER_TEMP/gstreamer-deb"
+        run: bash tools/install/ip-media-tool-gstreamer.sh build-deb "$GST_VERSION" "$RUNNER_TEMP/gstreamer-deb"
 
       - name: Save the package for review
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: gstreamer-1.28.9-1-ubuntu26.04-amd64
+          name: gstreamer-${{ inputs.runtime }}-1-ubuntu26.04-amd64
           path: ${{ runner.temp }}/gstreamer-deb/
           if-no-files-found: error
 
@@ -44,7 +56,7 @@ jobs:
       - name: Download the package
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: gstreamer-1.28.9-1-ubuntu26.04-amd64
+          name: gstreamer-${{ inputs.runtime }}-1-ubuntu26.04-amd64
           path: ${{ runner.temp }}/gstreamer-deb
 
       - name: Install the package with runtime dependencies only
@@ -52,7 +64,8 @@ jobs:
           cd "$RUNNER_TEMP/gstreamer-deb"
           sha256sum --check --strict SHA256SUMS
           sudo apt-get update
-          sudo apt-get --no-remove --no-install-recommends install -y ./ip-media-tool-gstreamer-1289_1.28.9-1_amd64.deb
+          package="ip-media-tool-gstreamer-${GST_VERSION//./}_${GST_VERSION}-1_amd64.deb"
+          sudo apt-get --no-remove --no-install-recommends install -y "./$package"
 
-      - name: Verify factories, including NDI, and Python GI
-        run: bash tools/install/ip-media-tool-gstreamer.sh verify-primary
+      - name: Verify the installed runtime
+        run: bash tools/install/ip-media-tool-gstreamer.sh verify-package "$GST_VERSION"

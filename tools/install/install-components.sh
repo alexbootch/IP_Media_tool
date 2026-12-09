@@ -241,9 +241,10 @@ if [[ "$VERSION_ID" == 26.04 ]]; then
     if [[ ! -r "$GST_MANAGER" ]]; then GST_MANAGER="$SCRIPT_DIR/ip-media-tool-gstreamer.sh"; fi
     if [[ "$MODE" == install ]]; then
         [[ -f "$GST_MANAGER" ]] || die 'Missing ip-media-tool-gstreamer.sh. Use the complete checkout or the matching release assets.'
-        GST_INSTALL_ARGS=(install-primary)
+        GST_INSTALL_ARGS=()
         if ((ASSUME_YES)); then GST_INSTALL_ARGS+=(--yes); fi
-        bash "$GST_MANAGER" "${GST_INSTALL_ARGS[@]}"
+        bash "$GST_MANAGER" install-primary "${GST_INSTALL_ARGS[@]}"
+        bash "$GST_MANAGER" ensure-legacy "${GST_INSTALL_ARGS[@]}" || warn 'GStreamer 1.24.2 could not be installed. GStreamer 1.28.9 remains available.'
     fi
     GST_INSPECT=(bash "$GST_MANAGER" primary gst-inspect-1.0)
     GST_PYTHON=(bash "$GST_MANAGER" application /usr/bin/python3)
