@@ -36,5 +36,6 @@ libopus-dev
 libsrt-gnutls-dev
 libsrtp2-dev
 libssl-dev
+libtwolame-dev
 libx264-dev
 libx265-dev

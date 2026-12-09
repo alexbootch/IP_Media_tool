@@ -1,0 +1,18 @@
+[data-node-type="srt-output"] > .node-srt-output__fields,
+[data-node-type="srt-output"] .node-srt-output__audio {
+  display: grid;
+  gap: var(--node-field-gap);
+}
+
+[data-node-type="srt-output"] .node-srt-output__pair {
+  display: grid;
+  min-inline-size: 0;
+  gap: var(--node-field-gap);
+}
+
+[data-node-type="srt-output"] .node-srt-output__route {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: end;
+  gap: var(--node-field-gap);
+}

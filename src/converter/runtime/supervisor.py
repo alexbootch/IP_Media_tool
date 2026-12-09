@@ -261,8 +261,10 @@ class Supervisor:
                 summary.update({name: status[name] for name in ("instance_id", "config_revision", "status_revision", "updated_at", "error")})
                 if summary["state"] == "running":
                     contract = self.contracts.get((key, "out"))
-                    if contract is not None and contract["video"] is not None:
-                        summary["video_signal"] = video_signal_label(contract["video"])
+                    if contract is not None:
+                        if contract["video"] is not None:
+                            summary["video_signal"] = video_signal_label(contract["video"])
+                        summary["audio_channels_by_port"] = {"out": sum(track["channels"] for track in contract["audio"])}
                 if summary["error"] is not None:
                     summary["error_message_truncated"] = len(summary["error"]["message"]) > 256
                     summary["error"] = {**summary["error"], "message": summary["error"]["message"][:256]}

@@ -567,6 +567,7 @@ export function initializeGraph({ request, role, notify }) {
           cursor = page.next_offset;
         } while (cursor !== null);
         workers = current;
+        updateModuleSource();
         runtimeReady = true;
         ui.runtime.hidden = true;
       } catch (failure) {
@@ -655,7 +656,8 @@ export function initializeGraph({ request, role, notify }) {
       if (Number.isInteger(detail.last_exit_code)) rows.push(["Останній код завершення", detail.last_exit_code]);
       for (const [key, label] of Object.entries(SESSION_COUNTER_LABELS)) {
         const value = session.counters[key];
-        if (Number.isFinite(value)) rows.push([label, sessionNumber.format(value)]);
+        const resumedOutput = key === "srt_reconnects" && detail.status?.node_type === "srt-output";
+        if (Number.isFinite(value)) rows.push([resumedOutput ? "Відновлення передачі SRT" : label, sessionNumber.format(value)]);
       }
       if (detail.status?.node_type === "srt-input") {
         const metrics = detail.status.metrics;
@@ -667,6 +669,12 @@ export function initializeGraph({ request, role, notify }) {
         if (decoder) rows.push(["Декодер", `${metrics.decoder_hardware ? "Апаратний" : "Програмний"} · ${decoder}`]);
         if (metrics?.video_shm_format) rows.push(["Формат у SHM", metrics.video_shm_format]);
         if (reason) rows.push(["Причина переходу на CPU", reason]);
+      }
+      if (detail.status?.node_type === "srt-output") {
+        const { srt_audio_pairs: pairs, srt_silent_channels: silence, srt_bytes_sent: sent } = detail.status.metrics;
+        if (Number.isInteger(pairs)) rows.push(["Аудіопари в MPEG-TS", sessionNumber.format(pairs)]);
+        if (silence) rows.push(["Аудіоканали з тишею", sessionNumber.format(silence)]);
+        if (Number.isFinite(sent)) rows.push(["Передано через SRT", formatBytes(sent)]);
       }
       const delay = detail.status?.metrics?.playout_delay_ms;
       if (Number.isFinite(delay)) rows.push(["Буфер відтворення", `${sessionNumber.format(delay)} мс`]);
@@ -1071,6 +1079,7 @@ export function initializeGraph({ request, role, notify }) {
       ui.moduleSettings.replaceChildren(container);
       ui.jsonSettings.hidden = true;
       moduleController = controller;
+      updateModuleSource();
       let capabilities = null;
       if (module.requirements.capabilities.some(({ provider }) => provider === "decklink")) {
         capabilities = await request("/api/hardware/decklink-capabilities", { signal: AbortSignal.timeout(7000) }).catch(() => null);
@@ -1079,6 +1088,14 @@ export function initializeGraph({ request, role, notify }) {
     } catch {
       // Independent modules may fail to load or have only the generic JSON editor.
     }
+  }
+
+  /** Pass the connected producer's reported audio count to a settings form that uses it. */
+  function updateModuleSource() {
+    if (!ui.dialog.open || !moduleController?.updateSource) return;
+    const source = editBase?.connections?.in;
+    const channels = source && workers.get(source.source_node_id)?.audio_channels_by_port?.[source.source_port_id];
+    moduleController.updateSource(channels ?? null);
   }
 
   /** Collect the form, preserve secret references, and let server schemas validate settings. */
