@@ -15,7 +15,8 @@ PRIMARY_FACTORIES=(appsrc appsink shmsrc shmsink queue videoconvert videoscale v
     decklinkvideosrc decklinkaudiosrc decklinkvideosink decklinkaudiosink mpegtsmux tsdemux srtsrc srtsink
     h264parse h265parse mpegvideoparse av1parse avdec_h264 avdec_h265 avdec_mpeg2video av1dec
     avdec_aac avenc_aac x264enc x265enc webrtcbin nicesrc nicesink opusenc rtph264pay rtpopuspay)
-LEGACY_FACTORIES=(videotestsrc interlace h264parse mp4mux qtmux decklinkvideosrc decklinkvideosink)
+LEGACY_FACTORIES=(videotestsrc videoconvert rawvideoparse interlace h264parse mp4mux qtmux
+    decklinkvideosrc decklinkaudiosrc decklinkvideosink decklinkaudiosink)
 
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 
@@ -93,8 +94,15 @@ build_runtime() {
         factories=("${PRIMARY_FACTORIES[@]}")
     else
         commit=2d8273151571fcab887cc81de48e87aeb61b5c06
-        options+=(-Dpython=disabled -Dintrospection=disabled -Dlibav=disabled -Dwebrtc=disabled
-            -Dlibnice=disabled -Dugly=disabled -Dgst-plugins-bad:decklink=enabled)
+        # Keep the old runtime focused on H.264 NVENC and the SDI/MP4 tests.
+        options+=(-Dauto_features=disabled -Dpython=disabled -Dintrospection=disabled -Dlibav=disabled
+            -Dwebrtc=disabled -Dlibnice=disabled -Dugly=disabled
+            -Dgst-plugins-base:app=enabled -Dgst-plugins-base:audioconvert=enabled
+            -Dgst-plugins-base:audioresample=enabled -Dgst-plugins-base:audiotestsrc=enabled
+            -Dgst-plugins-base:playback=enabled -Dgst-plugins-base:rawparse=enabled -Dgst-plugins-base:typefind=enabled
+            -Dgst-plugins-base:videoconvertscale=enabled -Dgst-plugins-base:videotestsrc=enabled
+            -Dgst-plugins-good:isomp4=enabled -Dgst-plugins-bad:decklink=enabled
+            -Dgst-plugins-bad:interlace=enabled -Dgst-plugins-bad:videoparsers=enabled)
         factories=("${LEGACY_FACTORIES[@]}")
     fi
     printf 'Building GStreamer %s from commit %s.\n' "$version" "$commit"

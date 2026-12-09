@@ -35,7 +35,22 @@ jobs:
           sudo apt-get --no-remove --no-install-recommends install -y "${packages[@]}"
 
       - name: Build and package the verified GStreamer runtime
-        run: bash tools/install/ip-media-tool-gstreamer.sh build-deb "$GST_VERSION" "$RUNNER_TEMP/gstreamer-deb"
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/gstreamer-build.log"
+          if ! bash tools/install/ip-media-tool-gstreamer.sh build-deb "$GST_VERSION" "$RUNNER_TEMP/gstreamer-deb" 2>&1 | tee "$log"; then
+            printf '\nFirst build diagnostics:\n'
+            grep -m 15 -E 'FAILED:|fatal error:|: error:|undefined reference|CMake Error|ERROR:' "$log" || true
+            exit 1
+          fi
+
+      - name: Save the build log on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gstreamer-${{ inputs.runtime }}-build-log
+          path: ${{ runner.temp }}/gstreamer-build.log
+          if-no-files-found: ignore
 
       - name: Save the package for review
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
