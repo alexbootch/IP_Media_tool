@@ -9,6 +9,26 @@ const VIDEO_MODES = [
   ["2160p50", "2160p50"], ["2160p5994", "2160p59.94"], ["2160p60", "2160p60"],
 ];
 const PRESETS = ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow", "placebo"];
+const PIXEL_FORMATS = [
+  ["auto", "Автоматично"], ["I420", "4:2:0 · 8 біт (I420)"], ["I420_10LE", "4:2:0 · 10 біт"],
+  ["Y42B", "4:2:2 · 8 біт"], ["I422_10LE", "4:2:2 · 10 біт"],
+  ["Y444", "4:4:4 · 8 біт"], ["Y444_10LE", "4:4:4 · 10 біт"],
+];
+const BASELINE = new Set(["constrained-baseline", "baseline"]);
+const PROFILES = {
+  h264: [
+    ["constrained-baseline", "Constrained Baseline", ["I420"]], ["baseline", "Baseline", ["I420"]],
+    ["main", "Main", ["I420"]], ["high", "High", ["I420"]], ["high-10", "High 10", ["I420_10LE"]],
+    ["high-4:2:2", "High 4:2:2", ["Y42B", "I422_10LE"]], ["high-4:4:4", "High 4:4:4", ["Y444", "Y444_10LE"]],
+  ],
+  h265: [
+    ["main", "Main", ["I420"]], ["main-10", "Main 10", ["I420_10LE"]],
+    ["main-422-10", "Main 4:2:2 10", ["Y42B", "I422_10LE"]],
+    ["main-444", "Main 4:4:4", ["Y444"]], ["main-444-10", "Main 4:4:4 10", ["Y444_10LE"]],
+  ],
+};
+const RATE_MODES = [["bitrate", "Цільовий бітрейт"], ["cqp", "Постійний квантизатор (CQP)"],
+  ["crf", "Постійна якість (CRF)"]];
 const AUDIO_CODECS = [["aac-mpeg4", "AAC-LC · MPEG-4"], ["aac-mpeg2", "AAC-LC · MPEG-2"],
   ["mp2", "MPEG-1 Layer II"], ["pcm", "PCM · SMPTE 302M"]];
 const MP2_BITRATES = [64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384];
@@ -57,9 +77,27 @@ export function mount(container, { readOnly }) {
   const codec = appendField(fields, "Відеокодек", selectField([["h264", "H.264 · x264"], ["h265", "H.265 · x265"]], "h264"), { readOnly });
   const videoMode = appendField(fields, "Режим відео", selectField(VIDEO_MODES, "source"), { readOnly,
     help: "Для H.265 з інтерлейсним джерелом виберіть прогресивний режим." });
-  const bitrate = appendField(fields, "Бітрейт відео, кбіт/с", numberInput(100, 100000), { readOnly });
-  const gop = appendField(fields, "Інтервал ключових кадрів", numberInput(1, 600), { readOnly });
-  const preset = appendField(fields, "Швидкість енкодера", selectField(PRESETS.map((value) => [value, value]), "veryfast"), { readOnly });
+  const videoSettings = document.createElement("fieldset");
+  videoSettings.className = "node-srt-output__encoder";
+  const encoderTitle = document.createElement("legend");
+  encoderTitle.textContent = "Енкодер";
+  videoSettings.append(encoderTitle);
+  fields.append(videoSettings);
+  const pixelFormat = appendField(videoSettings, "Піксельний формат", selectField(PIXEL_FORMATS, "auto"), { readOnly,
+    help: "Для приймачів з обмеженнями декодера можна явно задати 4:2:0 · 8 біт." });
+  const profile = appendField(videoSettings, "Профіль енкодера", document.createElement("select"), { readOnly });
+  const rateControl = appendField(videoSettings, "Керування бітрейтом", selectField(RATE_MODES, "bitrate"), { readOnly });
+  const bitrate = appendField(videoSettings, "Бітрейт відео, кбіт/с", numberInput(100, 100000), { readOnly });
+  const quantizer = appendField(videoSettings, "QP / CRF", numberInput(1, 50), { readOnly,
+    help: "Менше значення дає вищу якість і зазвичай більший бітрейт." });
+  const vbv = appendField(videoSettings, "Буфер VBV, мс", numberInput(0, 10000), { readOnly });
+  const gop = appendField(videoSettings, "Інтервал ключових кадрів", numberInput(1, 600), { readOnly });
+  const preset = appendField(videoSettings, "Швидкість енкодера", selectField(PRESETS.map((value) => [value, value]), "veryfast"), { readOnly });
+  const frames = appendField(videoSettings, "B-кадри, максимум", numberInput(0, 16), { readOnly,
+    help: "Доступні без оптимізації для низької затримки та з профілями, які підтримують B-кадри." });
+  const lowLatency = document.createElement("input");
+  lowLatency.type = "checkbox";
+  appendField(videoSettings, "Оптимізація енкодера для низької затримки", lowLatency, { readOnly });
   const audio = document.createElement("div");
   audio.className = "node-srt-output__audio";
   const audioTitle = document.createElement("strong");
@@ -79,6 +117,31 @@ export function mount(container, { readOnly }) {
     const modes = VIDEO_MODES.filter(([key]) => codec.value === "h264" || !key.includes("i"));
     videoMode.replaceChildren(...modes.map(([key, label]) => new Option(label, key)));
     videoMode.value = modes.some(([key]) => key === value) ? value : "source";
+  }
+
+  /** Refresh the compatible profiles and codec-specific rate controls. */
+  function refreshEncoderOptions(savedProfile = profile.value, savedRate = rateControl.value) {
+    const isH264 = codec.value === "h264";
+    const interlaced = videoMode.value.includes("i");
+    const profiles = [["auto", "Автоматично"], ...PROFILES[codec.value].filter(([key, , formats]) =>
+      (!interlaced || !BASELINE.has(key)) && (pixelFormat.value === "auto" || formats.includes(pixelFormat.value)))];
+    profile.replaceChildren(...profiles.map(([key, label]) => new Option(label, key)));
+    profile.value = profiles.some(([key]) => key === savedProfile) ? savedProfile : "auto";
+    const rates = RATE_MODES.filter(([key]) => isH264 || key !== "crf");
+    rateControl.replaceChildren(...rates.map(([key, label]) => new Option(label, key)));
+    rateControl.value = rates.some(([key]) => key === savedRate) ? savedRate : "bitrate";
+    refreshRateFields();
+  }
+
+  /** Show only settings that affect the active rate control and profile. */
+  function refreshRateFields() {
+    bitrate.parentElement.hidden = rateControl.value === "cqp";
+    quantizer.parentElement.hidden = rateControl.value === "bitrate";
+    vbv.parentElement.hidden = codec.value !== "h264" || rateControl.value === "cqp";
+    for (const field of [bitrate, quantizer, vbv]) field.disabled = readOnly || field.parentElement.hidden;
+    const noBFrames = lowLatency.checked || BASELINE.has(profile.value);
+    frames.disabled = readOnly || noBFrames;
+    if (noBFrames) frames.value = 0;
   }
 
   /** Keep separate drafts for the advertised rows, including temporarily hidden ones. */
@@ -154,6 +217,8 @@ export function mount(container, { readOnly }) {
   function onEdit(event) {
     dirty = true;
     if (event.target === codec) refreshVideoModes();
+    if ([codec, videoMode, pixelFormat].includes(event.target)) refreshEncoderOptions();
+    if ([profile, rateControl, lowLatency].includes(event.target)) refreshRateFields();
   }
 
   fields.addEventListener("input", onEdit);
@@ -165,10 +230,16 @@ export function mount(container, { readOnly }) {
       if (pairs.some((pair) => pair.enabled && pair.codec === "mp2" && !MP2_BITRATES.includes(pair.bitrate_kbps))) {
         throw new Error(`Доступні бітрейти MPEG-1 Layer II: ${MP2_BITRATES.join(", ")} кбіт/с.`);
       }
-      return { mode: mode.value, address: address.value.trim(), port: Number(port.value),
+      const settings = { mode: mode.value, address: address.value.trim(), port: Number(port.value),
         latency_ms: Number(latency.value), stream_id: streamId.value, video_codec: codec.value,
-        video_mode: videoMode.value, bitrate_kbps: Number(bitrate.value), gop_frames: Number(gop.value),
-        speed_preset: preset.value, audio_pairs: pairs };
+        video_mode: videoMode.value, pixel_format: pixelFormat.value, video_profile: profile.value,
+        rate_control: rateControl.value, gop_frames: Number(gop.value), speed_preset: preset.value,
+        b_frames: Number(frames.value),
+        low_latency: lowLatency.checked, audio_pairs: pairs };
+      if (rateControl.value !== "cqp") settings.bitrate_kbps = Number(bitrate.value);
+      if (rateControl.value !== "bitrate") settings.quantizer = Number(quantizer.value);
+      if (codec.value === "h264" && rateControl.value !== "cqp") settings.vbv_buffer_ms = Number(vbv.value);
+      return settings;
     },
     /** Load the persisted configuration before the operator starts editing it. */
     updateConfig(config) {
@@ -181,7 +252,14 @@ export function mount(container, { readOnly }) {
       streamId.value = settings.stream_id ?? "";
       codec.value = settings.video_codec ?? "h264";
       refreshVideoModes(settings.video_mode ?? "source");
+      pixelFormat.value = settings.pixel_format ?? "auto";
+      refreshEncoderOptions(settings.video_profile ?? "auto", settings.rate_control ?? "bitrate");
       bitrate.value = settings.bitrate_kbps ?? 6000;
+      quantizer.value = settings.quantizer ?? 23;
+      vbv.value = settings.vbv_buffer_ms ?? 600;
+      frames.value = settings.b_frames ?? 0;
+      lowLatency.checked = settings.low_latency ?? true;
+      refreshRateFields();
       gop.value = settings.gop_frames ?? 50;
       preset.value = settings.speed_preset ?? "veryfast";
       drafts = (settings.audio_pairs ?? [defaultPair(0)]).map((pair, index) => ({ ...defaultPair(index), ...pair }));

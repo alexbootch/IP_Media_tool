@@ -14,6 +14,16 @@
     "video_mode": {
       "enum": ["source", "720p50", "720p5994", "720p60", "1080i50", "1080i5994", "1080i60", "1080p2398", "1080p24", "1080p25", "1080p2997", "1080p30", "1080p50", "1080p5994", "1080p60", "2160p25", "2160p50", "2160p5994", "2160p60"]
     },
+    "pixel_format": { "enum": ["auto", "I420", "I420_10LE", "Y42B", "I422_10LE", "Y444", "Y444_10LE"], "default": "auto" },
+    "video_profile": {
+      "enum": ["auto", "constrained-baseline", "baseline", "main", "high", "high-10", "high-4:2:2", "high-4:4:4", "main-10", "main-422-10", "main-444", "main-444-10"],
+      "default": "auto"
+    },
+    "rate_control": { "enum": ["bitrate", "cqp", "crf"], "default": "bitrate" },
+    "quantizer": { "type": "integer", "minimum": 1, "maximum": 50, "default": 23 },
+    "vbv_buffer_ms": { "type": "integer", "minimum": 0, "maximum": 10000, "default": 600 },
+    "low_latency": { "type": "boolean", "default": true },
+    "b_frames": { "type": "integer", "minimum": 0, "maximum": 16, "default": 0 },
     "bitrate_kbps": { "type": "integer", "minimum": 100, "maximum": 100000, "default": 6000 },
     "gop_frames": { "type": "integer", "minimum": 1, "maximum": 600, "default": 50 },
     "speed_preset": { "enum": ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow", "placebo"], "default": "veryfast" },
@@ -25,8 +35,31 @@
       "items": { "$ref": "#/$defs/audio_pair" }
     }
   },
-  "if": { "properties": { "video_codec": { "const": "h265" } } },
-  "then": { "properties": { "video_mode": { "not": { "enum": ["1080i50", "1080i5994", "1080i60"] } } } },
+  "allOf": [
+    {
+      "if": { "properties": { "video_codec": { "const": "h265" } } },
+      "then": { "properties": {
+        "video_mode": { "not": { "enum": ["1080i50", "1080i5994", "1080i60"] } },
+        "video_profile": { "enum": ["auto", "main", "main-10", "main-422-10", "main-444", "main-444-10"] },
+        "rate_control": { "enum": ["bitrate", "cqp"] },
+        "vbv_buffer_ms": false
+      } },
+      "else": { "properties": {
+        "video_profile": { "enum": ["auto", "constrained-baseline", "baseline", "main", "high", "high-10", "high-4:2:2", "high-4:4:4"] }
+      } }
+    },
+    {
+      "if": { "required": ["video_profile"], "properties": { "video_profile": { "enum": ["baseline", "constrained-baseline"] } } },
+      "then": { "properties": {
+        "video_mode": { "not": { "enum": ["1080i50", "1080i5994", "1080i60"] } },
+        "b_frames": { "const": 0 }
+      } }
+    },
+    {
+      "if": { "properties": { "low_latency": { "const": true } } },
+      "then": { "properties": { "b_frames": { "const": 0 } } }
+    }
+  ],
   "$defs": {
     "audio_pair": {
       "type": "object",

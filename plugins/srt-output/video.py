@@ -13,6 +13,91 @@ MODES = {
     "2160p50": (3840, 2160, 50, 1), "2160p5994": (3840, 2160, 60000, 1001), "2160p60": (3840, 2160, 60, 1),
 }
 
+PROFILE_FORMATS = {
+    "h264": {
+        "constrained-baseline": ("I420", "NV12", "YV12"),
+        "baseline": ("I420", "NV12", "YV12"),
+        "main": ("I420", "NV12", "YV12"),
+        "high": ("I420", "NV12", "YV12"),
+        "high-10": ("I420_10LE",),
+        "high-4:2:2": ("Y42B", "I422_10LE"),
+        "high-4:4:4": ("Y444", "Y444_10LE"),
+    },
+    "h265": {
+        "main": ("I420",),
+        "main-10": ("I420_10LE",),
+        "main-422-10": ("Y42B", "I422_10LE"),
+        "main-444": ("Y444",),
+        "main-444-10": ("Y444_10LE",),
+    },
+}
+BASELINE = {"baseline", "constrained-baseline"}
+X265_LOOKAHEAD = {
+    "ultrafast": 5, "superfast": 10, "veryfast": 15, "faster": 15, "fast": 15,
+    "medium": 20, "slow": 25, "slower": 40, "veryslow": 40, "placebo": 60,
+}
+
+
+def encoder_formats(codec, profile, pixel_format, interlaced, b_frames):
+    """Constrain raw formats for an explicit profile before negotiating video."""
+    if profile == "auto":
+        return (pixel_format,) if pixel_format != "auto" else ()
+    formats = PROFILE_FORMATS[codec].get(profile)
+    if formats is None:
+        raise WorkerDiagnostic("invalid_config", f"Profile {profile} is unavailable for {codec}.")
+    if profile in BASELINE and (interlaced or b_frames):
+        raise WorkerDiagnostic("unsupported_format", "H.264 Baseline requires progressive video without B-frames.")
+    if pixel_format == "auto":
+        return formats
+    if pixel_format not in formats:
+        raise WorkerDiagnostic("invalid_config", f"Profile {profile} cannot encode pixel format {pixel_format}.")
+    return (pixel_format,)
+
+
+def configure_encoder(Gst, encoder, codec, settings, interlaced):
+    """Apply the live rate control, latency and GOP options supported by the software encoder."""
+    preset = settings.get("speed_preset", "veryfast")
+    b_frames = settings.get("b_frames", 0)
+    set_enum(encoder, "speed-preset", preset)
+    if settings.get("low_latency", True):
+        if b_frames:
+            raise WorkerDiagnostic("invalid_config", "Disable low-latency tuning to use B-frames.")
+        # x264 tune is a flags property, whereas x265 tune is an enum.
+        Gst.util_set_object_arg(encoder, "tune", "zerolatency")
+    rate_control = settings.get("rate_control", "bitrate")
+    quantizer = settings.get("quantizer", 23)
+    if codec == "h264":
+        encoder.set_property("interlaced", interlaced)
+        encoder.set_property("bframes", b_frames)
+        set_enum(encoder, "pass", {"bitrate": "cbr", "cqp": "quant", "crf": "qual"}[rate_control])
+        if rate_control != "bitrate":
+            encoder.set_property("quantizer", quantizer)
+        if rate_control != "cqp" and "vbv_buffer_ms" in settings:
+            encoder.set_property("vbv-buf-capacity", settings["vbv_buffer_ms"])
+        return
+    if rate_control == "crf":
+        raise WorkerDiagnostic("invalid_config", "The installed x265enc supports bitrate and CQP modes.")
+    if rate_control == "cqp":
+        encoder.set_property("qp", quantizer)
+    if "b_frames" in settings:
+        options = f"bframes={b_frames}"
+        if b_frames >= X265_LOOKAHEAD[preset]:
+            options += f":rc-lookahead={b_frames + 1}"
+        encoder.set_property("option-string", options)
+
+
+def preferred_formats(fmt, constraints):
+    """Retain source chroma and depth when the selected format or profile allows it."""
+    candidates = [fmt]
+    if fmt == "v210" or "10" in fmt or "12" in fmt or "16" in fmt:
+        candidates.extend(("I422_10LE", "I420_10LE"))
+    if fmt in {"v210", "UYVY", "YUY2", "Y42B"} or fmt.startswith("I422"):
+        candidates.append("Y42B")
+    candidates.append("I420")
+    if constraints:
+        return [candidate for candidate in candidates if candidate in constraints] + list(constraints)
+    return candidates
+
 
 def build_video(Gst, description, settings):
     """Return a selective raw conversion branch followed by encoder and parser."""
@@ -29,19 +114,21 @@ def build_video(Gst, description, settings):
     if target_fields and codec == "h265":
         raise WorkerDiagnostic("unsupported_format", "Select a progressive output mode for software H.265.")
 
+    profile = settings.get("video_profile", "auto")
+    pixel_format = settings.get("pixel_format", "auto")
+    constraints = encoder_formats(codec, profile, pixel_format, target_fields, settings.get("b_frames", 0))
     resize = (width, height) != source[:2]
     rate_change = n * source[3] != d * source[2]
     deinterlace = source_fields and (resize or rate_change or not target_fields)
     interlace = target_fields and (deinterlace or not source_fields)
     encoder = make(Gst, "x264enc" if codec == "h264" else "x265enc",
                    bitrate=settings.get("bitrate_kbps", 6000), key_int_max=settings.get("gop_frames", 50))
-    if codec == "h264":
-        encoder.set_property("interlaced", target_fields)
-        encoder.set_property("bframes", 0)
-    set_enum(encoder, "speed-preset", settings.get("speed_preset", "veryfast"))
-    # x264 tune is a flags property, whereas x265 tune is an enum.
-    Gst.util_set_object_arg(encoder, "tune", "zerolatency")
+    configure_encoder(Gst, encoder, codec, settings, target_fields)
     parser = make(Gst, f"{codec}parse", config_interval=-1)
+    encoded = [encoder]
+    if profile != "auto":
+        encoded.append(encoded_caps(Gst, codec, profile))
+    encoded.extend((parser, encoded_caps(Gst, codec)))
 
     chain = []
     if deinterlace:
@@ -60,18 +147,13 @@ def build_video(Gst, description, settings):
         chain.append(element)
 
     raw = Gst.Caps.from_string(description["caps"])
-    if not chain and raw.can_intersect(encoder.get_static_pad("sink").query_caps(None)):
-        return [encoder, parser, encoded_caps(Gst, codec)]
+    fmt = description["format"]
+    if not chain and (not constraints or fmt in constraints):
+        if raw.can_intersect(encoder.get_static_pad("sink").query_caps(None)):
+            return encoded
 
     # Fix the raw format once, with the same format throughout the conversion chain.
-    fmt = description["format"]
-    candidates = [fmt]
-    if fmt == "v210" or "10" in fmt or "12" in fmt or "16" in fmt:
-        candidates.extend(("I422_10LE", "I420_10LE"))
-    if fmt in {"v210", "UYVY", "YUY2", "Y42B"} or fmt.startswith("I422"):
-        candidates.append("Y42B")
-    candidates.append("I420")
-    caps = choose_raw_caps(Gst, candidates, chain, encoder, width, height, n, d, target_fields)
+    caps = choose_raw_caps(Gst, preferred_formats(fmt, constraints), chain, encoder, width, height, n, d, target_fields)
     target_format = caps.get_structure(0).get_string("format")
     if target_format != fmt:
         chain[:0] = [make(Gst, "videoconvert"), make(Gst, "capsfilter", caps=Gst.Caps.from_string(
@@ -81,7 +163,7 @@ def build_video(Gst, description, settings):
         progressive = Gst.Caps.from_string(
             f"video/x-raw,format={target_format},width={width},height={height},framerate={2 * n}/{d},interlace-mode=progressive")
         chain.insert(-1, make(Gst, "capsfilter", caps=progressive))
-    return [*chain, make(Gst, "capsfilter", caps=caps), encoder, parser, encoded_caps(Gst, codec)]
+    return [*chain, make(Gst, "capsfilter", caps=caps), *encoded]
 
 
 def choose_raw_caps(Gst, candidates, chain, encoder, width, height, n, d, fields):
@@ -96,10 +178,14 @@ def choose_raw_caps(Gst, candidates, chain, encoder, width, height, n, d, fields
             f"video/x-raw,format={fmt},width={width},height={height},framerate={n}/{d},interlace-mode={scan}")
         if caps.can_intersect(encoder.get_static_pad("sink").query_caps(None)):
             return caps
-    raise WorkerDiagnostic("unsupported_format", "No raw video format satisfies the SRT conversion and encoder.")
+    formats = ", ".join(dict.fromkeys(candidates))
+    raise WorkerDiagnostic("unsupported_format",
+                           f"The SRT conversion and encoder cannot carry the requested video format ({formats}).")
 
 
-def encoded_caps(Gst, codec):
-    """Deliver access-unit aligned Annex B to the transport-stream muxer."""
-    return make(Gst, "capsfilter", caps=Gst.Caps.from_string(
-        f"video/x-{codec},stream-format=byte-stream,alignment=au"))
+def encoded_caps(Gst, codec, profile=None):
+    """Constrain the encoder profile when requested and carry Annex B access units."""
+    caps = Gst.Caps.from_string(f"video/x-{codec},stream-format=byte-stream,alignment=au")
+    if profile is not None:
+        caps.set_value("profile", profile)
+    return make(Gst, "capsfilter", caps=caps)
