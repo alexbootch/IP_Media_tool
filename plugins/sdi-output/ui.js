@@ -81,7 +81,7 @@ export function mount(container, { readOnly }) {
     refreshModes(settings.mode ?? "");
     format.value = settings.video_format ?? "UYVY";
     deinterlaceMethod.value = settings.deinterlace_method ?? DEFAULT_DEINTERLACE_METHOD;
-    delay.value = settings.playout_delay_ms ?? 100;
+    delay.value = settings.playout_delay_ms ?? 0;
   }
   const controller = settingsController(container, fields, { port, direction: "output", readSettings, applySettings });
   port.addEventListener("change", onPortChange);

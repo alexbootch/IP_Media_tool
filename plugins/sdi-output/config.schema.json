@@ -55,7 +55,7 @@
       "type": "integer",
       "minimum": 0,
       "maximum": 500,
-      "default": 100
+      "default": 0
     }
   }
 }

@@ -57,7 +57,7 @@ class Worker(NodeWorker):
         self.flags = video_flag_map()
         self.persistent_id = decklink_id(self.context, "output")
         self.settings = self.context.config["settings"]
-        playout_delay_ms = self.settings.get("playout_delay_ms", 100)
+        playout_delay_ms = self.settings.get("playout_delay_ms", 0)
         self.preroll = playout_delay_ms * self.Gst.MSECOND
         self.metrics = {"video_buffers": 0, "audio_buffers": 0, "late_drops": 0, "timestamp_drops": 0,
                         "shm_skipped": 0, "startup_drops": 0, "playout_delay_ms": playout_delay_ms}
