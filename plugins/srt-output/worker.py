@@ -6,7 +6,7 @@ from ipaddress import ip_address
 import re
 
 from converter.node_sdk import DISCONT, NodeWorker, WorkerDiagnostic
-from converter.node_sdk.gst_pipeline import check_bus, link_chain, make, play, set_enum
+from converter.node_sdk.gst_pipeline import check_bus, link_chain, make, play
 from converter.node_sdk.gst_shm import gst, to_gst_buffer, video_flag_map
 from converter.node_sdk.shm import INTERLACED, TOP_FIELD_FIRST
 
@@ -51,8 +51,19 @@ class Worker(NodeWorker):
         self.settings = self.context.config["settings"]
         self.Gst = gst()
         self.flags = video_flag_map()
+        import gi
+
+        gi.require_version("GstBase", "1.0")
+        from gi.repository import GstBase
+
+        self.GstBase = GstBase
         self.metrics = dict.fromkeys(("video_buffers", "audio_buffers", "shm_skipped", "startup_drops",
-                                      "late_drops", "timestamp_drops", "srt_bytes_sent", "srt_reconnects"), 0)
+                                      "late_drops", "timestamp_drops", "srt_backpressure_drops",
+                                      "srt_reconnects", "srt_socket_errors", "srt_peer_disconnects"), 0)
+        if self.settings["mode"] == "caller":
+            self.metrics["srt_bytes_sent"] = 0
+        self.listener_peers = 0
+        self.has_sent = False
         await self.context.set_state("waiting_source")
 
     async def on_contract(self, local_port_id, contract):
@@ -80,11 +91,14 @@ class Worker(NodeWorker):
         host = f"[{address}]" if ":" in address else address
         uri = f"srt://:{port}?mode=listener" if listener else f"srt://{host}:{port}?mode=caller"
         sink = make(self.Gst, "srtsink", uri=uri, latency=settings.get("latency_ms", 125),
-                    poll_timeout=200, wait_for_connection=False, auto_reconnect=True, **{"async": False})
+                    poll_timeout=200, wait_for_connection=False, auto_reconnect=False, **{"async": False})
         stream_id = settings.get("stream_id", "")
         if listener:
             sink.set_property("localaddress", address)
             sink.set_property("localport", port)
+            loop = asyncio.get_running_loop()
+            sink.connect("caller-added", self.on_peer_changed, loop, 1)
+            sink.connect("caller-removed", self.on_peer_changed, loop, -1)
             if stream_id:
                 sink.set_property("authentication", True)
                 sink.connect("caller-connecting", self.accept_caller, stream_id)
@@ -95,6 +109,26 @@ class Worker(NodeWorker):
     def accept_caller(self, sink, address, stream_id, expected):
         """Apply the Listener's exact optional filter without logging the client address."""
         return stream_id == expected
+
+    def on_peer_changed(self, sink, _reserved, _address, loop, delta):
+        """Relay a Listener peer event without taking locks on the socket thread."""
+        loop.call_soon_threadsafe(self.record_peer, sink, delta)
+
+    def record_peer(self, sink, delta):
+        """Count current listeners and genuine disconnects for this pipeline only."""
+        if sink != self.sink:
+            return
+        self.listener_peers = max(0, self.listener_peers + delta)
+        if delta < 0:
+            self.metrics["srt_peer_disconnects"] += 1
+
+    def send_progress(self):
+        """Read activity without invoking the Listener stats getter that can remove callers."""
+        if self.settings["mode"] == "listener":
+            stats = self.GstBase.BaseSink.get_stats(self.sink)
+            return stats.get_uint64("rendered")[1], self.listener_peers > 0
+        stats = self.sink.get_property("stats")
+        return stats.get_uint64("bytes-sent-total")[1], True
 
     def link_mux_branch(self, mux, pid, chain):
         """Reserve a stable PID and connect one encoded or packed elementary stream."""
@@ -111,7 +145,7 @@ class Worker(NodeWorker):
         mux = make(Gst, "mpegtsmux", alignment=7)
         network_queue = make(Gst, "queue", max_size_time=250_000_000,
                              max_size_bytes=2_097_152, max_size_buffers=512)
-        set_enum(network_queue, "leaky", "downstream")
+        # Backpressure may drop whole raw samples before encoding, never multiplexed TS packets here.
         link_chain(self.pipeline, mux, network_queue, self.sink)
         app = self.make_source(Gst.Caps.from_string(video["caps"]), 4)
         self.link_mux_branch(mux, 256, [app, *build_video(Gst, video, self.settings), queue(Gst)])
@@ -142,7 +176,7 @@ class Worker(NodeWorker):
         await self.context.set_state("waiting_signal")
         delay = 0.5
         while True:
-            sent_at_start = self.metrics["srt_bytes_sent"]
+            sent_at_start = self.metrics.get("srt_bytes_sent", 0)
             try:
                 video, first_frame = await self.resolve_field_order(contract["video"])
                 app, audio = self.build_pipeline(video, contract["audio"])
@@ -152,10 +186,11 @@ class Worker(NodeWorker):
                 if (self.settings["mode"] != "caller" or error.code != "pipeline_error"
                         or not str(error).startswith("GStreamer srtsink: gst-resource-error-quark/")):
                     raise
+                self.metrics["srt_socket_errors"] += 1
             finally:
                 self.release_pipeline()
             await self.context.set_state("waiting_signal")
-            if self.metrics["srt_bytes_sent"] > sent_at_start:
+            if self.metrics.get("srt_bytes_sent", 0) > sent_at_start:
                 delay = 0.5
             await asyncio.sleep(delay)
             delay = min(delay * 2, 5)
@@ -171,16 +206,15 @@ class Worker(NodeWorker):
         last_pts = {}
         discontinuous = set(sources)
         origin = anchor = None
-        bytes_sent = 0
+        progress = 0
         next_stats = loop.time()
         last_send = None
         while True:
             check_bus(Gst, self.pipeline)
             clock, base = self.pipeline.get_clock(), self.pipeline.get_base_time()
             now = max(0, clock.get_time() - base) if clock is not None and base not in (0, Gst.CLOCK_TIME_NONE) else None
-            for endpoint, destinations in sources.items():
-                if endpoint in pending or any(app.get_property("current-level-buffers") >= app.get_property("max-buffers")
-                                              for app, *_ in destinations):
+            for endpoint in sources:
+                if endpoint in pending:
                     continue
                 frame = self.reader.read(endpoint, newest=endpoint not in last_pts and origin is None)
                 if frame is not None:
@@ -211,6 +245,11 @@ class Worker(NodeWorker):
                         self.metrics["late_drops"] += 1
                         discontinuous.add(endpoint)
                         continue
+                    if any(app.get_property("current-level-buffers") >= app.get_property("max-buffers")
+                           for app, *_ in sources[endpoint]):
+                        self.metrics["srt_backpressure_drops"] += 1
+                        discontinuous.add(endpoint)
+                        continue
                     if endpoint in discontinuous:
                         frame = replace(frame, flags=frame.flags | DISCONT)
                     self.push(sources[endpoint], frame, origin, anchor, video=endpoint == video_endpoint)
@@ -220,20 +259,27 @@ class Worker(NodeWorker):
             if stamp - min(submitted.values()) > MEDIA_TIMEOUT:
                 raise WorkerDiagnostic("timeout", "SRT Output stopped receiving timed media from SHM.")
             if stamp >= next_stats:
-                stats = self.sink.get_property("stats")
-                total = stats.get_uint64("bytes-sent-total")[1]
-                if total > bytes_sent:
-                    last_send = stamp
-                    if self.context.status_snapshot()["state"] != "running":
-                        if self.metrics["srt_bytes_sent"]:
-                            self.metrics["srt_reconnects"] += 1
-                        await self.context.set_state("running")
-                    self.metrics["srt_bytes_sent"] += total - bytes_sent
-                elif last_send is not None and stamp - last_send >= 1 and self.context.status_snapshot()["state"] == "running":
-                    await self.context.set_state("waiting_signal")
-                bytes_sent = total
+                total, has_receiver = self.send_progress()
+                last_send = await self.update_send_status(total - progress, has_receiver, stamp, last_send)
+                progress = total
                 next_stats = stamp + 0.25
             await asyncio.sleep(0.002)
+
+    async def update_send_status(self, delta, has_receiver, stamp, last_send):
+        """Report transport activity separately from a live producer or a full queue."""
+        state = self.context.status_snapshot()["state"]
+        if delta > 0 and has_receiver:
+            if state != "running":
+                if self.has_sent:
+                    self.metrics["srt_reconnects"] += 1
+                await self.context.set_state("running")
+            self.has_sent = True
+            if self.settings["mode"] == "caller":
+                self.metrics["srt_bytes_sent"] += delta
+            return stamp
+        if state == "running" and (not has_receiver or last_send is not None and stamp - last_send >= 1):
+            await self.context.set_state("waiting_signal")
+        return last_send
 
     def push(self, destinations, frame, origin, anchor, *, video):
         """Copy each selected pair while preserving the original A/V timestamp relationship."""
@@ -262,8 +308,10 @@ class Worker(NodeWorker):
     def release_pipeline(self):
         """Close GStreamer resources from the current connection attempt."""
         if getattr(self, "pipeline", None) is not None:
+            self.sink = None
+            self.listener_peers = 0
             self.pipeline.set_state(self.Gst.State.NULL)
-            self.pipeline = self.sink = None
+            self.pipeline = None
 
     async def close_media(self):
         """Cancel the pacing task and close resources even if it did not start."""

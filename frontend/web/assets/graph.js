@@ -22,6 +22,9 @@ const SESSION_COUNTER_LABELS = {
   timestamp_drops: "Відкинуто через часові мітки",
   format_drops: "Відкинуто під час зміни формату",
   srt_reconnects: "Повторні спроби підключення SRT",
+  srt_backpressure_drops: "Пропущено до кодування через чергу SRT",
+  srt_socket_errors: "Помилки сокета SRT Caller",
+  srt_peer_disconnects: "Відключення приймачів від SRT Listener",
   decoder_fallbacks: "Переходи на програмне декодування",
 };
 const SRT_LISTENER_LABELS = {

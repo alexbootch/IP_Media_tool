@@ -36,6 +36,7 @@ EVENT_LABELS = {
     "worker.state.stopped": "Зупинено",
     "worker.state.error": "Помилка воркера",
     "srt.listener": "SRT Listener",
+    "srt.output": "SRT Output",
 }
 
 

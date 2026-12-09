@@ -36,7 +36,12 @@ SESSION_COUNTERS = (
     "video_frames", "video_buffers", "audio_buffers", "shm_drops", "shm_skipped",
     "startup_drops", "late_drops", "capture_discontinuities", "signal_losses",
     "timestamp_drops", "format_drops", "srt_reconnects", "decoder_fallbacks",
+    "srt_backpressure_drops", "srt_socket_errors", "srt_peer_disconnects",
 )
+SRT_OUTPUT_EVENTS = {
+    "srt_socket_errors": "Помилка сокета Caller. Воркер повторює підключення.",
+    "srt_peer_disconnects": "З’єднання з приймачем Listener завершилося.",
+}
 CAPTURE_RESET_REASONS = {
     "video_timeout": "Відеосигнал зник",
     "audio_timeout": "Аудіосигнал зник",
@@ -673,6 +678,7 @@ class Supervisor:
                 raise ConfigError("invalid_status", "Worker status revision did not increase.")
             previous, state = entry.status["state"], status["state"]
             previous_listener = entry.status["metrics"].get("srt_listener_stage")
+            previous_metrics = entry.status["metrics"]
             if state != previous and state not in TRANSITIONS.get(previous, set()):
                 raise ConfigError("invalid_status", "Worker state transition is invalid.")
             if state == "running" and previous != "running" and entry.desired_running:
@@ -692,6 +698,12 @@ class Supervisor:
                 listener = status["metrics"].get("srt_listener_stage")
                 if isinstance(listener, str) and listener != previous_listener and listener in SRT_LISTENER_MESSAGES:
                     self._log(entry, "srt.listener", message=SRT_LISTENER_MESSAGES[listener])
+            if status["node_type"] == "srt-output":
+                for key, description in SRT_OUTPUT_EVENTS.items():
+                    count = status["metrics"].get(key)
+                    previous_count = previous_metrics.get(key, 0)
+                    if type(count) is int and type(previous_count) is int and count > previous_count:
+                        self._log(entry, "srt.output", message=f"{description} Подій: {count - previous_count}.")
             if state == "error":
                 return
 
