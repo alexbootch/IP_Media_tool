@@ -135,9 +135,11 @@ cleanup() {
 # Resolve the private runtime prefix of an installed package of the expected version.
 package_path() {
     local version=$1 package="ip-media-tool-gstreamer-${1//./}" prefix="$ROOT/$1-1"
-    [[ "$(dpkg-query -W -f='${db:Status-Status} ${Version}' "$package" 2>/dev/null || true)" == "installed $version-1" &&
-        -f "$prefix/.ip-media-tool-runtime" && -x "$prefix/bin/gst-inspect-1.0" ]] ||
-        die "Missing or incomplete package $package=$version-1."
+    if [[ "$(dpkg-query -W -f='${db:Status-Status} ${Version}' "$package" 2>/dev/null || true)" != "installed $version-1" ||
+        ! -f "$prefix/.ip-media-tool-runtime" || ! -x "$prefix/bin/gst-inspect-1.0" ]]; then
+        printf 'ERROR: Missing or incomplete package %s=%s-1.\n' "$package" "$version" >&2
+        return 1
+    fi
     printf '%s\n' "$prefix"
 }
 
@@ -147,12 +149,13 @@ install_runtime_package() {
     local prefix="$ROOT/$1-1" release="gstreamer-$1-1" asset archive digest apt_plan
     local -a apt_args=(--no-remove --no-install-recommends)
     if [[ "${2:-}" == --yes ]]; then apt_args+=(-y); fi
-    if package_path "$version" >/dev/null 2>&1; then return; fi
+    if package_path "$version" >/dev/null 2>&1; then return 0; fi
     [[ ! -e "$prefix" && ! -L "$prefix" ]] || die "Existing package directory requires manual review: $prefix"
     [[ "$REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die 'Invalid GitHub repository.'
     WORK=$(mktemp -d /tmp/ip-media-gst.XXXXXXXX)
     asset="${package}_${package_version}_amd64.deb"
     archive="$WORK/$asset"
+    printf 'Downloading %s from GitHub release %s.\n' "$asset" "$release"
     curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
         --retry 3 --connect-timeout 15 --max-time 60 \
         "https://api.github.com/repos/$REPOSITORY/releases/tags/$release" -o "$WORK/release.json" ||
