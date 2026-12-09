@@ -3,6 +3,7 @@ import { initializeGpuPanel } from "/assets/gpu.js";
 import { initializeDeckLinkPanel } from "/assets/decklink.js";
 import { initializeGraph } from "/assets/graph.js";
 import { initializeResourceUsage } from "/assets/resource-usage.js";
+import { initializeSystemUpdate } from "/assets/system-update.js";
 
 const $ = (selector) => document.querySelector(selector);
 const roles = { admin: "Адміністратор", operator: "Оператор", viewer: "Перегляд" };
@@ -182,6 +183,7 @@ async function initialize() {
   try {
     session = await api("/api/session");
     account();
+    initializeSystemUpdate({ request, role: session.user.role });
     initializeGpuPanel({ request, role: session.user.role });
     initializeDeckLinkPanel({ request, role: session.user.role });
     initializeResourceUsage({ request });

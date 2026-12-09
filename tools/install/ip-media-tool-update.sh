@@ -7,6 +7,7 @@ CHANNEL=main
 REQUESTED_TAG=
 MODE=update
 BASE_ONLY=0
+SKIP_CURRENT=0
 WORK_DIR=
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 cleanup() { if [[ -n "$WORK_DIR" && -d "$WORK_DIR" ]]; then rm -rf -- "$WORK_DIR"; fi; }
@@ -17,8 +18,9 @@ while (($#)); do
         --channel) (($# >= 2)) || die '--channel requires main or stable.'; CHANNEL=$2; shift 2 ;;
         --version) (($# >= 2)) || die '--version requires a tag.'; REQUESTED_TAG=$2; CHANNEL=stable; shift 2 ;;
         --base-only) BASE_ONLY=1; shift ;;
+        --skip-current) SKIP_CURRENT=1; shift ;;
         --help|-h)
-            printf '%s\n' 'ip-media-tool-update [--check] [--channel main|stable] [--version vX.Y.Z] [--base-only]' \
+            printf '%s\n' 'ip-media-tool-update [--check] [--channel main|stable] [--version vX.Y.Z] [--base-only] [--skip-current]' \
                 'Supported OS: Ubuntu 24.04 LTS and Ubuntu 26.04 LTS.' \
                 'Default: current main commit. No Git login or release publication required.' \
                 'Application updates stop and restore active services. Running media routes will stop.'
@@ -43,6 +45,7 @@ if [[ "$MODE" == update ]] && ((EUID != 0)); then
     ARGS=(--channel "$CHANNEL")
     if [[ -n "$REQUESTED_TAG" ]]; then ARGS+=(--version "$REQUESTED_TAG"); fi
     if ((BASE_ONLY)); then ARGS+=(--base-only); fi
+    if ((SKIP_CURRENT)); then ARGS+=(--skip-current); fi
     exec sudo -- /usr/local/sbin/ip-media-tool-update "${ARGS[@]}"
 fi
 if [[ "$MODE" == update && -d /opt/ip-media-tool/logs && ! -L /opt/ip-media-tool/logs ]]; then
@@ -80,6 +83,10 @@ INSTALLED=none
 if [[ -r /var/lib/ip-media-tool/installed-revision ]]; then read -r INSTALLED < /var/lib/ip-media-tool/installed-revision; fi
 printf 'OS: %s\nInstalled: %s\nAvailable %s: %s\n' "$OS_PROFILE" "$INSTALLED" "$CHANNEL" "$REVISION"
 if [[ "$MODE" == check ]]; then exit 0; fi
+if ((SKIP_CURRENT && !BASE_ONLY)) && [[ "$INSTALLED" == "$REVISION" ]]; then
+    printf '%s\n' 'The requested revision is already installed.'
+    exit 0
+fi
 download "https://raw.githubusercontent.com/$REPOSITORY/$REVISION/install.sh" "$WORK_DIR/install.sh"
 ARGS=(--channel "$CHANNEL" --revision "$REVISION" --restart-running)
 if [[ -n "$REQUESTED_TAG" ]]; then ARGS+=(--version "$REQUESTED_TAG"); fi

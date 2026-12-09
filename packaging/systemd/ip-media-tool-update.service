@@ -1,0 +1,14 @@
+[Unit]
+Description=Apply a manually requested IP Media Tool update
+After=network.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/
+UMask=0077
+TimeoutStartSec=infinity
+ExecStart=/usr/local/sbin/ip-media-tool-update --channel main --skip-current
+ExecStopPost=/usr/bin/python3 -c 'import os, time; from pathlib import Path; \
+    record = Path("/run/ip-media-tool-update/.result"); \
+    record.write_text(os.environ["SERVICE_RESULT"] + " " + str(time.monotonic_ns() // 1000)); \
+    record.chmod(0o644); record.replace(record.with_name("result"))'

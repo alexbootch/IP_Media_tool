@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch for manual IP Media Tool update requests
+
+[Path]
+PathChanged=/run/ip-media-tool-update/request
+Unit=ip-media-tool-update.service
+
+[Install]
+WantedBy=multi-user.target

@@ -23,7 +23,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/var/lib/ip-media-tool/security /var/lib/ip-media-tool/hardware /etc/ip-media-tool/nodes /opt/ip-media-tool/logs
+ReadWritePaths=/var/lib/ip-media-tool/security /var/lib/ip-media-tool/hardware /etc/ip-media-tool/nodes /opt/ip-media-tool/logs -/run/ip-media-tool-update/request
 StandardOutput=append:/opt/ip-media-tool/logs/web.log
 StandardError=inherit
 

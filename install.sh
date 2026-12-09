@@ -22,12 +22,18 @@ NDI_LINKER_CHANGED=0
 CREATED_RELEASE=
 INSTALL_COMMITTED=0
 ACTIVE_UNITS=()
+UPDATE_WATCHER_ACTIVE=0
+UPDATE_WATCHER=ip-media-tool-update.path
 APPLICATION_UNITS=(ip-media-tool-runtime.service ip-media-tool.service)
 MANAGED_FILES=(
     /etc/systemd/system/ip-media-tool.service
     /etc/systemd/system/ip-media-tool-runtime.service
+    /etc/systemd/system/ip-media-tool-update.path
+    /etc/systemd/system/ip-media-tool-update.service
     /etc/systemd/system/multi-user.target.wants/ip-media-tool.service
     /etc/systemd/system/multi-user.target.wants/ip-media-tool-runtime.service
+    /etc/systemd/system/multi-user.target.wants/ip-media-tool-update.path
+    /etc/tmpfiles.d/ip-media-tool-update.conf
     /etc/logrotate.d/ip-media-tool
     /usr/local/sbin/ip-media-tool-admin
     /usr/local/sbin/ip-media-tool-update
@@ -122,6 +128,9 @@ cleanup() {
             fi
         fi
         if ((FILES_CHANGED)); then
+            if ((!UPDATE_WATCHER_ACTIVE)) && systemctl is-active --quiet "$UPDATE_WATCHER"; then
+                systemctl stop "$UPDATE_WATCHER" || recovery_failed=1
+            fi
             for path in "${MANAGED_FILES[@]}"; do
                 saved="$WORK_DIR/previous$path"
                 if [[ -e "$saved" || -L "$saved" ]]; then
@@ -132,6 +141,9 @@ cleanup() {
             done
             if ((NDI_LINKER_CHANGED)); then ldconfig || recovery_failed=1; fi
             systemctl daemon-reload || recovery_failed=1
+            if ((UPDATE_WATCHER_ACTIVE)); then
+                systemctl start "$UPDATE_WATCHER" || recovery_failed=1
+            fi
         fi
         if (( ! recovery_failed )); then
             for path in "${ACTIVE_UNITS[@]}"; do
@@ -275,7 +287,10 @@ tar -xzf "$WORK_DIR/source.tar.gz" --strip-components=1 --no-same-owner --no-sam
 SOURCE="$WORK_DIR/source"
 PACKAGE_PROFILE="packaging/ubuntu-${OS_PROFILE#ubuntu:}.packages"
 [[ -f "$SOURCE/$PACKAGE_PROFILE" ]] || die "Selected commit does not support $OS_PROFILE (missing $PACKAGE_PROFILE)."
-for file in src/converter/control/app.py frontend/web/login.html packaging/systemd/ip-media-tool.service packaging/systemd/ip-media-tool-runtime.service packaging/logrotate/ip-media-tool tools/install/ip-media-tool-admin.sh tools/install/ip-media-tool-update.sh tools/install/ip-media-tool-gstreamer.sh; do
+for file in src/converter/control/app.py frontend/web/login.html packaging/systemd/ip-media-tool.service \
+    packaging/systemd/ip-media-tool-runtime.service packaging/systemd/ip-media-tool-update.path \
+    packaging/systemd/ip-media-tool-update.service packaging/systemd/ip-media-tool-update.tmpfiles.conf \
+    packaging/logrotate/ip-media-tool tools/install/ip-media-tool-admin.sh tools/install/ip-media-tool-update.sh tools/install/ip-media-tool-gstreamer.sh; do
     [[ -f "$SOURCE/$file" ]] || die "Selected commit does not contain $file. Use a commit/channel with the web application."
 done
 PREREQUISITE_STATUS=0
@@ -438,6 +453,7 @@ fi
 for unit in "${APPLICATION_UNITS[@]}"; do
     if systemctl is-active --quiet "$unit"; then ACTIVE_UNITS+=("$unit"); fi
 done
+if systemctl is-active --quiet "$UPDATE_WATCHER"; then UPDATE_WATCHER_ACTIVE=1; fi
 if ((${#ACTIVE_UNITS[@]} && ! RESTART_RUNNING)); then
     die 'Application services are active. Use ip-media-tool-update to stop and restore them.'
 fi
@@ -462,6 +478,10 @@ done
 FILES_CHANGED=1
 install -m 0644 "$SOURCE/packaging/systemd/ip-media-tool.service" /etc/systemd/system/ip-media-tool.service
 install -m 0644 "$SOURCE/packaging/systemd/ip-media-tool-runtime.service" /etc/systemd/system/ip-media-tool-runtime.service
+install -m 0644 "$SOURCE/packaging/systemd/ip-media-tool-update.path" /etc/systemd/system/ip-media-tool-update.path
+install -m 0644 "$SOURCE/packaging/systemd/ip-media-tool-update.service" /etc/systemd/system/ip-media-tool-update.service
+install -m 0644 "$SOURCE/packaging/systemd/ip-media-tool-update.tmpfiles.conf" /etc/tmpfiles.d/ip-media-tool-update.conf
+systemd-tmpfiles --create /etc/tmpfiles.d/ip-media-tool-update.conf
 install -m 0644 "$SOURCE/packaging/logrotate/ip-media-tool" /etc/logrotate.d/ip-media-tool
 install_command "$SOURCE/tools/install/ip-media-tool-admin.sh" /usr/local/sbin/ip-media-tool-admin
 install_command "$SOURCE/tools/install/ip-media-tool-update.sh" /usr/local/sbin/ip-media-tool-update
@@ -498,6 +518,7 @@ if ((NDI_MANAGE_SYSTEM)); then
     fi
 fi
 systemctl daemon-reload
+systemctl enable --now "$UPDATE_WATCHER" || die 'Could not enable manual web updates.'
 for unit in "${ACTIVE_UNITS[@]}"; do
     printf 'Starting %s\n' "$unit"
     systemctl start "$unit" || die "Could not start $unit."

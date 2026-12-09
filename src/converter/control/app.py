@@ -24,6 +24,7 @@ from converter.ndi.discovery import discover_sources
 from converter.runtime.client import RuntimeClient
 from converter.runtime.protocol import PREVIEW_NODE_TYPES
 from converter.control.preview import BOUNDARY, PreviewPool
+from converter.control.update import UpdateError, request_update, update_status
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -130,6 +131,25 @@ def administrator(current=Depends(identity)):
     if current[0]["role"] != "admin":
         raise HTTPException(403, "Потрібні права адміністратора.")
     return current[0]
+
+
+@app.get("/api/system/update")
+def system_update_status(actor=Depends(administrator)):
+    """Show the status of the manually requested update to administrators."""
+    return {**update_status(), "revision": ROOT.name}
+
+
+@app.post("/api/system/update", status_code=202)
+def start_system_update(actor=Depends(administrator)):
+    """Audit and queue the fixed main-channel update through systemd."""
+    def audit():
+        """Record who requested the update before the web process can be stopped."""
+        STORE.record("system.update.request", actor["username"], channel="main")
+
+    try:
+        return {**request_update(audit), "revision": ROOT.name}
+    except UpdateError as error:
+        raise HTTPException(error.status, str(error)) from None
 
 
 class Login(BaseModel):

@@ -1162,7 +1162,8 @@ dialog input,dialog select{
 }
 .account-area{
   width:100%;
-  gap:9px
+  gap:9px;
+  flex-wrap:wrap
 }
 .account-area>div{
   margin-right:auto

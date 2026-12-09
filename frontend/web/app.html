@@ -58,7 +58,7 @@
             <p class="gpu-footnote">Можливості, відкриті поточним GStreamer для конкретної GPU. Це не вимірювання продуктивності чи вільних сесій. NVDEC тут ще не перевіряється.</p>
           </section>
         </details>
-        <div class="account-area"><span id="account-avatar" class="avatar small">…</span><div><strong id="account-name">Завантаження…</strong><span id="account-role" class="account-role"></span></div><button id="own-password-button" type="button" class="button text-button">Пароль</button><button id="logout-button" type="button" class="button subtle">Вийти</button></div>
+        <div class="account-area"><span id="account-avatar" class="avatar small">…</span><div><strong id="account-name">Завантаження…</strong><span id="account-role" class="account-role"></span></div><button id="system-update-button" type="button" class="button subtle" hidden>Оновити програму</button><button id="own-password-button" type="button" class="button text-button">Пароль</button><button id="logout-button" type="button" class="button subtle">Вийти</button></div>
         <details class="resource-panel" id="resource-panel">
           <summary class="resource-summary">
             <span class="resource-item"><span>CPU</span><strong id="resource-cpu">—</strong></span>
@@ -104,6 +104,16 @@
     </div>
   </div>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <dialog id="system-update-dialog" aria-labelledby="system-update-title">
+    <div class="dialog-heading"><h2 id="system-update-title">Оновлення IP Media Tool</h2></div>
+    <p class="muted">Якщо на GitHub є нова версія в гілці main, оновлення зупинить активні потоки. Після запуску сервісів ноди потрібно запустити вручну.</p>
+    <p id="system-update-status" role="status"></p>
+    <p id="system-update-error" class="form-error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <button type="button" class="button subtle" data-close>Закрити</button>
+      <button type="button" class="button primary" id="system-update-start" disabled>Запустити оновлення</button>
+    </div>
+  </dialog>
   <dialog id="graph-log-dialog" aria-labelledby="graph-log-title">
     <div class="dialog-heading"><h2 id="graph-log-title">Журнал ноди</h2></div>
     <p class="form-error" id="graph-log-error" role="alert" hidden></p>
