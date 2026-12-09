@@ -228,12 +228,8 @@ class Worker(NodeWorker):
             raise WorkerDiagnostic("unsupported_format", "SDI output requires a video stream.")
         input_channels, capacity = audio_channel_counts(tracks)
         self.pipeline = Gst.Pipeline.new("sdi-playout")
-        # The DeckLink clock stands still until both sinks enable hardware playback.
-        # Its sinks map the shared pipeline clock to hardware as playback starts.
-        self.pipeline.use_clock(Gst.SystemClock.obtain())
         video_sink = make(Gst, "decklinkvideosink", persistent_id=self.persistent_id, **{"async": False})
         audio_sink = make(Gst, "decklinkaudiosink", persistent_id=self.persistent_id, **{"async": False})
-        # The live appsrc branches need the pipeline clock before submitting their first PTS.
         target = self.target_caps(video_sink, video["colorimetry"])
         video_source = self.make_source(Gst.Caps.from_string(video["caps"]), 8, "sdi-video-source")
         link_chain(self.pipeline, video_source, *self.video_chain(video, target), video_sink)
@@ -241,16 +237,27 @@ class Worker(NodeWorker):
         sources.update(self.add_audio(tracks, audio_sink, capacity))
         self.metrics.update(audio_input_channels=input_channels, audio_output_channels=capacity)
         self.sinks = (video_sink, audio_sink)
+        # The sink opens this port in READY and provides the clock shared by its video and audio outputs.
+        if self.pipeline.set_state(Gst.State.READY) == Gst.StateChangeReturn.FAILURE:
+            check_bus(Gst, self.pipeline)
+            raise WorkerDiagnostic("pipeline_error", "GStreamer could not open the DeckLink output port.")
+        clock = video_sink.provide_clock()
+        if clock is None:
+            raise WorkerDiagnostic("pipeline_error", "The DeckLink output did not provide its playback clock.")
+        self.pipeline.use_clock(clock)
         play(Gst, self.pipeline)
         return sources
 
     def running_time(self):
-        """Read the consumer running time once both GStreamer clock values exist."""
+        """Read running time, including the zero base time of a stopped DeckLink clock."""
         clock = self.pipeline.get_clock()
         base = self.pipeline.get_base_time()
-        if clock is None or base in {0, self.Gst.CLOCK_TIME_NONE}:
+        if clock is None or base == self.Gst.CLOCK_TIME_NONE:
             return None
-        return max(0, clock.get_time() - base)
+        now = clock.get_time()
+        if now == self.Gst.CLOCK_TIME_NONE:
+            return None
+        return max(0, now - base)
 
     async def consume(self, contract):
         """Read all endpoints fairly with one play-out epoch for their relative PTS."""
@@ -259,11 +266,14 @@ class Worker(NodeWorker):
         pending, last_pts, submitted = {}, {}, {}
         discontinuous = set(sources)
         origin = anchor = None
+        clock_started = False
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + 5
+        anchored_at = loop.time()
+        deadline = anchored_at + 5
         while True:
             check_bus(Gst, self.pipeline)
             now = self.running_time()
+            wall_time = loop.time()
             for kind, (endpoint, app, maximum) in sources.items():
                 if kind not in pending and app.get_property("current-level-buffers") < maximum:
                     frame = self.reader.read(endpoint, newest=kind not in submitted)
@@ -279,11 +289,16 @@ class Worker(NodeWorker):
                     self.metrics["startup_drops"] += 1
                 else:
                     origin, anchor = minimum, now + self.preroll
+                    anchored_at = wall_time
             if origin is not None and now is not None:
+                clock_started = clock_started or now > anchor - self.preroll
+                # Before the device clock moves, use elapsed time only to pace the initial input.
+                # Output PTS and the late-frame check still use DeckLink running time.
+                feed_time = now if clock_started else now + int((wall_time - anchored_at) * Gst.SECOND)
                 for kind, frame in list(pending.items()):
                     # Pull history at line rate once caught up, without queuing far-future frames.
                     scheduled = anchor + frame.pts - origin
-                    if scheduled > now + self.preroll + 75 * Gst.MSECOND:
+                    if scheduled > feed_time + self.preroll + 75 * Gst.MSECOND:
                         continue
                     pending.pop(kind)
                     if frame.pts < origin or frame.pts <= last_pts.get(kind, -1):
@@ -303,12 +318,12 @@ class Worker(NodeWorker):
                     submitted[kind] = loop.time()
             # appsrc accepts buffers before the asynchronous sink caps negotiation finishes.
             video_caps, audio_caps = (sink.get_static_pad("sink").get_current_caps() for sink in self.sinks)
-            ready = len(submitted) == len(sources) and video_caps is not None and audio_caps is not None
+            ready = clock_started and len(submitted) == len(sources) and video_caps is not None and audio_caps is not None
             if ready and self.context.status_snapshot()["state"] != "running":
                 self.metrics.update(video_caps=video_caps.to_string(), audio_caps=audio_caps.to_string())
                 await self.context.set_state("running")
             elif not ready and loop.time() > deadline:
-                raise WorkerDiagnostic("timeout", "SDI playback did not receive negotiated audio and video.")
+                raise WorkerDiagnostic("timeout", "SDI playback did not start its clock and negotiate audio and video.")
             elif ready and loop.time() - min(submitted.values()) > 2:
                 raise WorkerDiagnostic("timeout", "SDI playback could not maintain its shared A/V timeline.")
             await asyncio.sleep(0.002)
