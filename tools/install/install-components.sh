@@ -35,13 +35,13 @@ Usage: sudo bash tools/install/install-components.sh [--yes] [--base-only]
 
 --check      Inspect installed prerequisites without changing packages or APT configuration.
 --yes        Accept the displayed APT installation transaction without its prompt.
---base-only  Prepare the distribution runtime; missing NDI does not affect exit status.
+--base-only  Prepare the runtime; missing NDI does not affect exit status.
 --help       Show this help.
 
 Exit codes: 0 = selected scope satisfied; 1 = installation/command error;
             2 = unresolved prerequisites (including NDI unless --base-only).
 
-Supported OS: Ubuntu 24.04 LTS and Ubuntu 26.04 LTS.
+Supported OS: Ubuntu 24.04 LTS and Ubuntu 26.04 LTS (amd64 package).
 No drivers, application code, Python pip packages or SDKs are downloaded/built.
 Install mode excludes a verified NVIDIA driver and its libraries from unattended-upgrades.
 No Converter services, media pipelines, tests, reboots or Git operations run.
@@ -85,9 +85,6 @@ while IFS= read -r package || [[ -n "$package" ]]; do
     package=${package%%#*}
     [[ -n "$package" ]] || continue
     [[ "$package" =~ ^[a-z0-9][a-z0-9.+-]*$ ]] || die "Invalid package entry: $package"
-    if [[ "$package" == libsrt-gnutls-dev ]] && installed libsrt-openssl-dev; then
-        package=libsrt-openssl-dev
-    fi
     PACKAGES+=("$package")
 done < "$PACKAGE_FILE"
 ((${#PACKAGES[@]} > 0)) || die 'Empty package list.'
@@ -241,14 +238,16 @@ GST_PYTHON=(/usr/bin/python3)
 GST_READY=0
 if [[ "$VERSION_ID" == 26.04 ]]; then
     GST_MANAGER="$PROJECT_DIR/tools/install/ip-media-tool-gstreamer.sh"
+    if [[ ! -r "$GST_MANAGER" ]]; then GST_MANAGER="$SCRIPT_DIR/ip-media-tool-gstreamer.sh"; fi
     if [[ "$MODE" == install ]]; then
-        [[ -f "$GST_MANAGER" ]] || die 'Ubuntu 26.04 requires the complete checkout for runtime installation.'
-        bash "$GST_MANAGER" install-primary
-        bash "$GST_MANAGER" ensure-legacy || warn 'Optional GStreamer 1.24.2 installation failed. GStreamer 1.28.9 remains available.'
+        [[ -f "$GST_MANAGER" ]] || die 'Missing ip-media-tool-gstreamer.sh. Use the complete checkout or the matching release assets.'
+        GST_INSTALL_ARGS=(install-primary)
+        if ((ASSUME_YES)); then GST_INSTALL_ARGS+=(--yes); fi
+        bash "$GST_MANAGER" "${GST_INSTALL_ARGS[@]}"
     fi
     GST_INSPECT=(bash "$GST_MANAGER" primary gst-inspect-1.0)
     GST_PYTHON=(bash "$GST_MANAGER" application /usr/bin/python3)
-    if [[ -r "$GST_MANAGER" && -x /opt/ip-media-tool/gstreamer/1.28.9/bin/gst-inspect-1.0 ]]; then GST_READY=1; fi
+    if [[ -r "$GST_MANAGER" ]] && bash "$GST_MANAGER" primary-path >/dev/null; then GST_READY=1; fi
 elif command -v gst-inspect-1.0 >/dev/null; then
     GST_READY=1
 fi

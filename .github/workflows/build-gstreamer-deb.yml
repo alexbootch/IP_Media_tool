@@ -1,0 +1,58 @@
+name: Build GStreamer 1.28.9 deb
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          mapfile -t packages < <(awk '/^[a-z0-9][a-z0-9.+-]*$/ {print}' packaging/gstreamer/ubuntu-26.04-build.packages)
+          sudo apt-get update
+          sudo apt-get --no-remove --no-install-recommends install -y "${packages[@]}"
+
+      - name: Build and package the verified GStreamer runtime
+        run: bash tools/install/ip-media-tool-gstreamer.sh build-primary-deb "$RUNNER_TEMP/gstreamer-deb"
+
+      - name: Save the package for review
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gstreamer-1.28.9-1-ubuntu26.04-amd64
+          path: ${{ runner.temp }}/gstreamer-deb/
+          if-no-files-found: error
+
+  verify-package:
+    needs: build
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Download the package
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: gstreamer-1.28.9-1-ubuntu26.04-amd64
+          path: ${{ runner.temp }}/gstreamer-deb
+
+      - name: Install the package with runtime dependencies only
+        run: |
+          cd "$RUNNER_TEMP/gstreamer-deb"
+          sha256sum --check --strict SHA256SUMS
+          sudo apt-get update
+          sudo apt-get --no-remove --no-install-recommends install -y ./ip-media-tool-gstreamer-1289_1.28.9-1_amd64.deb
+
+      - name: Verify factories, including NDI, and Python GI
+        run: bash tools/install/ip-media-tool-gstreamer.sh verify-primary

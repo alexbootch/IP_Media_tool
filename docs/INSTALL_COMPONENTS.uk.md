@@ -59,7 +59,7 @@ sudo bash tools/install/install-components.sh --yes
 5. Перевірити встановлені пакети, наявність потрібних GStreamer factories і доступ Python GI до Gst/GstWebRTC. Це metadata/import checks на сервері, не media pipelines.
 6. Показати NDI readiness і підсумок; невирішені вимоги не маскуються повідомленням про повну готовність.
 
-Пакети: Python/venv/GI, GStreamer tools/base/good/bad/ugly/libav/nice/gl та typelibs, Avahi daemon/libraries, базові curl/CA/pciutils/kmod. Нові репозиторії/PPA, Docker/Kubernetes, compiler toolchains, SDK і pip application packages не додаються. Оскільки application dependency lock ще не створений, Python-залежності майбутнього API цим скриптом не встановлюються.
+Скрипт встановлює Python, GI, залежності вебзастосунку, Avahi та базові системні утиліти. На Ubuntu 24.04 він бере GStreamer і typelibs із Ubuntu. На Ubuntu 26.04 amd64 він завантажує готовий `.deb` GStreamer із GitHub Releases. Компілятори, Docker/Kubernetes і нові APT-репозиторії для штатної інсталяції не потрібні. [Пакет GStreamer](INSTALL_UPDATE.uk.md#збірка-й-публікація-deb)
 
 Точні distro package versions беруться з налаштованих APT repositories і показуються у виводі; це bootstrap profile, а не вже зафіксований production release manifest. Скрипт не виконує apt upgrade, autoremove, зміну драйверів, modprobe, reboot, Git push, запуск Converter або media routes. Власні maintainer scripts пакетів Ubuntu можуть запускати відповідні системні служби, зокрема Avahi. Converter services ще не встановлюються, тому --no-start для цього скрипта не потрібний.
 

@@ -280,7 +280,7 @@ for file in src/converter/control/app.py frontend/web/login.html packaging/syste
 done
 PREREQUISITE_STATUS=0
 # The web control plane can be installed independently of NDI and optional media hardware.
-bash "$SOURCE/tools/install/install-components.sh" --yes --base-only || PREREQUISITE_STATUS=$?
+IP_MEDIA_TOOL_REPOSITORY="$REPOSITORY" bash "$SOURCE/tools/install/install-components.sh" --yes --base-only || PREREQUISITE_STATUS=$?
 case "$PREREQUISITE_STATUS" in
     0|2) ;;
     *) die 'System dependency installation failed; active application unchanged.' ;;
@@ -367,7 +367,9 @@ if [[ ! -d "$RELEASE_DIR" ]]; then
     cp -a -- "$SOURCE/." "$STAGING/"
     if [[ "$(dpkg --print-architecture)" == amd64 && -f "$STAGING/packaging/gstreamer/linux-amd64/libgstndi.so" ]]; then
         install -d -m 0755 "$STAGING/lib"
-        ln -s -- ../packaging/gstreamer/linux-amd64 "$STAGING/lib/gstreamer-1.0"
+        if [[ "$OS_PROFILE" == ubuntu:24.04 ]]; then
+            ln -s -- ../packaging/gstreamer/linux-amd64 "$STAGING/lib/gstreamer-1.0"
+        fi
         install_ndi_runtime "$STAGING/lib/ndi"
     fi
     chmod -R u=rwX,go=rX "$STAGING"
@@ -375,14 +377,17 @@ if [[ ! -d "$RELEASE_DIR" ]]; then
     CREATED_RELEASE=$RELEASE_DIR STAGING=
 fi
 NDI_PLUGIN_DIR="$RELEASE_DIR/lib/gstreamer-1.0"
+NDI_PLUGIN_CHECKSUMS="$RELEASE_DIR/packaging/gstreamer/linux-amd64/SHA256SUMS"
 NDI_MANAGE_SYSTEM=0
 NDI_INSPECT=(gst-inspect-1.0)
 printf '%s\n' "$NDI_RUNTIME_DIR" > "$WORK_DIR/ndi-linker.conf"
 if [[ "$OS_PROFILE" == ubuntu:26.04 ]]; then
     MANAGED_FILES+=(/usr/local/sbin/ip-media-tool-gstreamer)
+    GST_PREFIX=$(bash "$RELEASE_DIR/tools/install/ip-media-tool-gstreamer.sh" primary-path)
+    NDI_PLUGIN_DIR="$GST_PREFIX/lib/gstreamer-1.0"
     NDI_INSPECT=(bash "$RELEASE_DIR/tools/install/ip-media-tool-gstreamer.sh" primary gst-inspect-1.0)
     if [[ "$(dpkg --print-architecture)" == amd64 && ! -f "$NDI_PLUGIN_DIR/libgstndi.so" ]]; then
-        die 'The amd64 release is missing the bundled NDI plugin.'
+        die 'The installed GStreamer package is missing the bundled NDI plugin.'
     fi
 elif [[ -f "$NDI_PLUGIN_DIR/libgstndi.so" ]]; then
     [[ -d "${NDI_SYSTEM_PLUGIN%/*}" ]] || die 'The Ubuntu GStreamer plugin directory is missing.'
@@ -402,7 +407,7 @@ elif [[ "$(readlink -- "$NDI_SYSTEM_PLUGIN" 2>/dev/null || true)" == "$NDI_PLUGI
     NDI_MANAGE_SYSTEM=1
 fi
 if [[ -f "$NDI_PLUGIN_DIR/libgstndi.so" ]]; then
-    (cd "$NDI_PLUGIN_DIR" && sha256sum --check --strict SHA256SUMS) ||
+    (cd "$NDI_PLUGIN_DIR" && sha256sum --check --strict "$NDI_PLUGIN_CHECKSUMS") ||
         die 'The bundled NDI plugin failed its checksum check.'
     NDI_VERIFY_DIR=$(mktemp -d /tmp/ip-media-tool-ndi-verify.XXXXXXXX)
     chown ip-media-tool:ip-media-tool "$NDI_VERIFY_DIR"
@@ -412,13 +417,13 @@ if [[ -f "$NDI_PLUGIN_DIR/libgstndi.so" ]]; then
             'import ctypes, sys; runtime = ctypes.CDLL(sys.argv[1]); runtime.NDIlib_version.restype = ctypes.c_char_p; print(runtime.NDIlib_version().decode())' \
             "$RELEASE_DIR/lib/ndi/libndi.so.6" || exit 1
         runuser -u ip-media-tool -- env GST_REGISTRY="$NDI_VERIFY_DIR/registry.bin" \
-            IP_MEDIA_TOOL_GST_REGISTRY="$NDI_VERIFY_DIR/registry.bin" IP_MEDIA_TOOL_GST_EXTRA_PLUGINS="$NDI_PLUGIN_DIR" \
+            IP_MEDIA_TOOL_GST_REGISTRY="$NDI_VERIFY_DIR/registry.bin" \
             GST_PLUGIN_PATH_1_0="$NDI_PLUGIN_DIR" NDI_RUNTIME_DIR_V6="$RELEASE_DIR/lib/ndi" \
             timeout 30s "${NDI_INSPECT[@]}" "$NDI_PLUGIN_DIR/libgstndi.so" || exit 1
         if [[ "$OS_PROFILE" == ubuntu:26.04 ]]; then
             for factory in ndisrc ndisrcdemux ndisinkcombiner ndisink; do
                 runuser -u ip-media-tool -- env IP_MEDIA_TOOL_GST_REGISTRY="$NDI_VERIFY_DIR/registry.bin" \
-                    IP_MEDIA_TOOL_GST_EXTRA_PLUGINS="$NDI_PLUGIN_DIR" NDI_RUNTIME_DIR_V6="$RELEASE_DIR/lib/ndi" \
+                    NDI_RUNTIME_DIR_V6="$RELEASE_DIR/lib/ndi" \
                     timeout 30s "${NDI_INSPECT[@]}" --exists "$factory" || exit 1
             done
         fi

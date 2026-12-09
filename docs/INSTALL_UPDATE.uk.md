@@ -24,8 +24,8 @@ Windows/VS Code -> ручний commit/push -> public main -> ручний updat
 
 ## Що встановлюється
 
-- Python і системні пакети з профілю Ubuntu. Ubuntu 24.04 використовує системний GStreamer, а Ubuntu 26.04 встановлює окремі версії GStreamer з вихідного коду.
-- FastAPI/Uvicorn/Argon2 з репозиторіїв Ubuntu. Компілятор на Ubuntu 26.04 використовується для встановлення GStreamer.
+- Python, FastAPI, Uvicorn, Argon2 і системні пакети з профілю Ubuntu.
+- Ubuntu 24.04 використовує системний GStreamer. На Ubuntu 26.04 amd64 інсталятор ставить готовий GStreamer 1.28.9 із GitHub Releases через APT.
 - Root-owned code revision, systemd unit, окремий user ip-media-tool, admin CLI та updater.
 - Захищений каталог accounts/sessions/audit; існуючі environment і акаунти зберігаються.
 
@@ -33,19 +33,25 @@ Windows/VS Code -> ручний commit/push -> public main -> ручний updat
 
 ## GStreamer на Ubuntu 26.04
 
-Перший запуск інсталятора збирає фіксовані ревізії GStreamer. Під час наступних оновлень він використовує вже встановлені версії. Обидва сервіси й воркери використовують `/opt/ip-media-tool/gstreamer/1.28.9`. У цьому префіксі є GStreamer, Python-прив’язки, ALSA, DeckLink, SRT і MPEG-TS, JPEG XS (SVT-JPEG-XS 0.9.0), NVCodec, FFmpeg-декодери, x264, x265 та WebRTC. На amd64 інсталятор також перевіряє NDI з каталогу релізу.
+Обидва сервіси й воркери використовують пакет `ip-media-tool-gstreamer-1289` версії `1.28.9-1` у `/opt/ip-media-tool/gstreamer/1.28.9-1`. Він містить Python GI, ALSA, DeckLink, SRT, MPEG-TS, JPEG XS (SVT-JPEG-XS 0.9.0), NVCodec, gst-libav, AOM, x264, x265, WebRTC і NDI-плагін. Інсталятор завантажує пакет з фіксованого GitHub Release, звіряє SHA-256 із метаданих GitHub і дає APT встановити залежності для запуску. Наступні оновлення застосунку використовують уже встановлений пакет.
 
-GStreamer 1.24.2 встановлюється в `/opt/ip-media-tool/gstreamer/1.24.2` для окремої перевірки H.264 NVENC у 1080i50. Якщо збірка 1.24.2 завершується помилкою, інсталятор повідомляє про неї та продовжує зі збіркою 1.28.9. Вивід `gst-inspect` підтверджує доступність `nvh264enc` на конкретному сервері. Інтерлейс перевіряється на закодованому файлі за `coded-picture-structure=field`.
+### Збірка й публікація `.deb`
+
+1. У GitHub Actions вручну запусти **Build GStreamer 1.28.9 deb**. Workflow збирає пакет на Ubuntu 26.04 amd64. Другий runner встановлює готовий пакет і перевіряє Python GI та реєстрацію плагінів, включно з NDI. Перевірку реального сигналу SDI та NDI виконуй на сервері.
+2. Після успіху завантаж артефакт `gstreamer-1.28.9-1-ubuntu26.04-amd64` і розпакуй його. Опублікуй `ip-media-tool-gstreamer-1289_1.28.9-1_amd64.deb` і `SHA256SUMS` у публічному GitHub Release з тегом `gstreamer-1.28.9-1`. Познач реліз як **pre-release**, щоб `ip-media-tool-update --channel stable` далі знаходив реліз застосунку.
+3. Запусти `ip-media-tool-update` на сервері. Звичайні зміни застосунку не потребують нової збірки `.deb`. Для змін у складі GStreamer підвищуй ревізію пакета й публікуй новий тег.
+
+### Перевірка на сервері
 
 ```bash
 ip-media-tool-gstreamer primary gst-inspect-1.0 --version
 ip-media-tool-gstreamer primary gst-inspect-1.0 svtjpegxsenc
 ip-media-tool-gstreamer primary gst-inspect-1.0 ndi
-ip-media-tool-gstreamer legacy gst-inspect-1.0 --version
-ip-media-tool-gstreamer legacy gst-inspect-1.0 nvh264enc
 ```
 
-Якщо H.264 NVENC у 1.24.2 не проходить перевірку, зупини тестову команду й видали додаткову збірку. Збережений параметр вимикає її повторне встановлення під час оновлень. Команда `install-legacy` дозволяє вручну повернути її.
+### Додаткова версія 1.24.2
+
+Вже встановлена 1.24.2 доступна через `ip-media-tool-gstreamer legacy`. На чистому сервері `sudo ip-media-tool-gstreamer install-legacy` окремо збирає її в `/opt/ip-media-tool/gstreamer/1.24.2` для тесту H.264 NVENC. Інтерлейс перевіряй на закодованому файлі за `coded-picture-structure=field`. Після тесту збірку можна видалити.
 
 ```bash
 sudo ip-media-tool-gstreamer remove-legacy
@@ -53,56 +59,15 @@ sudo ip-media-tool-gstreamer remove-legacy
 
 ### Перехід зі старої інсталяції на Ubuntu 26.04
 
-Зупини обидва сервіси. Перевір `systemctl cat ip-media-tool ip-media-tool-runtime`. Якщо раніше вручну додавав `EnvironmentFile=/etc/ip-media-tool/gstreamer-1.28.9.env`, прибери цей запис з відповідного drop-in, зберігши інші налаштування. Інсталятор встановить нові збірки після ручного очищення.
-
-```bash
-sudo systemctl stop ip-media-tool ip-media-tool-runtime &&
-sudo flock -n /run/lock/ip-media-tool-gstreamer.lock bash -e <<'BASH'
-for dir in /opt/ip-media-tool/gstreamer /opt/gstreamer/1.28.9; do
-    [[ -e "$dir" || -L "$dir" ]] || continue
-    if [[ ! -d "$dir" || "$(realpath -e -- "$dir")" != "$dir" ]] || mountpoint -q -- "$dir"; then
-        printf 'Unexpected runtime path: %s\n' "$dir" >&2
-        exit 1
-    fi
-    rm -rf --one-file-system -- "$dir"
-done
-ndi_plugin=/usr/lib/x86_64-linux-gnu/gstreamer-1.0/libgstndi.so
-ndi_config=/etc/ld.so.conf.d/ip-media-tool-ndi.conf
-if [[ "$(readlink -- "$ndi_plugin" 2>/dev/null || true)" == /opt/ip-media-tool/current/lib/gstreamer-1.0/libgstndi.so ]]; then
-    rm -- "$ndi_plugin"
-fi
-if [[ -f "$ndi_config" && ! -L "$ndi_config" ]] &&
-    cmp -s -- "$ndi_config" <(printf '%s\n' /opt/ip-media-tool/current/lib/ndi); then
-    rm -- "$ndi_config"
-    ldconfig
-fi
-BASH
-```
-
-Для системної 1.28.2 спершу переглянь план APT. На тестовому сервері APT також запропонував видалити `packagekit` і `software-properties-common`. Підтверджуй транзакцію лише якщо погоджуєш увесь список видалення.
-
-```bash
-mapfile -t gst1282 < <(
-  dpkg-query -W -f='${db:Status-Abbrev}\t${binary:Package}\t${Version}\t${source:Package}\n' |
-    awk -F '\t' '$1 ~ /^ii/ && $3 ~ /^([0-9]+:)?1\.28\.2([+~.-]|$)/ &&
-      $4 ~ /^(gstreamer1\.0|gst-plugins-(base|good|bad|ugly)1\.0|gst-libav1\.0)$/ {print $2}'
-)
-if ((${#gst1282[@]})); then sudo apt-get --simulate purge "${gst1282[@]}"; fi
-```
-
-Якщо весь список видалення погоджений, у тому самому терміналі виконай `sudo apt-get purge "${gst1282[@]}"`. Після публікації змін запусти інсталяцію та сервіси. Запусти свій граф і перевір SDI та NDI.
-
-```bash
-ip-media-tool-update && sudo systemctl start ip-media-tool-runtime ip-media-tool
-```
+Можна встановити `.deb` поруч із попередньою ручною збіркою. `ip-media-tool-update` переведе сервіси на новий префікс. Після перевірки SDI та NDI стару збірку можна прибрати вручну з її точного каталогу `/opt/ip-media-tool/gstreamer/1.28.9` або `/opt/gstreamer/1.28.9`. Якщо сервіси мали ручний drop-in зі старим `EnvironmentFile`, прибери саме цей запис. Для видалення пакетної збірки використовуй APT, оскільки файли `/opt/ip-media-tool/gstreamer/1.28.9-1` належать `dpkg`.
 
 ## NDI runtime
 
-На Ubuntu amd64 інсталятор бере **gst-plugin-ndi 0.15.4** з архіву коміту й додає **NDI runtime 6.4.0** із перевіреного архіву виробника. Під час першого завантаження runtime запусти інсталятор у терміналі й прийми умови в офіційному інсталяторі NDI. Для наступних ручних оновлень обидва бінарники переходять в активний реліз, а runtime тієї самої версії повторно використовується після звірки SHA-256. [Пакування NDI-плагіна](../packaging/gstreamer/linux-amd64/README.md) · [Офіційна сторінка NDI SDK](https://ndi.video/for-developers/ndi-sdk/download/)
+На Ubuntu amd64 використовується **gst-plugin-ndi 0.15.4**. На 26.04 плагін входить до `.deb`, на 24.04 його бере інсталятор з архіву коміту. **NDI runtime 6.4.0** інсталятор додає з перевіреного архіву виробника. Під час першого завантаження runtime запусти інсталятор у терміналі й прийми умови в офіційному інсталяторі NDI. Runtime тієї самої версії повторно використовується після звірки SHA-256. [Пакування NDI-плагіна](../packaging/gstreamer/linux-amd64/README.md) · [Офіційна сторінка NDI SDK](https://ndi.video/for-developers/ndi-sdk/download/)
 
 У каталозі `/opt/ip-media-tool/current/lib/ndi/` файл `libndi.so.6.4.0` містить бібліотеку, а `libndi.so.6` є символічним посиланням на нього. Інсталятор перевіряє SHA-256 завантаженого архіву й бібліотеки та завантажує бібліотеку і плагін від імені сервісного користувача перед перемиканням релізу. Якщо виробник замінить архів за своєю адресою, перевірка зупинить встановлення перед перемиканням.
 
-На Ubuntu 26.04 шлях до плагіна передається збірці 1.28.9 під час запуску. Інсталятор перевіряє всі чотири елементи NDI від імені `ip-media-tool` перед перемиканням. На Ubuntu 24.04 плагін реєструється в системному каталозі GStreamer, а бібліотека NDI додається до кешу системного компонувальника. Якщо перевірка завершується помилкою, інсталятор зберігає попередній реліз і відновлює системні записи, які встиг змінити.
+На Ubuntu 26.04 інсталятор перевіряє всі чотири елементи NDI з пакетної збірки від імені `ip-media-tool` перед перемиканням. На Ubuntu 24.04 плагін реєструється в системному каталозі GStreamer, а бібліотека NDI додається до кешу системного компонувальника. Якщо перевірка завершується помилкою, інсталятор зберігає попередній реліз і відновлює системні записи, які встиг змінити.
 
 ## Журнали
 

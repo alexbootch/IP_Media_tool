@@ -1,4 +1,4 @@
-# System and build prerequisites for the managed GStreamer runtimes on Ubuntu 26.04 LTS.
+# Application prerequisites on Ubuntu 26.04 LTS. The GStreamer deb declares its own dependencies.
 acl
 ca-certificates
 curl
@@ -12,42 +12,6 @@ python3-fastapi
 python3-uvicorn
 python3-argon2
 python3-jsonschema
-build-essential
-meson
-ninja-build
-pkg-config
-cmake
-nasm
-bison
-flex
-gettext
-fontconfig-config
-libfontconfig-dev
-gobject-introspection
-libgirepository1.0-dev
-libglib2.0-dev
-liborc-0.4-dev
-libegl-dev
-libgl-dev
-python3-dev
-python-gi-dev
-libasound2-dev
-libaom-dev
-libavcodec-dev
-libavfilter-dev
-libavformat-dev
-libavutil-dev
-libswresample-dev
-libswscale-dev
-libgnutls28-dev
-libjpeg-dev
-libopus-dev
-# The installer uses an existing OpenSSL development package if present.
-libsrt-gnutls-dev
-libsrtp2-dev
-libssl-dev
-libx264-dev
-libx265-dev
 avahi-daemon
 libavahi-client3
 libavahi-common3

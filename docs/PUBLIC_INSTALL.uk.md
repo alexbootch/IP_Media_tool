@@ -10,7 +10,7 @@
 curl -fL https://raw.githubusercontent.com/alexbootch/IP_Media_tool/main/install.sh -o /tmp/ip-media-tool-install.sh && sudo bash /tmp/ip-media-tool-install.sh
 ```
 
-Installer отримує конкретний commit SHA з GitHub API і завантажує його archive. Склад файлів одного запуску не змішується з наступними push у main. Python/GStreamer/Avahi встановлюються через Ubuntu APT, драйвери перевіряються без їх заміни.
+Installer отримує конкретний commit SHA з GitHub API і завантажує його archive. Склад файлів одного запуску не змішується з наступними push у main. Python і Avahi встановлюються через Ubuntu APT. Для Ubuntu 26.04 amd64 інсталятор також завантажує фіксований `.deb` GStreamer із GitHub Releases. Драйвери перевіряються без заміни. [Збірка й публікація пакета GStreamer](INSTALL_UPDATE.uk.md#збірка-й-публікація-deb)
 
 Встановлюються web application code, systemd unit, ip-media-tool-admin і ip-media-tool-update. Перший admin створюється вручну, web service спочатку не запускається й не вмикається на reboot. Команди першого запуску — у [WEB_AUTH.uk.md](WEB_AUTH.uk.md).
 
