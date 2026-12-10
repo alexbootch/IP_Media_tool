@@ -61,6 +61,7 @@ class Worker(NodeWorker):
         self.GstBase = GstBase
         self.metrics = dict.fromkeys(("video_buffers", "audio_buffers", "shm_skipped", "startup_drops",
                                       "late_drops", "timestamp_drops", "srt_backpressure_drops",
+                                      "srt_video_backpressure_drops", "srt_audio_backpressure_drops",
                                       "srt_reconnects", "srt_socket_errors", "srt_peer_disconnects"), 0)
         if self.settings["mode"] == "caller":
             self.metrics["srt_bytes_sent"] = 0
@@ -213,6 +214,7 @@ class Worker(NodeWorker):
         pending = {} if first_frame is None else {video_endpoint: first_frame}
         last_pts = {}
         discontinuous = set(sources)
+        waiting_for_queue = set()
         origin = anchor = None
         progress = 0
         next_stats = loop.time()
@@ -244,23 +246,35 @@ class Worker(NodeWorker):
                     scheduled = anchor + frame.pts - origin
                     if scheduled > now + PUSH_AHEAD_NS:
                         continue
-                    del pending[endpoint]
+                    is_video = endpoint == video_endpoint
                     if frame.pts < origin or frame.pts <= last_pts.get(endpoint, -1):
+                        del pending[endpoint]
+                        waiting_for_queue.discard(endpoint)
                         self.metrics["timestamp_drops"] += 1
                         discontinuous.add(endpoint)
                         continue
-                    if scheduled < now - MAX_LATE_NS:
-                        self.metrics["late_drops"] += 1
+                    late = scheduled < now - MAX_LATE_NS
+                    full = not late and any(app.get_property("current-level-buffers") >= app.get_property("max-buffers")
+                                            for app, *_ in sources[endpoint])
+                    if full and scheduled > now:
+                        # Retry within the existing push-ahead interval without delaying playout.
+                        waiting_for_queue.add(endpoint)
+                        continue
+                    del pending[endpoint]
+                    if late or full:
+                        if full or endpoint in waiting_for_queue:
+                            self.metrics["srt_backpressure_drops"] += 1
+                            counter = "srt_video_backpressure_drops" if is_video else "srt_audio_backpressure_drops"
+                            self.metrics[counter] += 1
+                        else:
+                            self.metrics["late_drops"] += 1
+                        waiting_for_queue.discard(endpoint)
                         discontinuous.add(endpoint)
                         continue
-                    if any(app.get_property("current-level-buffers") >= app.get_property("max-buffers")
-                           for app, *_ in sources[endpoint]):
-                        self.metrics["srt_backpressure_drops"] += 1
-                        discontinuous.add(endpoint)
-                        continue
+                    waiting_for_queue.discard(endpoint)
                     if endpoint in discontinuous:
                         frame = replace(frame, flags=frame.flags | DISCONT)
-                    self.push(sources[endpoint], frame, origin, anchor, video=endpoint == video_endpoint)
+                    self.push(sources[endpoint], frame, origin, anchor, video=is_video)
                     last_pts[endpoint] = frame.pts
                     discontinuous.discard(endpoint)
             stamp = loop.time()

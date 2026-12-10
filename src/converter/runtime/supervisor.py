@@ -36,7 +36,8 @@ SESSION_COUNTERS = (
     "video_frames", "video_buffers", "audio_buffers", "shm_drops", "shm_skipped",
     "startup_drops", "late_drops", "capture_discontinuities", "signal_losses",
     "timestamp_drops", "format_drops", "srt_reconnects", "decoder_fallbacks",
-    "srt_backpressure_drops", "srt_socket_errors", "srt_peer_disconnects",
+    "srt_backpressure_drops", "srt_video_backpressure_drops", "srt_audio_backpressure_drops",
+    "srt_socket_errors", "srt_peer_disconnects",
 )
 SRT_OUTPUT_EVENTS = {
     "srt_socket_errors": "Помилка сокета Caller. Воркер повторює підключення.",

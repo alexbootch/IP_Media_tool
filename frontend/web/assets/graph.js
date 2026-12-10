@@ -22,7 +22,7 @@ const SESSION_COUNTER_LABELS = {
   timestamp_drops: "Відкинуто через часові мітки",
   format_drops: "Відкинуто під час зміни формату",
   srt_reconnects: "Повторні спроби підключення SRT",
-  srt_backpressure_drops: "Пропущено до кодування через чергу SRT",
+  srt_backpressure_drops: "Відкинуто через заповнену чергу перед енкодером",
   srt_socket_errors: "Помилки сокета SRT Caller",
   srt_peer_disconnects: "Відключення приймачів від SRT Listener",
   decoder_fallbacks: "Переходи на програмне декодування",
@@ -660,7 +660,15 @@ export function initializeGraph({ request, role, notify }) {
       for (const [key, label] of Object.entries(SESSION_COUNTER_LABELS)) {
         const value = session.counters[key];
         const resumedOutput = key === "srt_reconnects" && detail.status?.node_type === "srt-output";
-        if (Number.isFinite(value)) rows.push([resumedOutput ? "Відновлення передачі SRT" : label, sessionNumber.format(value)]);
+        if (!Number.isFinite(value)) continue;
+        let formatted = sessionNumber.format(value);
+        if (key === "srt_backpressure_drops") {
+          const { srt_video_backpressure_drops: video, srt_audio_backpressure_drops: audio } = session.counters;
+          if (Number.isFinite(video) && Number.isFinite(audio)) {
+            formatted += ` · відео ${sessionNumber.format(video)} · аудіо ${sessionNumber.format(audio)}`;
+          }
+        }
+        rows.push([resumedOutput ? "Відновлення передачі SRT" : label, formatted]);
       }
       if (detail.status?.node_type === "srt-input") {
         const metrics = detail.status.metrics;

@@ -231,6 +231,41 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             encoder.set_property.assert_called_once_with(
                 "option-string", "bframes=0:vbv-maxrate=8000:vbv-bufsize=8000")
 
+    async def test_srt_output_retries_full_appsrc_until_the_frame_expires(self):
+        """Send after transient queue pressure and count a drop only after the deadline."""
+        worker_class = load_worker(ROOT, "srt-output")
+        plugin = sys.modules[worker_class.__module__]
+        first_frame = MediaFrame(b"video", pts=0, duration=20_000_000)
+        cases = ((420_000_000, 0, False), (500_000_000, 4, True), (810_000_000, 4, True))
+        for now, queue_level, expires in cases:
+            with self.subTest(now=now):
+                worker = worker_class(self.context)
+                worker.Gst = SimpleNamespace(CLOCK_TIME_NONE=-1)
+                clock = Mock()
+                clock.get_time.side_effect = [400_000_001, now + 1, EOFError]
+                worker.pipeline = Mock()
+                worker.pipeline.get_clock.return_value = clock
+                worker.pipeline.get_base_time.return_value = 1
+                worker.reader = Mock()
+                worker.reader.read.return_value = None
+                worker.send_progress = Mock(return_value=(0, False))
+                worker.update_send_status = AsyncMock(return_value=None)
+                worker.push = Mock(side_effect=EOFError)
+                worker.metrics = dict.fromkeys(("late_drops", "srt_backpressure_drops",
+                                                "srt_video_backpressure_drops"), 0)
+                app = Mock()
+                app.get_property.side_effect = (4, 4, queue_level, 4)
+                with patch.object(plugin, "check_bus"), self.assertRaises(EOFError):
+                    await worker.feed("video", app, {}, first_frame)
+                if expires:
+                    worker.push.assert_not_called()
+                else:
+                    worker.push.assert_called_once_with(
+                        [(app,)], MediaFrame(b"video", 0, 20_000_000, flags=DISCONT), 0, 500_000_000, video=True)
+                self.assertEqual(worker.metrics["srt_backpressure_drops"], int(expires))
+                self.assertEqual(worker.metrics["srt_video_backpressure_drops"], int(expires))
+                self.assertEqual(worker.metrics["late_drops"], 0)
+
     async def test_live_media_withdrawal_has_a_correlated_request(self):
         """Withdraw a published generation while the worker is still running."""
         generation = SimpleNamespace(
