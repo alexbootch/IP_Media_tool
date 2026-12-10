@@ -89,9 +89,13 @@ def configure_encoder(Gst, encoder, codec, settings, interlaced):
 def preferred_formats(fmt, constraints):
     """Retain source chroma and depth when the selected format or profile allows it."""
     candidates = [fmt]
-    if fmt == "v210" or "10" in fmt or "12" in fmt or "16" in fmt:
+    if fmt == "P010_10LE":
+        candidates.append("I420_10LE")
+    elif fmt == "P012_LE":
+        candidates.extend(("I420_12LE", "I420_10LE"))
+    elif fmt == "v210" or "10" in fmt or "12" in fmt or "16" in fmt:
         candidates.extend(("I422_10LE", "I420_10LE"))
-    if fmt in {"v210", "UYVY", "YUY2", "Y42B"} or fmt.startswith("I422"):
+    if fmt in {"v210", "UYVY", "YUY2", "Y42B", "NV16", "NV61"} or fmt.startswith("I422"):
         candidates.append("Y42B")
     candidates.append("I420")
     if constraints:

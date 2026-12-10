@@ -17,7 +17,7 @@ VIDEO_CODECS = {
     "video/mpeg": ("MPEG-2", "mpegvideoparse", ("avdec_mpeg2video",), ("nvmpeg2videodec", "vampeg2dec")),
     "video/x-av1": ("AV1", "av1parse", ("dav1ddec", "av1dec", "avdec_av1"), ("nvav1dec", "vaav1dec")),
 }
-PACKED_FORMATS = {8: "UYVY", 10: "v210"}
+CHROMA_SUBSAMPLING = {"4:2:0": (1, 1), "4:2:2": (1, 0), "4:4:4": (0, 0)}
 RECONNECT_DELAY = 1
 DECODER_TIMEOUT = 10
 MAX_START_SKEW = 250_000_000
@@ -117,7 +117,7 @@ class Worker(NodeWorker):
         self.program_ready = self.program_changed = False
         self.pad_error = self.video_info = self.generation_wait_since = self.decoder = None
         self.encoded_depth = 0
-        self.encoded_422 = False
+        self.encoded_chroma = None
         self.hardware = False
         self.decoder_rejected = False
         self.video_pad_seen = False
@@ -209,36 +209,35 @@ class Worker(NodeWorker):
         decoder = make(Gst, self.decoder)
         parser.get_static_pad("src").add_probe(Gst.PadProbeType.EVENT_DOWNSTREAM,
                                                self.check_decoder_caps, decoder.get_static_pad("sink"))
-        output = make(Gst, "capsfilter", caps=self.raw_caps("{UYVY,v210}"))
-        decoder.get_static_pad("src").add_probe(Gst.PadProbeType.EVENT_DOWNSTREAM, self.set_output_depth, output)
-        return [parser, decoder, make(Gst, "videoconvert"), output]
+        # SHM consumes system memory, while pixel format is negotiated by the decoder.
+        output = make(Gst, "capsfilter", caps=Gst.Caps.from_string(
+            "video/x-raw;video/x-raw(format:Interlaced),interlace-mode=alternate"))
+        decoder.get_static_pad("src").add_probe(Gst.PadProbeType.EVENT_DOWNSTREAM, self.check_output_caps)
+        return [parser, decoder, output]
 
-    def raw_caps(self, formats):
-        """Allow packed system memory for both frame buffers and alternate fields."""
-        return self.Gst.Caps.from_string(
-            f"video/x-raw,format={formats};video/x-raw(format:Interlaced),format={formats},interlace-mode=alternate")
-
-    def set_output_depth(self, pad, info, output):
-        """Select the SHM format from the actual decoded component depth before conversion."""
+    def check_output_caps(self, pad, info):
+        """Check that the decoder supplies a linear layout and preserves source precision."""
         Gst = self.Gst
         event = info.get_event()
         if event.type != Gst.EventType.CAPS:
             return Gst.PadProbeReturn.OK
         video = self.GstVideo.VideoInfo.new_from_caps(event.parse_caps())
-        depth = max(video.finfo.depth[:video.finfo.n_components], default=0) if video is not None else 0
-        if video is not None and (depth < self.encoded_depth or (self.encoded_422 and video.finfo.h_sub[1] > 0)):
-            if self.hardware:
-                self.decoder_rejected = True
-            else:
-                self.pad_error = WorkerDiagnostic("unsupported_format", "The decoder reduced the source bit depth or chroma sampling.")
-            return Gst.PadProbeReturn.DROP
-        if depth not in PACKED_FORMATS:
-            self.pad_error = WorkerDiagnostic("unsupported_format", f"Unsupported decoded video depth for SHM: {depth} bit.")
-            return Gst.PadProbeReturn.DROP
-        caps = self.raw_caps(PACKED_FORMATS[depth])
-        if not output.get_property("caps").is_equal(caps):
-            output.set_property("caps", caps)
-        return Gst.PadProbeReturn.OK
+        if video is None or video.size <= 0 or video.finfo.flags & self.GstVideo.VideoFormatFlags.TILED:
+            message = "The decoder did not expose a linear video layout for SHM."
+        else:
+            fmt = video.finfo
+            depth = max(fmt.depth[:fmt.n_components], default=0)
+            chroma = self.encoded_chroma
+            chroma_reduced = chroma is not None and (
+                fmt.n_components < 3 or fmt.w_sub[1] > chroma[0] or fmt.h_sub[1] > chroma[1])
+            if depth >= self.encoded_depth and not chroma_reduced:
+                return Gst.PadProbeReturn.OK
+            message = "The decoder reduced the source bit depth or chroma sampling."
+        if self.hardware:
+            self.decoder_rejected = True
+        else:
+            self.pad_error = WorkerDiagnostic("unsupported_format", message)
+        return Gst.PadProbeReturn.DROP
 
     def audio_chain(self):
         """Decode each AAC track to interleaved float PCM at its native rate and layout."""
@@ -274,7 +273,7 @@ class Worker(NodeWorker):
         structure = caps.get_structure(0)
         self.encoded_depth = max((structure.get_value(key) for key in ("bit-depth-luma", "bit-depth-chroma")
                                   if structure.has_field(key)), default=0)
-        self.encoded_422 = structure.get_string("chroma-format") == "4:2:2"
+        self.encoded_chroma = CHROMA_SUBSAMPLING.get(structure.get_string("chroma-format"))
         if self.hardware and not decoder_sink.query_accept_caps(caps):
             self.decoder_rejected = True
             return Gst.PadProbeReturn.DROP
@@ -412,7 +411,7 @@ class Worker(NodeWorker):
             await asyncio.sleep(0.002)
 
     async def ingest(self, endpoint, sample, now):
-        """Copy one decoded sample on the container's common running-time clock."""
+        """Timestamp one decoded sample on the container's common running-time clock."""
         Gst = self.Gst
         buffer, caps = sample.get_buffer(), sample.get_caps()
         if self.matroska:
@@ -455,7 +454,8 @@ class Worker(NodeWorker):
             self.discontinuous.add(endpoint)
             return True
         flags = sum(shared for bit, shared in self.flags if int(buffer.get_flags()) & bit) if is_video else 0
-        payload = self.video_payload(buffer) if is_video else None
+        # Pair video by timestamp before mapping its decoded memory for SHM.
+        payload = b"" if is_video else None
         frame = from_gst_buffer(Gst, buffer, segment, video_flags=flags, payload=payload, duration=duration)
         old = self.last_end.get(endpoint)
         if old is not None:
@@ -469,40 +469,58 @@ class Worker(NodeWorker):
                 self.discontinuous.add(endpoint)
         self.last_end[endpoint] = (frame.pts, frame.pts + frame.duration)
         self.last_sample[endpoint] = now
+        video_sample = sample if is_video else None
         if self.generation is None:
-            self.frames[endpoint] = frame
+            self.frames[endpoint] = (frame, video_sample)
         else:
-            self.write(endpoint, frame)
+            self.write(endpoint, frame, video_sample)
         return True
 
-    def video_payload(self, buffer):
-        """Normalize padded UYVY or v210 rows to the canonical SHM layout."""
+    def canonical_video_buffer(self, buffer):
+        """Repack decoder-specific plane offsets and strides without changing pixels."""
+        Gst = self.Gst
         info = self.video_info
         meta = self.GstVideo.buffer_get_video_meta(buffer)
-        if meta is None or (meta.offset[0] == 0 and meta.stride[0] == info.stride[0]):
-            if buffer.get_size() == info.size:
-                return None
-            if meta is None:
-                raise WorkerDiagnostic("unsupported_format", "SRT video has no canonical stride metadata.")
-        rows = (info.height + 1) // 2 if info.interlace_mode == self.GstVideo.VideoInterlaceMode.ALTERNATE else info.height
-        offset, stride, target = meta.offset[0], meta.stride[0], info.stride[0]
-        row_bytes = ((info.width + 5) // 6) * 16 if info.finfo.name == "v210" else ((info.width + 1) // 2) * 4
-        if (meta.n_planes != 1 or min(stride, target) < row_bytes or offset < 0
-                or offset + stride * (rows - 1) + row_bytes > buffer.get_size() or target * rows > info.size):
-            raise WorkerDiagnostic("unsupported_format", "Invalid decoded SRT video stride.")
-        payload = bytearray(info.size)
-        with buffer.map(self.Gst.MapFlags.READ) as mapped:
-            for row in range(rows):
-                start, end = offset + row * stride, row * target
-                payload[end:end + row_bytes] = mapped.data[start:start + row_bytes]
-        return bytes(payload)
+        size = buffer.get_size()
+        if meta is None:
+            if size == info.size:
+                return buffer
+            raise WorkerDiagnostic("unsupported_format", "SRT video has no canonical layout or plane metadata.")
+
+        planes = info.finfo.n_planes
+        if (meta.n_planes != planes or meta.format != info.finfo.format
+                or meta.width < info.width or meta.height < info.height):
+            raise WorkerDiagnostic("unsupported_format", "SRT video plane metadata differs from the negotiated format.")
+        if (size == info.size and meta.offset[:planes] == info.offset[:planes]
+                and meta.stride[:planes] == info.stride[:planes]):
+            return buffer
+
+        canonical = Gst.Buffer.new_allocate(None, info.size, None)
+        if canonical is None:
+            raise WorkerDiagnostic("pipeline_error", "Cannot allocate a canonical SRT video frame.")
+        canonical.memset(0, 0, info.size)
+        ok, source = self.GstVideo.VideoFrame.map(info, buffer, Gst.MapFlags.READ)
+        if not ok:
+            raise WorkerDiagnostic("unsupported_format", "Cannot map decoded SRT video planes.")
+        try:
+            ok, target = self.GstVideo.VideoFrame.map(info, canonical, Gst.MapFlags.WRITE)
+            if not ok:
+                raise WorkerDiagnostic("pipeline_error", "Cannot map canonical SRT video planes.")
+            try:
+                if not target.copy(source):
+                    raise WorkerDiagnostic("unsupported_format", "Cannot copy decoded SRT video planes.")
+            finally:
+                target.unmap()
+        finally:
+            source.unmap()
+        return canonical
 
     async def open_generation(self, now):
         """Publish only a coherent video frame and all selected AAC tracks."""
         if (self.generation is not None or not self.program_ready or "video" not in self.frames
                 or self.frames.keys() != self.sinks.keys()):
             return
-        times = [frame.pts for frame in self.frames.values()]
+        times = [frame.pts for frame, _ in self.frames.values()]
         if max(times) - min(times) > MAX_START_SKEW or any(now - seen > self.signal_timeout for seen in self.last_sample.values()):
             return
         video = self.streams["video"][1]
@@ -514,9 +532,8 @@ class Worker(NodeWorker):
             raise WorkerDiagnostic("unsupported_format", "The decoded SRT program exceeds the SHM allocation limit.")
         buffers = {"video": (video_slots, size), **{item["endpoint_id"]: AUDIO_RING for item in audio}}
         self.generation = self.context.create_shm_generation("out", video=video, audio=audio, buffers=buffers)
-        for endpoint, frame in self.frames.items():
-            self.write(endpoint, frame)
-        self.frames.clear()
+        for endpoint in tuple(self.frames):
+            self.write(endpoint, *self.frames.pop(endpoint))
         await self.generation.publish()
         self.metrics["generation"] = self.generation.generation
         self.metrics["video_shm_format"] = video["format"]
@@ -526,7 +543,16 @@ class Worker(NodeWorker):
         status.update(state="running", metrics=dict(self.metrics))
         await self.context.publish_status(status)
 
-    def write(self, endpoint, frame):
+    def write(self, endpoint, frame, video_sample):
+        """Borrow video bytes for the synchronous SHM write and keep PCM unchanged."""
+        if video_sample is None:
+            self.commit_frame(endpoint, frame)
+            return
+        buffer = self.canonical_video_buffer(video_sample.get_buffer())
+        with buffer.map(self.Gst.MapFlags.READ) as mapping:
+            self.commit_frame(endpoint, replace(frame, data=mapping.data))
+
+    def commit_frame(self, endpoint, frame):
         """Commit one SHM sample without blocking on other nodes' readers."""
         if endpoint in self.discontinuous:
             frame = replace(frame, flags=frame.flags | DISCONT)
@@ -556,6 +582,7 @@ class Worker(NodeWorker):
     def close_pipeline(self):
         """Stop the decoder and release its GStreamer branch references."""
         if self.pipeline is not None:
+            self.frames.clear()
             self.pipeline.set_state(self.Gst.State.NULL)
             self.pipeline = None
             self.sinks.clear()

@@ -155,6 +155,44 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         finally:
             worker.pipeline.set_state(Gst.State.NULL)
 
+    def test_srt_input_preserves_native_planar_video_with_padded_strides(self):
+        """Copy the native luma and chroma planes into a canonical SHM sample."""
+        from converter.node_sdk.gst_shm import gst
+
+        worker = load_worker(ROOT, "srt-input")(self.context)
+        Gst = worker.Gst = gst()
+        import gi
+
+        gi.require_version("GstVideo", "1.0")
+        from gi.repository import GstVideo
+
+        worker.GstVideo = GstVideo
+        for fmt, planes in (("NV12", (4, 4)), ("I420", (4, 2, 2)), ("P010_10LE", (8, 8))):
+            with self.subTest(format=fmt):
+                caps = Gst.Caps.from_string(f"video/x-raw,format={fmt},width=4,height=4,framerate=50/1")
+                info = worker.video_info = GstVideo.VideoInfo.new_from_caps(caps)
+                packed = Gst.Buffer.new_allocate(None, info.size, None)
+                self.assertIs(worker.canonical_video_buffer(packed), packed)
+
+                offsets = [4, 96, 143, 0]
+                strides = [16, 16, 16, 0]
+                padded = bytearray([255] * 192)
+                expected = bytearray(info.size)
+                for plane, width in enumerate(planes):
+                    for row in range(4 if plane == 0 else 2):
+                        data = bytes(range(32 * plane + width * row, 32 * plane + width * (row + 1)))
+                        source = offsets[plane] + row * strides[plane]
+                        target = info.offset[plane] + row * info.stride[plane]
+                        padded[source:source + width] = data
+                        expected[target:target + width] = data
+                buffer = Gst.Buffer.new_allocate(None, len(padded), None)
+                buffer.fill(0, bytes(padded))
+                meta = GstVideo.buffer_add_video_meta_full(
+                    buffer, GstVideo.VideoFrameFlags.NONE, info.finfo.format, 4, 4, len(planes), offsets, strides)
+                self.assertIsNotNone(meta)
+                canonical = worker.canonical_video_buffer(buffer)
+                self.assertEqual(canonical.extract_dup(0, canonical.get_size()), bytes(expected))
+
     async def test_live_media_withdrawal_has_a_correlated_request(self):
         """Withdraw a published generation while the worker is still running."""
         generation = SimpleNamespace(
