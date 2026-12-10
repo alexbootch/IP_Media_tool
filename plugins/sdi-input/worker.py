@@ -7,7 +7,7 @@ from converter.node_sdk import DISCONT, NodeWorker, WorkerDiagnostic
 from converter.node_sdk.av_markers import Markers
 from converter.node_sdk.gst_pipeline import check_bus, decklink_id, link_chain, make, play, set_enum
 from converter.node_sdk.gst_shm import describe_caps, from_gst_buffer, gst, validate_caps, video_flag_map
-from converter.node_sdk.shm import MAX_BYTES, ring_size
+from converter.node_sdk.shm import MAX_BYTES, PackedRows, ring_size
 
 
 VIDEO_FORMATS = {"UYVY", "v210", "ARGB", "BGRA", "r210"}
@@ -91,15 +91,17 @@ class Worker(NodeWorker):
             await self.reset()
         self.caps[endpoint] = caps
         self.last_sample[endpoint] = now
-        payload, flags = None, 0
+        video_sample, flags = None, 0
         if endpoint == "video":
             if previous is None or not previous.is_equal(caps):
                 self.video_info = self.GstVideo.VideoInfo.new_from_caps(caps)
                 if self.video_info is None or caps.get_structure(0).get_string("format") not in VIDEO_FORMATS:
                     raise WorkerDiagnostic("unsupported_format", "Unsupported packed DeckLink capture format.")
-            payload = self.video_payload(buffer)
+            video_sample = sample
             native = int(buffer.get_flags())
             flags = sum(shared for bit, shared in self.flags if native & bit)
+        # Keep the video sample alive while pairing A/V, and map it only when writing.
+        payload = b"" if video_sample is not None else None
         frame = from_gst_buffer(self.Gst, buffer, sample.get_segment(), video_flags=flags, payload=payload)
         previous_timing = self.last_timing.get(endpoint)
         if previous_timing is not None:
@@ -113,42 +115,38 @@ class Worker(NodeWorker):
                 frame = replace(frame, flags=frame.flags | DISCONT)
         self.last_timing[endpoint] = (frame.pts, frame.duration)
         if self.generation is not None:
-            self.write(endpoint, frame)
+            self.write(endpoint, frame, video_sample)
             return
-        self.frames[endpoint] = frame
+        self.frames[endpoint] = (frame, video_sample)
         if len(self.frames) != len(self.sinks):
             return
         if max(self.last_sample.values()) - min(self.last_sample.values()) > SIGNAL_TIMEOUT:
             return
-        if abs(self.frames["video"].pts - self.frames["audio"].pts) > 250_000_000:
+        if abs(self.frames["video"][0].pts - self.frames["audio"][0].pts) > 250_000_000:
             return
         await self.open_generation()
 
-    def video_payload(self, buffer):
-        """Strip device-specific row padding only when the packed layout differs."""
+    def video_payload(self, buffer, data):
+        """Describe the mapped bytes or the rows to write when the layout differs."""
         info = self.video_info
         meta = self.GstVideo.buffer_get_video_meta(buffer)
         if meta is None:
-            if buffer.get_size() != info.size:
+            if len(data) != info.size:
                 raise WorkerDiagnostic("unsupported_format", "DeckLink frame has no canonical layout or stride metadata.")
-            return None
+            return data
+        if meta.n_planes != 1:
+            raise WorkerDiagnostic("unsupported_format", "DeckLink capture requires one packed video plane.")
         stride, offset = meta.stride[0], meta.offset[0]
         target_stride = info.stride[0]
-        if stride == target_stride and offset == 0 and buffer.get_size() == info.size:
-            return None
+        if stride == target_stride and offset == 0 and len(data) == info.size:
+            return data
         # v210 packs six pixels in 16 bytes and a canonical row can include padding.
         name = info.finfo.name
         row_bytes = ((info.width + 5) // 6) * 16 if name == "v210" else info.width * (2 if name == "UYVY" else 4)
-        if (meta.n_planes != 1 or offset < 0 or min(stride, target_stride) < row_bytes
-                or offset + stride * (info.height - 1) + row_bytes > buffer.get_size()
-                or target_stride * info.height > info.size):
-            raise WorkerDiagnostic("unsupported_format", "Unsupported DeckLink frame stride.")
-        image = bytearray(info.size)
-        with buffer.map(self.Gst.MapFlags.READ) as mapping:
-            for row in range(info.height):
-                start, target = offset + row * stride, row * target_stride
-                image[target:target + row_bytes] = mapping.data[start:start + row_bytes]
-        return bytes(image)
+        try:
+            return PackedRows(data, offset, stride, target_stride, row_bytes, info.height, info.size)
+        except ValueError as error:
+            raise WorkerDiagnostic("unsupported_format", "Unsupported DeckLink frame stride.") from error
 
     async def open_generation(self):
         """Write the first pair before advertising the new, bounded SHM allocation."""
@@ -159,16 +157,24 @@ class Worker(NodeWorker):
         video_slots = min(8, (MAX_BYTES - ring_size(*audio_dimensions) - 64) // (size + 64))
         self.generation = self.context.create_shm_generation(
             "out", video=video, audio=[audio], buffers={"video": (video_slots, size), "audio": audio_dimensions})
-        for endpoint, frame in self.frames.items():
-            self.write(endpoint, frame)
-        self.frames.clear()
+        for endpoint in tuple(self.frames):
+            self.write(endpoint, *self.frames.pop(endpoint))
         if self.measure_av:
             self.markers = Markers(video, audio, self.video_info.stride[0])
         await self.generation.publish()
         self.metrics.update(generation=self.generation.generation, video_caps=video["caps"], audio_caps=audio["caps"])
         await self.context.set_state("running")
 
-    def write(self, endpoint, frame):
+    def write(self, endpoint, frame, video_sample):
+        """Keep a captured video buffer mapped only while committing and observing it."""
+        if video_sample is None:
+            self.commit_frame(endpoint, frame)
+            return
+        buffer = video_sample.get_buffer()
+        with buffer.map(self.Gst.MapFlags.READ) as mapping:
+            self.commit_frame(endpoint, replace(frame, data=self.video_payload(buffer, mapping.data)))
+
+    def commit_frame(self, endpoint, frame):
         """Count nonblocking SHM drops and mark the next committed sample discontinuous."""
         if endpoint in self.discontinuous:
             frame = replace(frame, flags=frame.flags | DISCONT)
@@ -214,6 +220,8 @@ class Worker(NodeWorker):
             self.task.cancel()
             await asyncio.gather(self.task, return_exceptions=True)
             self.task = None
+        if hasattr(self, "frames"):
+            self.frames.clear()
         if getattr(self, "pipeline", None) is not None:
             self.pipeline.set_state(self.Gst.State.NULL)
             self.pipeline = None

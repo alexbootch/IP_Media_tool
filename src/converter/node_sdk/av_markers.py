@@ -3,7 +3,7 @@
 from collections import deque
 from struct import unpack_from
 
-from converter.node_sdk.shm import DISCONT
+from converter.node_sdk.shm import DISCONT, PackedRows
 
 
 MATCH_NS = 250_000_000
@@ -49,7 +49,10 @@ class Markers:
     def video_is_bright(self, data):
         """Detect a black-to-white transition at the center of a packed frame."""
         x, y = self.width // 2, self.height // 2
-        row = self.stride * y
+        if isinstance(data, PackedRows):
+            data, row = data.row(y), 0
+        else:
+            row = self.stride * y
         if self.format == "UYVY":
             return data[row + x * 2 + 1] >= 128
         if self.format == "BGRA":

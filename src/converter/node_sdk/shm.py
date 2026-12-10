@@ -36,10 +36,54 @@ KNOWN_FLAGS = DISCONT | GAP | TOP_FIELD_FIRST | REPEAT_FIRST_FIELD | ONE_FIELD |
 
 
 @dataclass(frozen=True, slots=True)
-class MediaFrame:
-    """A detached raw sample with producer running-time timestamps (ns)."""
+class PackedRows:
+    """Borrow packed video rows from a mapped buffer until the SHM write returns."""
 
-    data: bytes
+    data: memoryview
+    offset: int
+    source_stride: int
+    target_stride: int
+    row_bytes: int
+    height: int
+    size: int
+
+    def __post_init__(self):
+        """Check source and canonical bounds before any SHM slot can be modified."""
+        last = self.offset + (self.height - 1) * self.source_stride
+        if (self.height <= 0 or self.row_bytes <= 0
+                or min(abs(self.source_stride), self.target_stride) < self.row_bytes
+                or min(self.offset, last) < 0 or max(self.offset, last) + self.row_bytes > len(self.data)
+                or self.target_stride * self.height > self.size):
+            raise ValueError("Invalid packed video row layout")
+
+    def __len__(self):
+        """Report the number of bytes committed in the canonical layout."""
+        return self.size
+
+    def row(self, index):
+        """Borrow a view of one source row without the device padding."""
+        start = self.offset + index * self.source_stride
+        return self.data[start:start + self.row_bytes]
+
+    def copy_into(self, mapping, start):
+        """Copy rows into a locked slot and clear padding from earlier writes."""
+        padding = bytes(self.target_stride - self.row_bytes)
+        for index in range(self.height):
+            end = start + self.row_bytes
+            mapping[start:end] = self.row(index)
+            start += self.target_stride
+            if padding:
+                mapping[end:start] = padding
+        tail = self.size - self.target_stride * self.height
+        if tail:
+            mapping[start:start + tail] = bytes(tail)
+
+
+@dataclass(frozen=True, slots=True)
+class MediaFrame:
+    """A raw sample with producer running-time timestamps (ns)."""
+
+    data: bytes | memoryview | PackedRows
     pts: int
     duration: int
     dts: int = -1
@@ -115,7 +159,9 @@ class Ring:
         """Commit one sample without waiting for readers of any slot."""
         if not self.writable or self.mapping is None:
             raise ValueError("SHM writer is closed or read-only")
-        if not 0 < len(frame.data) <= self.slot_bytes or frame.pts < 0 or frame.duration <= 0 or frame.dts < -1 or frame.flags & ~KNOWN_FLAGS:
+        data = frame.data
+        size = len(data)
+        if not 0 < size <= self.slot_bytes or frame.pts < 0 or frame.duration <= 0 or frame.dts < -1 or frame.flags & ~KNOWN_FLAGS:
             raise ValueError("Invalid SHM frame")
         sequence = self.cursor + 1
         offset = self._offset(sequence)
@@ -125,8 +171,11 @@ class Ring:
         try:
             start = offset + SLOT.size
             flags = frame.flags | (DISCONT if self.dropped else 0)
-            self.mapping[start:start + len(frame.data)] = frame.data
-            SLOT.pack_into(self.mapping, offset, sequence, frame.pts, frame.dts, frame.duration, flags, len(frame.data))
+            if isinstance(data, PackedRows):
+                data.copy_into(self.mapping, start)
+            else:
+                self.mapping[start:start + size] = data
+            SLOT.pack_into(self.mapping, offset, sequence, frame.pts, frame.dts, frame.duration, flags, size)
             # Readers fetch the committed sequence with pread, independently of slot copies.
             if os.pwrite(self.fd, SEQUENCE.pack(sequence), SEQUENCE_OFFSET) != SEQUENCE.size:
                 raise ConfigError("transport_error", "Incomplete SHM sequence commit.")
