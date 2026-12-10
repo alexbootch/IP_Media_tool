@@ -27,8 +27,14 @@ const PROFILES = {
     ["main-444", "Main 4:4:4", ["Y444"]], ["main-444-10", "Main 4:4:4 10", ["Y444_10LE"]],
   ],
 };
-const RATE_MODES = [["bitrate", "Цільовий бітрейт"], ["cqp", "Постійний квантизатор (CQP)"],
+const RATE_MODES = [["bitrate", "Цільовий бітрейт (ABR)"], ["cbr", "Постійний бітрейт (CBR)"],
+  ["cqp", "Постійний квантизатор (CQP)"],
   ["crf", "Постійна якість (CRF)"]];
+const MUX_MODES = [["variable", "Змінний"], ["auto", "Постійний · автоматично"], ["manual", "Постійний · вручну"]];
+const DEFAULT_MUX_RESERVE_PERCENT = 10;
+const MIN_MUX_RESERVE_KBPS = 250;
+const PCM_PAIR_KBPS = 2700;
+const formatNumber = new Intl.NumberFormat("uk-UA");
 const AUDIO_CODECS = [["aac-mpeg4", "AAC-LC · MPEG-4"], ["aac-mpeg2", "AAC-LC · MPEG-2"],
   ["mp2", "MPEG-1 Layer II"], ["pcm", "PCM · SMPTE 302M"]];
 const MP2_BITRATES = [64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384];
@@ -59,6 +65,15 @@ function serializePair(pair) {
   const valid = Number.isInteger(bitrate) && bitrate >= 64 && bitrate <= 384 &&
     (pair.codec !== "mp2" || MP2_BITRATES.includes(bitrate));
   return { ...pair, bitrate_kbps: pair.codec === "pcm" || (!pair.enabled && !valid) ? 192 : bitrate };
+}
+
+/** Estimate the same MPEG-TS budget that the worker validates before starting. */
+function minimumMuxRate(video, reservePercent, pairs) {
+  const audio = pairs.filter((pair) => pair.enabled).reduce((sum, pair) =>
+    sum + (pair.codec === "pcm" ? PCM_PAIR_KBPS : pair.bitrate_kbps), 0);
+  const payload = video + audio;
+  const reserve = Math.max(MIN_MUX_RESERVE_KBPS, Math.ceil(payload * reservePercent / 100));
+  return Math.ceil((payload + reserve) / 100) * 100;
 }
 
 /** Mount a self-contained SRT sender form and preserve edits across status updates. */
@@ -98,6 +113,20 @@ export function mount(container, { readOnly }) {
   const lowLatency = document.createElement("input");
   lowLatency.type = "checkbox";
   appendField(videoSettings, "Оптимізація енкодера для низької затримки", lowLatency, { readOnly });
+  const mux = document.createElement("fieldset");
+  mux.className = "node-srt-output__mux";
+  const muxTitle = document.createElement("legend");
+  muxTitle.textContent = "Мультиплекс MPEG-TS";
+  mux.append(muxTitle);
+  const muxMode = appendField(mux, "Режим бітрейту мультиплексу", selectField(MUX_MODES, "variable"), { readOnly });
+  const muxTarget = appendField(mux, "Бітрейт MPEG-TS, кбіт/с", numberInput(100, 1000000), { readOnly });
+  const muxReserve = appendField(mux, "Запас MPEG-TS, %", numberInput(5, 100), { readOnly,
+    help: "Запас над сумою бітрейтів відео й увімкнених аудіопар. Мінімальний запас — 250 кбіт/с." });
+  const muxHint = document.createElement("small");
+  muxHint.className = "field-help";
+  muxHint.setAttribute("aria-live", "polite");
+  mux.append(muxHint);
+  fields.append(mux);
   const audio = document.createElement("div");
   audio.className = "node-srt-output__audio";
   const audioTitle = document.createElement("strong");
@@ -136,12 +165,41 @@ export function mount(container, { readOnly }) {
   /** Show only settings that affect the active rate control and profile. */
   function refreshRateFields() {
     bitrate.parentElement.hidden = rateControl.value === "cqp";
-    quantizer.parentElement.hidden = rateControl.value === "bitrate";
-    vbv.parentElement.hidden = codec.value !== "h264" || rateControl.value === "cqp";
+    bitrate.parentElement.firstElementChild.textContent = rateControl.value === "crf"
+      ? "Максимальний бітрейт відео, кбіт/с" : "Бітрейт відео, кбіт/с";
+    quantizer.parentElement.hidden = !["cqp", "crf"].includes(rateControl.value);
+    vbv.parentElement.hidden = codec.value !== "h264" || !["bitrate", "crf"].includes(rateControl.value);
     for (const field of [bitrate, quantizer, vbv]) field.disabled = readOnly || field.parentElement.hidden;
     const noBFrames = lowLatency.checked || BASELINE.has(profile.value);
     frames.disabled = readOnly || noBFrames;
     if (noBFrames) frames.value = 0;
+  }
+
+  /** Show the TS budget and prevent saving a manual rate without room for the streams. */
+  function refreshMux() {
+    const manual = muxMode.value === "manual";
+    const fixed = muxMode.value !== "variable";
+    muxTarget.parentElement.hidden = !manual;
+    muxReserve.parentElement.hidden = !fixed;
+    muxTarget.disabled = readOnly || !manual;
+    muxReserve.disabled = readOnly || !fixed;
+    muxMode.setCustomValidity("");
+    muxTarget.setCustomValidity("");
+    muxHint.textContent = "";
+    if (!fixed) return;
+    if (rateControl.value === "cqp") {
+      muxHint.textContent = "Для постійного MPEG-TS виберіть відеорежим з обмеженням бітрейту.";
+      muxMode.setCustomValidity(muxHint.textContent);
+      return;
+    }
+    if (!bitrate.validity.valid || !muxReserve.validity.valid || !bitrate.value || !muxReserve.value) return;
+    const pairs = drafts.slice(0, pairRows.childElementCount).map(serializePair);
+    if (pairs.some((pair) => pair.enabled && (!Number.isInteger(pair.bitrate_kbps)
+      || pair.bitrate_kbps < 64 || pair.bitrate_kbps > 384))) return;
+    const minimum = minimumMuxRate(Number(bitrate.value), Number(muxReserve.value), pairs);
+    muxHint.textContent = manual ? `Мінімальний бітрейт із запасом — ${formatNumber.format(minimum)} кбіт/с.`
+      : `Розрахований бітрейт MPEG-TS — ${formatNumber.format(minimum)} кбіт/с.`;
+    if (manual && muxTarget.valueAsNumber < minimum) muxTarget.setCustomValidity(muxHint.textContent);
   }
 
   /** Keep separate drafts for the advertised rows, including temporarily hidden ones. */
@@ -152,6 +210,7 @@ export function mount(container, { readOnly }) {
         : `Каналів у джерелі: ${channelCount}${channelCount > MAX_PAIRS * 2 ? ` · доступні перші ${MAX_PAIRS * 2}` : ""}`;
     while (drafts.length < count) drafts.push(defaultPair(drafts.length));
     pairRows.replaceChildren(...drafts.slice(0, count).map(mountPair));
+    refreshMux();
   }
 
   /** Render one PID row with a persistent draft and codec-specific controls. */
@@ -219,6 +278,7 @@ export function mount(container, { readOnly }) {
     if (event.target === codec) refreshVideoModes();
     if ([codec, videoMode, pixelFormat].includes(event.target)) refreshEncoderOptions();
     if ([profile, rateControl, lowLatency].includes(event.target)) refreshRateFields();
+    refreshMux();
   }
 
   fields.addEventListener("input", onEdit);
@@ -230,15 +290,21 @@ export function mount(container, { readOnly }) {
       if (pairs.some((pair) => pair.enabled && pair.codec === "mp2" && !MP2_BITRATES.includes(pair.bitrate_kbps))) {
         throw new Error(`Доступні бітрейти MPEG-1 Layer II: ${MP2_BITRATES.join(", ")} кбіт/с.`);
       }
+      refreshMux();
+      if (muxMode.validationMessage || muxTarget.validationMessage) {
+        throw new Error(muxMode.validationMessage || muxTarget.validationMessage);
+      }
       const settings = { mode: mode.value, address: address.value.trim(), port: Number(port.value),
         latency_ms: Number(latency.value), stream_id: streamId.value, video_codec: codec.value,
         video_mode: videoMode.value, pixel_format: pixelFormat.value, video_profile: profile.value,
         rate_control: rateControl.value, gop_frames: Number(gop.value), speed_preset: preset.value,
         b_frames: Number(frames.value),
-        low_latency: lowLatency.checked, audio_pairs: pairs };
+        low_latency: lowLatency.checked, audio_pairs: pairs, mux_rate_mode: muxMode.value };
       if (rateControl.value !== "cqp") settings.bitrate_kbps = Number(bitrate.value);
-      if (rateControl.value !== "bitrate") settings.quantizer = Number(quantizer.value);
-      if (codec.value === "h264" && rateControl.value !== "cqp") settings.vbv_buffer_ms = Number(vbv.value);
+      if (!quantizer.parentElement.hidden) settings.quantizer = Number(quantizer.value);
+      if (!vbv.parentElement.hidden) settings.vbv_buffer_ms = Number(vbv.value);
+      if (muxMode.value !== "variable") settings.mux_reserve_percent = Number(muxReserve.value);
+      if (muxMode.value === "manual") settings.mux_bitrate_kbps = Number(muxTarget.value);
       return settings;
     },
     /** Load the persisted configuration before the operator starts editing it. */
@@ -255,6 +321,9 @@ export function mount(container, { readOnly }) {
       pixelFormat.value = settings.pixel_format ?? "auto";
       refreshEncoderOptions(settings.video_profile ?? "auto", settings.rate_control ?? "bitrate");
       bitrate.value = settings.bitrate_kbps ?? 6000;
+      muxMode.value = settings.mux_rate_mode ?? "variable";
+      muxTarget.value = settings.mux_bitrate_kbps ?? 7000;
+      muxReserve.value = settings.mux_reserve_percent ?? DEFAULT_MUX_RESERVE_PERCENT;
       quantizer.value = settings.quantizer ?? 23;
       vbv.value = settings.vbv_buffer_ms ?? 600;
       frames.value = settings.b_frames ?? 0;

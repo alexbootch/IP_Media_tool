@@ -193,6 +193,44 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 canonical = worker.canonical_video_buffer(buffer)
                 self.assertEqual(canonical.extract_dup(0, canonical.get_size()), bytes(expected))
 
+    def test_srt_output_mpegts_budget_includes_enabled_pairs_and_headroom(self):
+        """Allow legacy variable TS and validate automatic and manual TS bitrate budgets."""
+        worker = load_worker(ROOT, "srt-output")
+        mux_bitrate = sys.modules[f"{worker.__module__}.mux"].mux_bitrate
+        settings = {"bitrate_kbps": 6000, "rate_control": "cbr", "audio_pairs": [
+            {"enabled": True, "codec": "aac-mpeg4", "bitrate_kbps": 192},
+            {"enabled": False, "codec": "pcm"},
+        ]}
+        self.assertEqual(mux_bitrate(settings), (0, 0))
+        settings["mux_rate_mode"] = "auto"
+        self.assertEqual(mux_bitrate(settings), (6900, 6900))
+        settings["audio_pairs"][1]["enabled"] = True
+        self.assertEqual(mux_bitrate(settings), (9800, 9800))
+        settings.update(mux_rate_mode="manual", mux_bitrate_kbps=9700)
+        with self.assertRaisesRegex(WorkerDiagnostic, "9800"):
+            mux_bitrate(settings)
+        settings["mux_bitrate_kbps"] = 10000
+        self.assertEqual(mux_bitrate(settings), (10000, 9800))
+        settings["rate_control"] = "cqp"
+        with self.assertRaises(WorkerDiagnostic):
+            mux_bitrate(settings)
+
+    def test_srt_output_x265_cbr_sets_vbv_from_target(self):
+        """Keep x265 frame options alongside automatic CBR or fixed mux VBV settings."""
+        worker = load_worker(ROOT, "srt-output")
+        video = sys.modules[f"{worker.__module__}.video"]
+        encoder = Mock()
+        settings = {"bitrate_kbps": 8000, "b_frames": 0, "rate_control": "cbr"}
+        with patch.object(video, "set_enum"):
+            video.configure_encoder(Mock(), encoder, "h265", settings, False)
+            encoder.set_property.assert_called_once_with(
+                "option-string", "bframes=0:vbv-maxrate=8000:vbv-bufsize=8000:strict-cbr=1:hrd=1")
+            encoder.reset_mock()
+            settings.update(rate_control="bitrate", mux_rate_mode="auto")
+            video.configure_encoder(Mock(), encoder, "h265", settings, False)
+            encoder.set_property.assert_called_once_with(
+                "option-string", "bframes=0:vbv-maxrate=8000:vbv-bufsize=8000")
+
     async def test_live_media_withdrawal_has_a_correlated_request(self):
         """Withdraw a published generation while the worker is still running."""
         generation = SimpleNamespace(

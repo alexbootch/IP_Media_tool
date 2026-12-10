@@ -674,9 +674,12 @@ export function initializeGraph({ request, role, notify }) {
         if (reason) rows.push(["Причина переходу на CPU", reason]);
       }
       if (detail.status?.node_type === "srt-output") {
-        const { srt_audio_pairs: pairs, srt_silent_channels: silence, srt_bytes_sent: sent } = detail.status.metrics;
+        const { srt_audio_pairs: pairs, srt_silent_channels: silence, srt_bytes_sent: sent,
+          mpegts_bitrate_kbps: muxRate, mpegts_minimum_kbps: muxMinimum } = detail.status.metrics;
         if (Number.isInteger(pairs)) rows.push(["Аудіопари в MPEG-TS", sessionNumber.format(pairs)]);
         if (silence) rows.push(["Аудіоканали з тишею", sessionNumber.format(silence)]);
+        if (muxRate) rows.push(["Цільовий бітрейт MPEG-TS", `${sessionNumber.format(muxRate)} кбіт/с`]);
+        if (muxMinimum) rows.push(["Мінімальний бітрейт MPEG-TS із запасом", `${sessionNumber.format(muxMinimum)} кбіт/с`]);
         if (Number.isFinite(sent)) rows.push(["Передано через SRT", formatBytes(sent)]);
       }
       const delay = detail.status?.metrics?.playout_delay_ms;

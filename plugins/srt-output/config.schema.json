@@ -19,12 +19,15 @@
       "enum": ["auto", "constrained-baseline", "baseline", "main", "high", "high-10", "high-4:2:2", "high-4:4:4", "main-10", "main-422-10", "main-444", "main-444-10"],
       "default": "auto"
     },
-    "rate_control": { "enum": ["bitrate", "cqp", "crf"], "default": "bitrate" },
+    "rate_control": { "enum": ["bitrate", "cbr", "cqp", "crf"], "default": "bitrate" },
     "quantizer": { "type": "integer", "minimum": 1, "maximum": 50, "default": 23 },
     "vbv_buffer_ms": { "type": "integer", "minimum": 0, "maximum": 10000, "default": 600 },
     "low_latency": { "type": "boolean", "default": true },
     "b_frames": { "type": "integer", "minimum": 0, "maximum": 16, "default": 0 },
     "bitrate_kbps": { "type": "integer", "minimum": 100, "maximum": 100000, "default": 6000 },
+    "mux_rate_mode": { "enum": ["variable", "auto", "manual"], "default": "variable" },
+    "mux_bitrate_kbps": { "type": "integer", "minimum": 100, "maximum": 1000000 },
+    "mux_reserve_percent": { "type": "integer", "minimum": 5, "maximum": 100, "default": 10 },
     "gop_frames": { "type": "integer", "minimum": 1, "maximum": 600, "default": 50 },
     "speed_preset": { "enum": ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow", "placebo"], "default": "veryfast" },
     "audio_pairs": {
@@ -41,12 +44,20 @@
       "then": { "properties": {
         "video_mode": { "not": { "enum": ["1080i50", "1080i5994", "1080i60"] } },
         "video_profile": { "enum": ["auto", "main", "main-10", "main-422-10", "main-444", "main-444-10"] },
-        "rate_control": { "enum": ["bitrate", "cqp"] },
+        "rate_control": { "enum": ["bitrate", "cbr", "cqp"] },
         "vbv_buffer_ms": false
       } },
       "else": { "properties": {
         "video_profile": { "enum": ["auto", "constrained-baseline", "baseline", "main", "high", "high-10", "high-4:2:2", "high-4:4:4"] }
       } }
+    },
+    {
+      "if": { "required": ["mux_rate_mode"], "properties": { "mux_rate_mode": { "const": "manual" } } },
+      "then": { "required": ["mux_bitrate_kbps"] }
+    },
+    {
+      "if": { "required": ["mux_rate_mode"], "properties": { "mux_rate_mode": { "enum": ["auto", "manual"] } } },
+      "then": { "properties": { "rate_control": { "not": { "const": "cqp" } } } }
     },
     {
       "if": { "required": ["video_profile"], "properties": { "video_profile": { "enum": ["baseline", "constrained-baseline"] } } },

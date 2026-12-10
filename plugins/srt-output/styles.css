@@ -5,6 +5,7 @@
 }
 
 [data-node-type="srt-output"] .node-srt-output__pair,
+[data-node-type="srt-output"] .node-srt-output__mux,
 [data-node-type="srt-output"] .node-srt-output__encoder {
   display: grid;
   min-inline-size: 0;

@@ -66,24 +66,39 @@ def configure_encoder(Gst, encoder, codec, settings, interlaced):
         Gst.util_set_object_arg(encoder, "tune", "zerolatency")
     rate_control = settings.get("rate_control", "bitrate")
     quantizer = settings.get("quantizer", 23)
+    fixed_mux = settings.get("mux_rate_mode", "variable") != "variable"
     if codec == "h264":
         encoder.set_property("interlaced", interlaced)
         encoder.set_property("bframes", b_frames)
-        set_enum(encoder, "pass", {"bitrate": "cbr", "cqp": "quant", "crf": "qual"}[rate_control])
-        if rate_control != "bitrate":
+        set_enum(encoder, "pass", {"bitrate": "cbr", "cbr": "cbr", "cqp": "quant", "crf": "qual"}[rate_control])
+        if rate_control in {"cqp", "crf"}:
             encoder.set_property("quantizer", quantizer)
-        if rate_control != "cqp" and "vbv_buffer_ms" in settings:
-            encoder.set_property("vbv-buf-capacity", settings["vbv_buffer_ms"])
+        if rate_control == "cbr":
+            encoder.set_property("vbv-buf-capacity", 1000)
+            set_enum(encoder, "nal-hrd", "cbr")
+        elif rate_control != "cqp":
+            vbv = settings.get("vbv_buffer_ms")
+            if fixed_mux and not vbv:
+                vbv = 600
+            if vbv is not None:
+                encoder.set_property("vbv-buf-capacity", vbv)
         return
     if rate_control == "crf":
-        raise WorkerDiagnostic("invalid_config", "The installed x265enc supports bitrate and CQP modes.")
+        raise WorkerDiagnostic("invalid_config", "The x265 configuration supports ABR, CBR and CQP modes.")
     if rate_control == "cqp":
         encoder.set_property("qp", quantizer)
+    options = []
     if "b_frames" in settings:
-        options = f"bframes={b_frames}"
+        options.append(f"bframes={b_frames}")
         if b_frames >= X265_LOOKAHEAD[preset]:
-            options += f":rc-lookahead={b_frames + 1}"
-        encoder.set_property("option-string", options)
+            options.append(f"rc-lookahead={b_frames + 1}")
+    if rate_control == "cbr" or (fixed_mux and rate_control == "bitrate"):
+        bitrate = settings.get("bitrate_kbps", 6000)
+        options.extend((f"vbv-maxrate={bitrate}", f"vbv-bufsize={bitrate}"))
+        if rate_control == "cbr":
+            options.extend(("strict-cbr=1", "hrd=1"))
+    if options:
+        encoder.set_property("option-string", ":".join(options))
 
 
 def preferred_formats(fmt, constraints):

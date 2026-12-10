@@ -11,6 +11,7 @@ from converter.node_sdk.gst_shm import gst, to_gst_buffer, video_flag_map
 from converter.node_sdk.shm import INTERLACED, TOP_FIELD_FIRST
 
 from .audio import add_audio, queue, select_pcm
+from .mux import mux_bitrate
 from .video import build_video
 
 
@@ -41,6 +42,7 @@ class Worker(NodeWorker):
             stream_id = settings.get("stream_id", "")
             if (stream_id and not stream_id.isprintable()) or len(stream_id.encode("utf-8")) > 512:
                 raise WorkerDiagnostic("invalid_config", "Stream ID must be printable and at most 512 UTF-8 bytes.")
+            mux_bitrate(settings)
         except WorkerDiagnostic as error:
             return [{"code": error.code, "path": "settings", "message": str(error), "severity": "error"}]
         return []
@@ -69,7 +71,7 @@ class Worker(NodeWorker):
     async def on_contract(self, local_port_id, contract):
         """Switch to the new source generation or release media on withdrawal."""
         await self.close_media()
-        for key in ("generation", "srt_audio_pairs", "srt_silent_channels"):
+        for key in ("generation", "srt_audio_pairs", "srt_silent_channels", "mpegts_bitrate_kbps", "mpegts_minimum_kbps"):
             self.metrics.pop(key, None)
         await self.context.set_state("waiting_source")
         if contract is not None:
@@ -141,9 +143,12 @@ class Worker(NodeWorker):
     def build_pipeline(self, video, tracks):
         """Construct both media branches and the bounded network egress."""
         Gst = self.Gst
+        target, minimum = mux_bitrate(self.settings)
         self.pipeline = Gst.Pipeline.new("srt-playout")
         self.sink = self.make_sink()
-        mux = make(Gst, "mpegtsmux", alignment=7)
+        mux = make(Gst, "mpegtsmux", alignment=7, bitrate=target * 1000)
+        if target:
+            self.metrics.update(mpegts_bitrate_kbps=target, mpegts_minimum_kbps=minimum)
         network_queue = make(Gst, "queue", max_size_time=250_000_000,
                              max_size_bytes=2_097_152, max_size_buffers=512)
         # Reframe the TS in 1316-byte buffers and keep PAT/PMT in-band.
