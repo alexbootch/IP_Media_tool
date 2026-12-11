@@ -113,6 +113,9 @@ export function mount(container, { readOnly }) {
   const lowLatency = document.createElement("input");
   lowLatency.type = "checkbox";
   appendField(videoSettings, "Оптимізація енкодера для низької затримки", lowLatency, { readOnly });
+  const frameThreads = appendField(videoSettings, "Кадрів у роботі x265 (frame-threads)",
+    selectField([[1, "1"], [2, "2"], [3, "3"]], 1), { readOnly,
+      help: "Більше кадрів можна кодувати паралельно. Це підвищує пропускну здатність і може додати затримку." });
   const mux = document.createElement("fieldset");
   mux.className = "node-srt-output__mux";
   const muxTitle = document.createElement("legend");
@@ -173,6 +176,8 @@ export function mount(container, { readOnly }) {
     const noBFrames = lowLatency.checked || BASELINE.has(profile.value);
     frames.disabled = readOnly || noBFrames;
     if (noBFrames) frames.value = 0;
+    frameThreads.parentElement.hidden = codec.value !== "h265";
+    frameThreads.disabled = readOnly || frameThreads.parentElement.hidden;
   }
 
   /** Show the TS budget and prevent saving a manual rate without room for the streams. */
@@ -301,6 +306,7 @@ export function mount(container, { readOnly }) {
         b_frames: Number(frames.value),
         low_latency: lowLatency.checked, audio_pairs: pairs, mux_rate_mode: muxMode.value };
       if (rateControl.value !== "cqp") settings.bitrate_kbps = Number(bitrate.value);
+      if (codec.value === "h265") settings.frame_threads = Number(frameThreads.value);
       if (!quantizer.parentElement.hidden) settings.quantizer = Number(quantizer.value);
       if (!vbv.parentElement.hidden) settings.vbv_buffer_ms = Number(vbv.value);
       if (muxMode.value !== "variable") settings.mux_reserve_percent = Number(muxReserve.value);
@@ -327,6 +333,7 @@ export function mount(container, { readOnly }) {
       quantizer.value = settings.quantizer ?? 23;
       vbv.value = settings.vbv_buffer_ms ?? 600;
       frames.value = settings.b_frames ?? 0;
+      frameThreads.value = settings.frame_threads ?? 1;
       lowLatency.checked = settings.low_latency ?? true;
       refreshRateFields();
       gop.value = settings.gop_frames ?? 50;

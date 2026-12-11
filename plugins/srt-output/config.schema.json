@@ -23,6 +23,7 @@
     "quantizer": { "type": "integer", "minimum": 1, "maximum": 50, "default": 23 },
     "vbv_buffer_ms": { "type": "integer", "minimum": 0, "maximum": 10000, "default": 600 },
     "low_latency": { "type": "boolean", "default": true },
+    "frame_threads": { "type": "integer", "minimum": 1, "maximum": 3, "default": 1 },
     "b_frames": { "type": "integer", "minimum": 0, "maximum": 16, "default": 0 },
     "bitrate_kbps": { "type": "integer", "minimum": 100, "maximum": 100000, "default": 6000 },
     "mux_rate_mode": { "enum": ["variable", "auto", "manual"], "default": "variable" },
@@ -48,6 +49,7 @@
         "vbv_buffer_ms": false
       } },
       "else": { "properties": {
+        "frame_threads": false,
         "video_profile": { "enum": ["auto", "constrained-baseline", "baseline", "main", "high", "high-10", "high-4:2:2", "high-4:4:4"] }
       } }
     },

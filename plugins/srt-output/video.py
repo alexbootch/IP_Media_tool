@@ -87,7 +87,8 @@ def configure_encoder(Gst, encoder, codec, settings, interlaced):
         raise WorkerDiagnostic("invalid_config", "The x265 configuration supports ABR, CBR and CQP modes.")
     if rate_control == "cqp":
         encoder.set_property("qp", quantizer)
-    options = []
+    # x265enc applies the option string after preset and tune, so only frame parallelism is overridden.
+    options = [f"frame-threads={settings.get('frame_threads', 1)}"]
     if "b_frames" in settings:
         options.append(f"bframes={b_frames}")
         if b_frames >= X265_LOOKAHEAD[preset]:
@@ -97,8 +98,7 @@ def configure_encoder(Gst, encoder, codec, settings, interlaced):
         options.extend((f"vbv-maxrate={bitrate}", f"vbv-bufsize={bitrate}"))
         if rate_control == "cbr":
             options.extend(("strict-cbr=1", "hrd=1"))
-    if options:
-        encoder.set_property("option-string", ":".join(options))
+    encoder.set_property("option-string", ":".join(options))
 
 
 def preferred_formats(fmt, constraints):

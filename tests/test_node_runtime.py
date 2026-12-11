@@ -224,12 +224,25 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(video, "set_enum"):
             video.configure_encoder(Mock(), encoder, "h265", settings, False)
             encoder.set_property.assert_called_once_with(
-                "option-string", "bframes=0:vbv-maxrate=8000:vbv-bufsize=8000:strict-cbr=1:hrd=1")
+                "option-string", "frame-threads=1:bframes=0:vbv-maxrate=8000:vbv-bufsize=8000:strict-cbr=1:hrd=1")
             encoder.reset_mock()
             settings.update(rate_control="bitrate", mux_rate_mode="auto")
             video.configure_encoder(Mock(), encoder, "h265", settings, False)
             encoder.set_property.assert_called_once_with(
-                "option-string", "bframes=0:vbv-maxrate=8000:vbv-bufsize=8000")
+                "option-string", "frame-threads=1:bframes=0:vbv-maxrate=8000:vbv-bufsize=8000")
+
+    def test_srt_output_x265_frame_threads_can_override_zerolatency(self):
+        """Apply the selected frame parallelism while retaining zerolatency tuning."""
+        worker = load_worker(ROOT, "srt-output")
+        video = sys.modules[f"{worker.__module__}.video"]
+        for frame_threads in (2, 3):
+            with self.subTest(frame_threads=frame_threads):
+                gst, encoder = Mock(), Mock()
+                settings = {"low_latency": True, "b_frames": 0, "frame_threads": frame_threads}
+                with patch.object(video, "set_enum"):
+                    video.configure_encoder(gst, encoder, "h265", settings, False)
+                gst.util_set_object_arg.assert_called_once_with(encoder, "tune", "zerolatency")
+                encoder.set_property.assert_called_once_with("option-string", f"frame-threads={frame_threads}:bframes=0")
 
     async def test_srt_output_retries_full_appsrc_until_the_frame_expires(self):
         """Send after transient queue pressure and count a drop only after the deadline."""
