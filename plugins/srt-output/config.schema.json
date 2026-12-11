@@ -10,20 +10,19 @@
     "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
     "latency_ms": { "type": "integer", "minimum": 20, "maximum": 5000, "default": 125 },
     "stream_id": { "type": "string", "maxLength": 512, "pattern": "^[^\\u0000-\\u001f\\u007f]*$" },
-    "video_codec": { "enum": ["h264", "h265"] },
+    "video_codec": { "const": "h264" },
     "video_mode": {
       "enum": ["source", "720p50", "720p5994", "720p60", "1080i50", "1080i5994", "1080i60", "1080p2398", "1080p24", "1080p25", "1080p2997", "1080p30", "1080p50", "1080p5994", "1080p60", "2160p25", "2160p50", "2160p5994", "2160p60"]
     },
     "pixel_format": { "enum": ["auto", "I420", "I420_10LE", "Y42B", "I422_10LE", "Y444", "Y444_10LE"], "default": "auto" },
     "video_profile": {
-      "enum": ["auto", "constrained-baseline", "baseline", "main", "high", "high-10", "high-4:2:2", "high-4:4:4", "main-10", "main-422-10", "main-444", "main-444-10"],
+      "enum": ["auto", "constrained-baseline", "baseline", "main", "high", "high-10", "high-4:2:2", "high-4:4:4"],
       "default": "auto"
     },
     "rate_control": { "enum": ["bitrate", "cbr", "cqp", "crf"], "default": "bitrate" },
     "quantizer": { "type": "integer", "minimum": 1, "maximum": 50, "default": 23 },
     "vbv_buffer_ms": { "type": "integer", "minimum": 0, "maximum": 10000, "default": 600 },
     "low_latency": { "type": "boolean", "default": true },
-    "frame_threads": { "type": "integer", "minimum": 1, "maximum": 3, "default": 1 },
     "b_frames": { "type": "integer", "minimum": 0, "maximum": 16, "default": 0 },
     "bitrate_kbps": { "type": "integer", "minimum": 100, "maximum": 100000, "default": 6000 },
     "mux_rate_mode": { "enum": ["variable", "auto", "manual"], "default": "variable" },
@@ -40,19 +39,6 @@
     }
   },
   "allOf": [
-    {
-      "if": { "properties": { "video_codec": { "const": "h265" } } },
-      "then": { "properties": {
-        "video_mode": { "not": { "enum": ["1080i50", "1080i5994", "1080i60"] } },
-        "video_profile": { "enum": ["auto", "main", "main-10", "main-422-10", "main-444", "main-444-10"] },
-        "rate_control": { "enum": ["bitrate", "cbr", "cqp"] },
-        "vbv_buffer_ms": false
-      } },
-      "else": { "properties": {
-        "frame_threads": false,
-        "video_profile": { "enum": ["auto", "constrained-baseline", "baseline", "main", "high", "high-10", "high-4:2:2", "high-4:4:4"] }
-      } }
-    },
     {
       "if": { "required": ["mux_rate_mode"], "properties": { "mux_rate_mode": { "const": "manual" } } },
       "then": { "required": ["mux_bitrate_kbps"] }

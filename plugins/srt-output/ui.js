@@ -15,18 +15,11 @@ const PIXEL_FORMATS = [
   ["Y444", "4:4:4 · 8 біт"], ["Y444_10LE", "4:4:4 · 10 біт"],
 ];
 const BASELINE = new Set(["constrained-baseline", "baseline"]);
-const PROFILES = {
-  h264: [
-    ["constrained-baseline", "Constrained Baseline", ["I420"]], ["baseline", "Baseline", ["I420"]],
-    ["main", "Main", ["I420"]], ["high", "High", ["I420"]], ["high-10", "High 10", ["I420_10LE"]],
-    ["high-4:2:2", "High 4:2:2", ["Y42B", "I422_10LE"]], ["high-4:4:4", "High 4:4:4", ["Y444", "Y444_10LE"]],
-  ],
-  h265: [
-    ["main", "Main", ["I420"]], ["main-10", "Main 10", ["I420_10LE"]],
-    ["main-422-10", "Main 4:2:2 10", ["Y42B", "I422_10LE"]],
-    ["main-444", "Main 4:4:4", ["Y444"]], ["main-444-10", "Main 4:4:4 10", ["Y444_10LE"]],
-  ],
-};
+const PROFILES = [
+  ["constrained-baseline", "Constrained Baseline", ["I420"]], ["baseline", "Baseline", ["I420"]],
+  ["main", "Main", ["I420"]], ["high", "High", ["I420"]], ["high-10", "High 10", ["I420_10LE"]],
+  ["high-4:2:2", "High 4:2:2", ["Y42B", "I422_10LE"]], ["high-4:4:4", "High 4:4:4", ["Y444", "Y444_10LE"]],
+];
 const RATE_MODES = [["bitrate", "Цільовий бітрейт (ABR)"], ["cbr", "Постійний бітрейт (CBR)"],
   ["cqp", "Постійний квантизатор (CQP)"],
   ["crf", "Постійна якість (CRF)"]];
@@ -89,14 +82,16 @@ export function mount(container, { readOnly }) {
   const latency = appendField(fields, "Затримка SRT, мс", numberInput(20, 5000), { readOnly });
   const streamId = appendField(fields, "Stream ID", document.createElement("input"), { readOnly });
   streamId.maxLength = 512;
-  const codec = appendField(fields, "Відеокодек", selectField([["h264", "H.264 · x264"], ["h265", "H.265 · x265"]], "h264"), { readOnly });
-  const videoMode = appendField(fields, "Режим відео", selectField(VIDEO_MODES, "source"), { readOnly,
-    help: "Для H.265 з інтерлейсним джерелом виберіть прогресивний режим." });
+  const videoMode = appendField(fields, "Режим відео", selectField(VIDEO_MODES, "source"), { readOnly });
   const videoSettings = document.createElement("fieldset");
   videoSettings.className = "node-srt-output__encoder";
   const encoderTitle = document.createElement("legend");
-  encoderTitle.textContent = "Енкодер";
-  videoSettings.append(encoderTitle);
+  encoderTitle.textContent = "Енкодер H.264 · x264";
+  const legacyCodecHint = document.createElement("small");
+  legacyCodecHint.className = "field-help";
+  legacyCodecHint.textContent = "У збереженій ноді вибрано недоступний кодек. Перевірте профіль і збережіть налаштування для H.264.";
+  legacyCodecHint.hidden = true;
+  videoSettings.append(encoderTitle, legacyCodecHint);
   fields.append(videoSettings);
   const pixelFormat = appendField(videoSettings, "Піксельний формат", selectField(PIXEL_FORMATS, "auto"), { readOnly,
     help: "Для приймачів з обмеженнями декодера можна явно задати 4:2:0 · 8 біт." });
@@ -113,9 +108,6 @@ export function mount(container, { readOnly }) {
   const lowLatency = document.createElement("input");
   lowLatency.type = "checkbox";
   appendField(videoSettings, "Оптимізація енкодера для низької затримки", lowLatency, { readOnly });
-  const frameThreads = appendField(videoSettings, "Кадрів у роботі x265 (frame-threads)",
-    selectField([[1, "1"], [2, "2"], [3, "3"]], 1), { readOnly,
-      help: "Більше кадрів можна кодувати паралельно. Це підвищує пропускну здатність і може додати затримку." });
   const mux = document.createElement("fieldset");
   mux.className = "node-srt-output__mux";
   const muxTitle = document.createElement("legend");
@@ -144,24 +136,13 @@ export function mount(container, { readOnly }) {
   let channelCount = null;
   let dirty = false;
 
-  /** Keep the mode selection valid for the chosen software encoder. */
-  function refreshVideoModes(value = videoMode.value) {
-    const modes = VIDEO_MODES.filter(([key]) => codec.value === "h264" || !key.includes("i"));
-    videoMode.replaceChildren(...modes.map(([key, label]) => new Option(label, key)));
-    videoMode.value = modes.some(([key]) => key === value) ? value : "source";
-  }
-
-  /** Refresh the compatible profiles and codec-specific rate controls. */
-  function refreshEncoderOptions(savedProfile = profile.value, savedRate = rateControl.value) {
-    const isH264 = codec.value === "h264";
+  /** Refresh profiles that can encode the selected video format and scan mode. */
+  function refreshProfiles(savedProfile = profile.value) {
     const interlaced = videoMode.value.includes("i");
-    const profiles = [["auto", "Автоматично"], ...PROFILES[codec.value].filter(([key, , formats]) =>
+    const profiles = [["auto", "Автоматично"], ...PROFILES.filter(([key, , formats]) =>
       (!interlaced || !BASELINE.has(key)) && (pixelFormat.value === "auto" || formats.includes(pixelFormat.value)))];
     profile.replaceChildren(...profiles.map(([key, label]) => new Option(label, key)));
     profile.value = profiles.some(([key]) => key === savedProfile) ? savedProfile : "auto";
-    const rates = RATE_MODES.filter(([key]) => isH264 || key !== "crf");
-    rateControl.replaceChildren(...rates.map(([key, label]) => new Option(label, key)));
-    rateControl.value = rates.some(([key]) => key === savedRate) ? savedRate : "bitrate";
     refreshRateFields();
   }
 
@@ -171,13 +152,11 @@ export function mount(container, { readOnly }) {
     bitrate.parentElement.firstElementChild.textContent = rateControl.value === "crf"
       ? "Максимальний бітрейт відео, кбіт/с" : "Бітрейт відео, кбіт/с";
     quantizer.parentElement.hidden = !["cqp", "crf"].includes(rateControl.value);
-    vbv.parentElement.hidden = codec.value !== "h264" || !["bitrate", "crf"].includes(rateControl.value);
+    vbv.parentElement.hidden = !["bitrate", "crf"].includes(rateControl.value);
     for (const field of [bitrate, quantizer, vbv]) field.disabled = readOnly || field.parentElement.hidden;
     const noBFrames = lowLatency.checked || BASELINE.has(profile.value);
     frames.disabled = readOnly || noBFrames;
     if (noBFrames) frames.value = 0;
-    frameThreads.parentElement.hidden = codec.value !== "h265";
-    frameThreads.disabled = readOnly || frameThreads.parentElement.hidden;
   }
 
   /** Show the TS budget and prevent saving a manual rate without room for the streams. */
@@ -277,11 +256,10 @@ export function mount(container, { readOnly }) {
     return row;
   }
 
-  /** Preserve settings edits and update the codec-dependent video choices. */
+  /** Preserve settings edits and update the video choices and mux budget. */
   function onEdit(event) {
     dirty = true;
-    if (event.target === codec) refreshVideoModes();
-    if ([codec, videoMode, pixelFormat].includes(event.target)) refreshEncoderOptions();
+    if ([videoMode, pixelFormat].includes(event.target)) refreshProfiles();
     if ([profile, rateControl, lowLatency].includes(event.target)) refreshRateFields();
     refreshMux();
   }
@@ -300,13 +278,12 @@ export function mount(container, { readOnly }) {
         throw new Error(muxMode.validationMessage || muxTarget.validationMessage);
       }
       const settings = { mode: mode.value, address: address.value.trim(), port: Number(port.value),
-        latency_ms: Number(latency.value), stream_id: streamId.value, video_codec: codec.value,
+        latency_ms: Number(latency.value), stream_id: streamId.value, video_codec: "h264",
         video_mode: videoMode.value, pixel_format: pixelFormat.value, video_profile: profile.value,
         rate_control: rateControl.value, gop_frames: Number(gop.value), speed_preset: preset.value,
         b_frames: Number(frames.value),
         low_latency: lowLatency.checked, audio_pairs: pairs, mux_rate_mode: muxMode.value };
       if (rateControl.value !== "cqp") settings.bitrate_kbps = Number(bitrate.value);
-      if (codec.value === "h265") settings.frame_threads = Number(frameThreads.value);
       if (!quantizer.parentElement.hidden) settings.quantizer = Number(quantizer.value);
       if (!vbv.parentElement.hidden) settings.vbv_buffer_ms = Number(vbv.value);
       if (muxMode.value !== "variable") settings.mux_reserve_percent = Number(muxReserve.value);
@@ -322,10 +299,11 @@ export function mount(container, { readOnly }) {
       port.value = settings.port ?? 9000;
       latency.value = settings.latency_ms ?? 125;
       streamId.value = settings.stream_id ?? "";
-      codec.value = settings.video_codec ?? "h264";
-      refreshVideoModes(settings.video_mode ?? "source");
+      legacyCodecHint.hidden = !settings.video_codec || settings.video_codec === "h264";
+      videoMode.value = settings.video_mode ?? "source";
       pixelFormat.value = settings.pixel_format ?? "auto";
-      refreshEncoderOptions(settings.video_profile ?? "auto", settings.rate_control ?? "bitrate");
+      rateControl.value = settings.rate_control ?? "bitrate";
+      refreshProfiles(settings.video_profile ?? "auto");
       bitrate.value = settings.bitrate_kbps ?? 6000;
       muxMode.value = settings.mux_rate_mode ?? "variable";
       muxTarget.value = settings.mux_bitrate_kbps ?? 7000;
@@ -333,7 +311,6 @@ export function mount(container, { readOnly }) {
       quantizer.value = settings.quantizer ?? 23;
       vbv.value = settings.vbv_buffer_ms ?? 600;
       frames.value = settings.b_frames ?? 0;
-      frameThreads.value = settings.frame_threads ?? 1;
       lowLatency.checked = settings.low_latency ?? true;
       refreshRateFields();
       gop.value = settings.gop_frames ?? 50;
