@@ -28,7 +28,8 @@
     "mux_rate_mode": { "enum": ["variable", "auto", "manual"], "default": "variable" },
     "mux_bitrate_kbps": { "type": "integer", "minimum": 100, "maximum": 1000000 },
     "mux_reserve_percent": { "type": "integer", "minimum": 5, "maximum": 100, "default": 10 },
-    "gop_frames": { "type": "integer", "minimum": 1, "maximum": 600, "default": 50 },
+    "gop_frames": { "type": "integer", "minimum": 1, "maximum": 600 },
+    "gop_seconds": { "type": "number", "minimum": 0.02, "maximum": 60, "default": 1 },
     "speed_preset": { "enum": ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow", "placebo"], "default": "veryfast" },
     "audio_pairs": {
       "type": "array",
@@ -39,6 +40,7 @@
     }
   },
   "allOf": [
+    { "not": { "required": ["gop_frames", "gop_seconds"] } },
     {
       "if": { "required": ["mux_rate_mode"], "properties": { "mux_rate_mode": { "const": "manual" } } },
       "then": { "required": ["mux_bitrate_kbps"] }

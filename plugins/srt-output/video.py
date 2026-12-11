@@ -1,5 +1,7 @@
 """Convert a raw SHM video stream only as required by the selected SRT encoder."""
 
+from fractions import Fraction
+
 from converter.node_sdk import WorkerDiagnostic
 from converter.node_sdk.gst_pipeline import make, set_enum
 
@@ -86,6 +88,14 @@ def preferred_formats(fmt, constraints):
     return candidates
 
 
+def key_interval_frames(settings, fps_num, fps_den):
+    """Resolve a time interval against the output frame rate, or honor a legacy count."""
+    if "gop_frames" in settings:
+        return settings["gop_frames"]
+    seconds = Fraction(str(settings.get("gop_seconds", 1)))
+    return max(1, round(seconds * Fraction(fps_num, fps_den)))
+
+
 def build_video(Gst, description, settings):
     """Return a selective raw conversion branch followed by encoder and parser."""
     if settings["video_codec"] != "h264":
@@ -106,8 +116,8 @@ def build_video(Gst, description, settings):
     rate_change = n * source[3] != d * source[2]
     deinterlace = source_fields and (resize or rate_change or not target_fields)
     interlace = target_fields and (deinterlace or not source_fields)
-    encoder = make(Gst, "x264enc",
-                   bitrate=settings.get("bitrate_kbps", 6000), key_int_max=settings.get("gop_frames", 50))
+    encoder = make(Gst, "x264enc", bitrate=settings.get("bitrate_kbps", 6000),
+                   key_int_max=key_interval_frames(settings, n, d))
     configure_encoder(Gst, encoder, settings, target_fields)
     parser = make(Gst, "h264parse", config_interval=-1)
     encoded = [encoder]

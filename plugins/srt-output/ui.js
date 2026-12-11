@@ -101,7 +101,11 @@ export function mount(container, { readOnly }) {
   const quantizer = appendField(videoSettings, "QP / CRF", numberInput(1, 50), { readOnly,
     help: "Менше значення дає вищу якість і зазвичай більший бітрейт." });
   const vbv = appendField(videoSettings, "Буфер VBV, мс", numberInput(0, 10000), { readOnly });
-  const gop = appendField(videoSettings, "Інтервал ключових кадрів", numberInput(1, 600), { readOnly });
+  const gop = appendField(videoSettings, "Інтервал ключових кадрів, с", numberInput(0.02, 60), { readOnly,
+    help: "Максимальний інтервал. Кількість кадрів розраховується за частотою виходу." });
+  gop.step = "any";
+  const gopHelp = gop.parentElement.querySelector("small");
+  const defaultGopHelp = gopHelp.textContent;
   const preset = appendField(videoSettings, "Швидкість енкодера", selectField(PRESETS.map((value) => [value, value]), "veryfast"), { readOnly });
   const frames = appendField(videoSettings, "B-кадри, максимум", numberInput(0, 16), { readOnly,
     help: "Доступні без оптимізації для низької затримки та з профілями, які підтримують B-кадри." });
@@ -135,6 +139,16 @@ export function mount(container, { readOnly }) {
   let drafts = [defaultPair(0)];
   let channelCount = null;
   let dirty = false;
+  let legacyGopFrames;
+
+  /** Explain the preserved frame count until the operator selects a time interval. */
+  function refreshGopHelp() {
+    const usesLegacy = legacyGopFrames !== undefined && gop.value === "";
+    gop.required = !usesLegacy;
+    gopHelp.textContent = usesLegacy
+      ? `Збережений інтервал — ${legacyGopFrames} кадрів. Введіть значення в секундах, щоб перейти на автоматичний розрахунок.`
+      : defaultGopHelp;
+  }
 
   /** Refresh profiles that can encode the selected video format and scan mode. */
   function refreshProfiles(savedProfile = profile.value) {
@@ -259,6 +273,11 @@ export function mount(container, { readOnly }) {
   /** Preserve settings edits and update the video choices and mux budget. */
   function onEdit(event) {
     dirty = true;
+    if (event.target === videoMode && legacyGopFrames !== undefined) {
+      legacyGopFrames = undefined;
+      if (gop.value === "") gop.value = 1;
+    }
+    if (event.target === gop || event.target === videoMode) refreshGopHelp();
     if ([videoMode, pixelFormat].includes(event.target)) refreshProfiles();
     if ([profile, rateControl, lowLatency].includes(event.target)) refreshRateFields();
     refreshMux();
@@ -280,9 +299,12 @@ export function mount(container, { readOnly }) {
       const settings = { mode: mode.value, address: address.value.trim(), port: Number(port.value),
         latency_ms: Number(latency.value), stream_id: streamId.value, video_codec: "h264",
         video_mode: videoMode.value, pixel_format: pixelFormat.value, video_profile: profile.value,
-        rate_control: rateControl.value, gop_frames: Number(gop.value), speed_preset: preset.value,
+        rate_control: rateControl.value, speed_preset: preset.value,
         b_frames: Number(frames.value),
         low_latency: lowLatency.checked, audio_pairs: pairs, mux_rate_mode: muxMode.value };
+      if (!gop.validity.valid) throw new Error(gop.validationMessage);
+      if (legacyGopFrames !== undefined && gop.value === "") settings.gop_frames = legacyGopFrames;
+      else settings.gop_seconds = gop.valueAsNumber;
       if (rateControl.value !== "cqp") settings.bitrate_kbps = Number(bitrate.value);
       if (!quantizer.parentElement.hidden) settings.quantizer = Number(quantizer.value);
       if (!vbv.parentElement.hidden) settings.vbv_buffer_ms = Number(vbv.value);
@@ -313,7 +335,9 @@ export function mount(container, { readOnly }) {
       frames.value = settings.b_frames ?? 0;
       lowLatency.checked = settings.low_latency ?? true;
       refreshRateFields();
-      gop.value = settings.gop_frames ?? 50;
+      legacyGopFrames = settings.gop_frames;
+      gop.value = settings.gop_seconds ?? (legacyGopFrames === undefined ? 1 : "");
+      refreshGopHelp();
       preset.value = settings.speed_preset ?? "veryfast";
       drafts = (settings.audio_pairs ?? [defaultPair(0)]).map((pair, index) => ({ ...defaultPair(index), ...pair }));
       renderPairs();

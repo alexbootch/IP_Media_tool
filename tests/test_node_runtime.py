@@ -239,6 +239,17 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             self.schemas.validate_schema(schema, uri, store, dict(settings, video_codec="h265"))
         self.assertTrue(any(issue["path"] == "/video_codec" for issue in failure.exception.issues))
 
+    def test_srt_output_keyframe_seconds_follow_output_frame_rate(self):
+        """Use frame rate rather than field rate and keep existing frame-count settings."""
+        worker = load_worker(ROOT, "srt-output")
+        video = sys.modules[f"{worker.__module__}.video"]
+        for mode, expected in (("1080p50", 50), ("1080i50", 25), ("1080i5994", 30), ("1080p2398", 24)):
+            with self.subTest(mode=mode):
+                self.assertEqual(video.key_interval_frames({}, *video.MODES[mode][2:]), expected)
+        self.assertEqual(video.key_interval_frames({"gop_seconds": 0.5}, 50, 1), 25)
+        self.assertEqual(video.key_interval_frames({"gop_seconds": 0.02}, 25, 1), 1)
+        self.assertEqual(video.key_interval_frames({"gop_frames": 50}, 25, 1), 50)
+
     async def test_srt_output_retries_full_appsrc_until_the_frame_expires(self):
         """Send after transient queue pressure and count a drop only after the deadline."""
         worker_class = load_worker(ROOT, "srt-output")
