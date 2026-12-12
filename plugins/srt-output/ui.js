@@ -69,30 +69,42 @@ function minimumMuxRate(video, reservePercent, pairs) {
   return Math.ceil((payload + reserve) / 100) * 100;
 }
 
+/** Add an independently expandable settings section. */
+function settingsSection(container, title, open = false) {
+  const section = document.createElement("details");
+  section.className = "node-srt-output__section";
+  section.open = open;
+  const summary = document.createElement("summary");
+  summary.textContent = title;
+  const content = document.createElement("div");
+  content.className = "node-srt-output__section-content";
+  section.append(summary, content);
+  container.append(section);
+  return content;
+}
+
 /** Mount a self-contained SRT sender form and preserve edits across status updates. */
 export function mount(container, { readOnly }) {
   const fields = document.createElement("div");
   fields.className = "node-srt-output__fields";
   container.append(fields);
-  const mode = appendField(fields, "Режим SRT", selectField([["caller", "Caller"], ["listener", "Listener"]], "caller"), { readOnly });
-  const address = appendField(fields, "Адреса", document.createElement("input"), { readOnly,
+  const transport = settingsSection(fields, "SRT", true);
+  const videoSettings = settingsSection(fields, "Відеоенкодер · H.264 / x264");
+  const audio = settingsSection(fields, "Звук");
+  const mode = appendField(transport, "Режим SRT", selectField([["caller", "Caller"], ["listener", "Listener"]], "caller"), { readOnly });
+  const address = appendField(transport, "Адреса", document.createElement("input"), { readOnly,
     help: "Caller використовує адресу приймача. Listener відкриває UDP-порт на локальній адресі." });
   Object.assign(address, { required: true, maxLength: 253 });
-  const port = appendField(fields, "UDP-порт", numberInput(1, 65535), { readOnly });
-  const latency = appendField(fields, "Затримка SRT, мс", numberInput(20, 5000), { readOnly });
-  const streamId = appendField(fields, "Stream ID", document.createElement("input"), { readOnly });
+  const port = appendField(transport, "UDP-порт", numberInput(1, 65535), { readOnly });
+  const latency = appendField(transport, "Затримка SRT, мс", numberInput(20, 5000), { readOnly });
+  const streamId = appendField(transport, "Stream ID", document.createElement("input"), { readOnly });
   streamId.maxLength = 512;
-  const videoMode = appendField(fields, "Режим відео", selectField(VIDEO_MODES, "source"), { readOnly });
-  const videoSettings = document.createElement("fieldset");
-  videoSettings.className = "node-srt-output__encoder";
-  const encoderTitle = document.createElement("legend");
-  encoderTitle.textContent = "Енкодер H.264 · x264";
   const legacyCodecHint = document.createElement("small");
   legacyCodecHint.className = "field-help";
   legacyCodecHint.textContent = "У збереженій ноді вибрано недоступний кодек. Перевірте профіль і збережіть налаштування для H.264.";
   legacyCodecHint.hidden = true;
-  videoSettings.append(encoderTitle, legacyCodecHint);
-  fields.append(videoSettings);
+  videoSettings.append(legacyCodecHint);
+  const videoMode = appendField(videoSettings, "Режим відео", selectField(VIDEO_MODES, "source"), { readOnly });
   const pixelFormat = appendField(videoSettings, "Піксельний формат", selectField(PIXEL_FORMATS, "auto"), { readOnly,
     help: "Для приймачів з обмеженнями декодера можна явно задати 4:2:0 · 8 біт." });
   const profile = appendField(videoSettings, "Профіль енкодера", document.createElement("select"), { readOnly });
@@ -125,17 +137,12 @@ export function mount(container, { readOnly }) {
   muxHint.className = "field-help";
   muxHint.setAttribute("aria-live", "polite");
   mux.append(muxHint);
-  fields.append(mux);
-  const audio = document.createElement("div");
-  audio.className = "node-srt-output__audio";
-  const audioTitle = document.createElement("strong");
-  audioTitle.textContent = "Аудіопари";
+  transport.append(mux);
   const hint = document.createElement("small");
   hint.className = "field-help";
   const pairRows = document.createElement("div");
   pairRows.className = "node-srt-output__audio";
-  audio.append(audioTitle, hint, pairRows);
-  fields.append(audio);
+  audio.append(hint, pairRows);
   let drafts = [defaultPair(0)];
   let channelCount = null;
   let dirty = false;
@@ -283,17 +290,25 @@ export function mount(container, { readOnly }) {
     refreshMux();
   }
 
+  /** Reveal the invalid field before the browser tries to focus it. */
+  function revealInvalidField(event) {
+    const section = event.target.closest(".node-srt-output__section");
+    if (section) section.open = true;
+  }
+
   fields.addEventListener("input", onEdit);
   fields.addEventListener("change", onEdit);
+  fields.addEventListener("invalid", revealInvalidField, true);
   return {
     /** Serialize the current node form using the node's versioned settings schema. */
     readSettings() {
       const pairs = drafts.slice(0, pairRows.childElementCount).map(serializePair);
       if (pairs.some((pair) => pair.enabled && pair.codec === "mp2" && !MP2_BITRATES.includes(pair.bitrate_kbps))) {
+        audio.parentElement.open = true;
         throw new Error(`Доступні бітрейти MPEG-1 Layer II: ${MP2_BITRATES.join(", ")} кбіт/с.`);
       }
       refreshMux();
-      if (muxMode.validationMessage || muxTarget.validationMessage) {
+      if (!muxMode.checkValidity() || !muxTarget.checkValidity()) {
         throw new Error(muxMode.validationMessage || muxTarget.validationMessage);
       }
       const settings = { mode: mode.value, address: address.value.trim(), port: Number(port.value),
@@ -302,7 +317,7 @@ export function mount(container, { readOnly }) {
         rate_control: rateControl.value, speed_preset: preset.value,
         b_frames: Number(frames.value),
         low_latency: lowLatency.checked, audio_pairs: pairs, mux_rate_mode: muxMode.value };
-      if (!gop.validity.valid) throw new Error(gop.validationMessage);
+      if (!gop.checkValidity()) throw new Error(gop.validationMessage);
       if (legacyGopFrames !== undefined && gop.value === "") settings.gop_frames = legacyGopFrames;
       else settings.gop_seconds = gop.valueAsNumber;
       if (rateControl.value !== "cqp") settings.bitrate_kbps = Number(bitrate.value);
