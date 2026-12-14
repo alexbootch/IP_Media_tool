@@ -693,6 +693,8 @@ export function initializeGraph({ request, role, notify }) {
         if (Number.isFinite(sent)) rows.push(["Передано через SRT", formatBytes(sent)]);
         if (Number.isFinite(published)) rows.push(["Опубліковано MPEG-TS у SHM", formatBytes(published)]);
       }
+      const udpBytes = detail.status?.metrics?.udp_bytes_sent;
+      if (Number.isFinite(udpBytes)) rows.push(["Передано через UDP", formatBytes(udpBytes)]);
       const delay = detail.status?.metrics?.playout_delay_ms;
       if (Number.isFinite(delay)) rows.push(["Буфер відтворення", `${sessionNumber.format(delay)} мс`]);
       const inputChannels = detail.status?.metrics?.audio_input_channels;

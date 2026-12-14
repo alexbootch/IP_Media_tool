@@ -259,8 +259,8 @@ if ((GST_READY)); then
     export IP_MEDIA_TOOL_GST_REGISTRY="$GST_REGISTRY"
     "${GST_INSPECT[@]}" --version
     FACTORIES=(shmsrc shmsink videoconvert videoscale videorate deinterlace interlace
-        audioconvert audioresample srtsrc srtsink tsdemux mpegtsmux
-        webrtcbin nicesrc nicesink udpsrc rtph264pay rtpopuspay opusenc x264enc
+        audioconvert audioresample srtsrc srtsink tsdemux tsparse clocksync mpegtsmux
+        webrtcbin nicesrc nicesink udpsrc udpsink rtpmp2tpay rtpmp2tdepay rtph264pay rtpopuspay opusenc x264enc
         decklinkvideosrc decklinkaudiosrc decklinkvideosink decklinkaudiosink)
     for factory in "${FACTORIES[@]}"; do
         if timeout 30s "${GST_INSPECT[@]}" "$factory" > "$TEMP_DIR/inspect.txt" 2>&1; then
