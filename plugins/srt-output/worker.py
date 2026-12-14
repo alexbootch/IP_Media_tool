@@ -12,7 +12,7 @@ from converter.node_sdk.shm import INTERLACED, TOP_FIELD_FIRST
 
 from .audio import add_audio, queue, select_pcm
 from .mux import mux_bitrate
-from .video import build_video
+from .video import build_video, validate_jpegxs
 
 
 PUSH_AHEAD_NS = 100_000_000
@@ -42,6 +42,8 @@ class Worker(NodeWorker):
             stream_id = settings.get("stream_id", "")
             if (stream_id and not stream_id.isprintable()) or len(stream_id.encode("utf-8")) > 512:
                 raise WorkerDiagnostic("invalid_config", "Stream ID must be printable and at most 512 UTF-8 bytes.")
+            if settings["video_codec"] == "jpegxs":
+                validate_jpegxs(settings)
             mux_bitrate(settings)
         except WorkerDiagnostic as error:
             return [{"code": error.code, "path": "settings", "message": str(error), "severity": "error"}]
@@ -144,7 +146,9 @@ class Worker(NodeWorker):
     def build_pipeline(self, video, tracks):
         """Construct both media branches and the bounded network egress."""
         Gst = self.Gst
-        target, minimum = mux_bitrate(self.settings)
+        video_chain = build_video(Gst, video, self.settings)
+        target, minimum = mux_bitrate(self.settings, video)
+        self.metrics["video_codec"] = "JPEG XS" if self.settings["video_codec"] == "jpegxs" else "H.264"
         self.pipeline = Gst.Pipeline.new("srt-playout")
         self.sink = self.make_sink()
         mux = make(Gst, "mpegtsmux", alignment=7, bitrate=target * 1000)
@@ -157,7 +161,7 @@ class Worker(NodeWorker):
         # Backpressure may drop whole raw samples before encoding, never multiplexed TS packets here.
         link_chain(self.pipeline, mux, network_queue, packetizer, self.sink)
         app = self.make_source(Gst.Caps.from_string(video["caps"]), 4)
-        self.link_mux_branch(mux, 256, [app, *build_video(Gst, video, self.settings), queue(Gst)])
+        self.link_mux_branch(mux, 256, [app, *video_chain, queue(Gst)])
         return app, add_audio(self, tracks, mux)
 
     async def resolve_field_order(self, video):

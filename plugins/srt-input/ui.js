@@ -33,6 +33,10 @@ export function mount(container, { readOnly, request }) {
   appendField(fields, "Апаратне декодування", hardware, {
     readOnly, help: "Якщо апаратний декодер недоступний або не приймає формат потоку, нода використовує програмний.",
   });
+  const jpegxsThreads = appendField(fields, "Потоки декодера JPEG XS", document.createElement("input"), {
+    readOnly, help: "0 — автоматично. JPEG XS завжди декодується на CPU.",
+  });
+  Object.assign(jpegxsThreads, { type: "number", min: "0", max: "2147483647", step: "1", required: true });
   let dirty = false;
 
   /** Preserve edits when the control plane sends a newer snapshot. */
@@ -49,7 +53,8 @@ export function mount(container, { readOnly, request }) {
       const host = address.read();
       if (!host) throw new Error("Вкажіть адресу відправника SRT.");
       return { mode: mode.value, container: format.value, address: host, port: port.valueAsNumber,
-        latency_ms: latency.valueAsNumber, stream_id: streamId.value, hardware_decode: hardware.checked };
+        latency_ms: latency.valueAsNumber, stream_id: streamId.value, hardware_decode: hardware.checked,
+        jpegxs_threads: jpegxsThreads.valueAsNumber };
     },
     /** Load saved receiver settings while the form is untouched. */
     updateConfig(config) {
@@ -62,6 +67,7 @@ export function mount(container, { readOnly, request }) {
       latency.value = settings.latency_ms ?? 125;
       streamId.value = settings.stream_id ?? "";
       hardware.checked = settings.hardware_decode ?? false;
+      jpegxsThreads.value = settings.jpegxs_threads ?? 0;
     },
     /** Keep configuration editable independently of current device inventory. */
     updateCapabilities() {},

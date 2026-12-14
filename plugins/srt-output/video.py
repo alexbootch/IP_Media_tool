@@ -25,6 +25,54 @@ PROFILE_FORMATS = {
     "high-4:4:4": ("Y444", "Y444_10LE"),
 }
 BASELINE = {"baseline", "constrained-baseline"}
+JPEGXS_FORMATS = ("Y42B", "I422_10LE", "I422_12LE", "Y444", "Y444_10LE", "Y444_12LE")
+JPEGXS_DEFAULT_BPP = 3
+
+
+def output_dimensions(description, mode):
+    """Resolve the requested raster and exact frame rate against the SHM description."""
+    if mode != "source":
+        return MODES[mode]
+    rate = description["framerate"]
+    return description["width"], description["height"], rate["fps_num"], rate["fps_den"]
+
+
+def validate_jpegxs(settings):
+    """Reject incompatible wavelet and slice parameters before opening a pipeline."""
+    options = settings.get("jpegxs", {})
+    horizontal, vertical = options.get("decomp_h", 5), options.get("decomp_v", 2)
+    if horizontal < vertical:
+        raise WorkerDiagnostic("invalid_config", "Горизонтальна декомпозиція JPEG XS має бути не меншою за вертикальну.")
+    if options.get("slice_height", 16) % (2 ** vertical):
+        raise WorkerDiagnostic("invalid_config", "Висота слайса JPEG XS має бути кратною 2 у степені вертикальної декомпозиції.")
+
+
+def jpegxs_encoder(Gst, settings):
+    """Build the frame-aligned CPU encoder with the tuning available in GStreamer 1.28."""
+    options = settings.get("jpegxs", {})
+    encoder = make(Gst, "svtjpegxsenc", bits_per_pixel=options.get("bits_per_pixel", JPEGXS_DEFAULT_BPP),
+                   threads=options.get("threads", 0), slice_height=options.get("slice_height", 16),
+                   decomp_h=options.get("decomp_h", 5), decomp_v=options.get("decomp_v", 2))
+    set_enum(encoder, "quant-mode", options.get("quant_mode", "deadzone"))
+    set_enum(encoder, "rate-control-mode", options.get("rate_control_mode", "cbr-precinct"))
+    set_enum(encoder, "coding-signs", options.get("coding_signs", "disable"))
+    return encoder
+
+
+def jpegxs_formats(raw, pixel_format):
+    """Prefer the source depth and chroma when choosing a planar format for MPEG-TS."""
+    if pixel_format != "auto":
+        if pixel_format not in JPEGXS_FORMATS:
+            raise WorkerDiagnostic("invalid_config", "MPEG-TS JPEG XS requires 4:2:2 or 4:4:4.")
+        return (pixel_format,)
+    from gi.repository import GstVideo
+
+    info = GstVideo.VideoInfo.new_from_caps(raw).finfo
+    depth = max(info.depth[:info.n_components])
+    index = 0 if depth <= 8 else 1 if depth <= 10 else 2
+    if info.n_components >= 3 and info.w_sub[1] == 0 and info.h_sub[1] == 0:
+        index += 3
+    return (JPEGXS_FORMATS[index],)
 
 
 def encoder_formats(profile, pixel_format, interlaced, b_frames):
@@ -97,33 +145,44 @@ def key_interval_frames(settings, fps_num, fps_den):
 
 
 def build_video(Gst, description, settings):
-    """Return a selective raw conversion branch followed by encoder and parser."""
-    if settings["video_codec"] != "h264":
-        raise WorkerDiagnostic("unsupported_format", "Збережіть налаштування SRT Output із кодеком H.264.")
+    """Return a selective raw conversion branch followed by the selected encoder."""
+    jpegxs = settings["video_codec"] == "jpegxs"
     rate = description["framerate"]
     scan = description["interlace_mode"]
     if rate is None or scan not in {None, "progressive", "interleaved"}:
         raise WorkerDiagnostic("unsupported_format", "SRT encoding needs fixed-rate progressive or interleaved video.")
     mode = settings["video_mode"]
-    source = (description["width"], description["height"], rate["fps_num"], rate["fps_den"])
-    width, height, n, d = MODES.get(mode, source)
+    source = output_dimensions(description, "source")
+    width, height, n, d = output_dimensions(description, mode)
     source_fields = scan == "interleaved"
     target_fields = source_fields if mode == "source" else "i" in mode
-    profile = settings.get("video_profile", "auto")
-    pixel_format = settings.get("pixel_format", "auto")
-    constraints = encoder_formats(profile, pixel_format, target_fields, settings.get("b_frames", 0))
     resize = (width, height) != source[:2]
     rate_change = n * source[3] != d * source[2]
     deinterlace = source_fields and (resize or rate_change or not target_fields)
     interlace = target_fields and (deinterlace or not source_fields)
-    encoder = make(Gst, "x264enc", bitrate=settings.get("bitrate_kbps", 6000),
-                   key_int_max=key_interval_frames(settings, n, d))
-    configure_encoder(Gst, encoder, settings, target_fields)
-    parser = make(Gst, "h264parse", config_interval=-1)
-    encoded = [encoder]
-    if profile != "auto":
-        encoded.append(encoded_caps(Gst, profile))
-    encoded.extend((parser, encoded_caps(Gst)))
+    field_order = description["field_order"]
+    if interlace and field_order is None:
+        field_order = "top-field-first"
+    raw = Gst.Caps.from_string(description["caps"])
+    pixel_format = settings.get("pixel_format", "auto")
+    if jpegxs:
+        if (d not in {1, 1001} or (d == 1001 and n % 1000) or n > 65535 * (1000 if d == 1001 else 1)):
+            raise WorkerDiagnostic("unsupported_format", "JPEG XS in MPEG-TS requires an integer frame rate or N×1000/1001.")
+        if target_fields and field_order is None:
+            raise WorkerDiagnostic("unsupported_format", "JPEG XS requires a known field order for interlaced video.")
+        constraints = jpegxs_formats(raw, pixel_format)
+        encoder = jpegxs_encoder(Gst, settings)
+        encoded = [encoder, make(Gst, "capsfilter", caps=Gst.Caps.from_string("image/x-jxsc,alignment=frame"))]
+    else:
+        profile = settings.get("video_profile", "auto")
+        constraints = encoder_formats(profile, pixel_format, target_fields, settings.get("b_frames", 0))
+        encoder = make(Gst, "x264enc", bitrate=settings.get("bitrate_kbps", 6000),
+                       key_int_max=key_interval_frames(settings, n, d))
+        configure_encoder(Gst, encoder, settings, target_fields)
+        encoded = [encoder]
+        if profile != "auto":
+            encoded.append(encoded_caps(Gst, profile))
+        encoded.extend((make(Gst, "h264parse", config_interval=-1), encoded_caps(Gst)))
 
     chain = []
     if deinterlace:
@@ -137,18 +196,18 @@ def build_video(Gst, description, settings):
     if rate_change or deinterlace or interlace:
         chain.append(make(Gst, "videorate"))
     if interlace:
-        element = make(Gst, "interlace", top_field_first=description["field_order"] != "bottom-field-first")
+        element = make(Gst, "interlace", top_field_first=field_order != "bottom-field-first")
         set_enum(element, "field-pattern", "1:1")
         chain.append(element)
 
-    raw = Gst.Caps.from_string(description["caps"])
     fmt = description["format"]
     if not chain and (not constraints or fmt in constraints):
         if raw.can_intersect(encoder.get_static_pad("sink").query_caps(None)):
             return encoded
 
     # Fix the raw format once, with the same format throughout the conversion chain.
-    caps = choose_raw_caps(Gst, preferred_formats(fmt, constraints), chain, encoder, width, height, n, d, target_fields)
+    caps = choose_raw_caps(Gst, preferred_formats(fmt, constraints), chain, encoder, width, height, n, d,
+                           target_fields, field_order if jpegxs else None)
     target_format = caps.get_structure(0).get_string("format")
     if target_format != fmt:
         chain[:0] = [make(Gst, "videoconvert"), make(Gst, "capsfilter", caps=Gst.Caps.from_string(
@@ -161,7 +220,7 @@ def build_video(Gst, description, settings):
     return [*chain, make(Gst, "capsfilter", caps=caps), *encoded]
 
 
-def choose_raw_caps(Gst, candidates, chain, encoder, width, height, n, d, fields):
+def choose_raw_caps(Gst, candidates, chain, encoder, width, height, n, d, fields, field_order):
     """Choose the earliest format that every stage can carry to the encoder."""
     scan = "interleaved" if fields else "progressive"
     for fmt in dict.fromkeys(candidates):
@@ -171,6 +230,8 @@ def choose_raw_caps(Gst, candidates, chain, encoder, width, height, n, d, fields
             continue
         caps = Gst.Caps.from_string(
             f"video/x-raw,format={fmt},width={width},height={height},framerate={n}/{d},interlace-mode={scan}")
+        if fields and field_order:
+            caps.set_value("field-order", field_order)
         if caps.can_intersect(encoder.get_static_pad("sink").query_caps(None)):
             return caps
     formats = ", ".join(dict.fromkeys(candidates))

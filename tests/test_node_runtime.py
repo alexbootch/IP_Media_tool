@@ -228,16 +228,33 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         set_enum.assert_any_call(encoder, "pass", "cbr")
         set_enum.assert_any_call(encoder, "nal-hrd", "cbr")
 
-    def test_srt_output_requires_h264(self):
+    def test_srt_output_codec_and_transport_formats(self):
         """Reject unsupported encoder configurations without selecting a replacement."""
         schema, uri, store = self.schemas.plugin_schema(ROOT / "plugins" / "srt-output")
         settings = {"mode": "caller", "address": "127.0.0.1", "port": 9000, "video_mode": "source",
                     "video_codec": "h264", "audio_pairs": [
                         {"enabled": True, "source_pair": 1, "codec": "aac-mpeg4", "mode": "stereo"}]}
         self.schemas.validate_schema(schema, uri, store, settings)
+        jpegxs = dict(settings, video_codec="jpegxs", pixel_format="I422_12LE", jpegxs={"bits_per_pixel": 3.75})
+        self.schemas.validate_schema(schema, uri, store, jpegxs)
+        with self.assertRaises(ConfigError):
+            self.schemas.validate_schema(schema, uri, store, dict(jpegxs, pixel_format="I420"))
         with self.assertRaises(ConfigError) as failure:
             self.schemas.validate_schema(schema, uri, store, dict(settings, video_codec="h265"))
         self.assertTrue(any(issue["path"] == "/video_codec" for issue in failure.exception.issues))
+
+    def test_srt_output_jpegxs_mux_uses_frame_rate_and_source_caps(self):
+        """Budget two interlaced fields as one frame and defer source-mode validation until caps arrive."""
+        worker = load_worker(ROOT, "srt-output")
+        mux_bitrate = sys.modules[f"{worker.__module__}.mux"].mux_bitrate
+        settings = {"video_codec": "jpegxs", "video_mode": "1080i50", "mux_rate_mode": "auto",
+                    "jpegxs": {"bits_per_pixel": 3}, "audio_pairs": [{"enabled": True, "codec": "aac-mpeg4"}]}
+        self.assertEqual(mux_bitrate(settings), (171300, 171300))
+        settings.update(video_mode="source", mux_rate_mode="manual", mux_bitrate_kbps=170000)
+        self.assertEqual(mux_bitrate(settings), (0, 0))
+        video = {"width": 1920, "height": 1080, "framerate": {"fps_num": 25, "fps_den": 1}}
+        with self.assertRaisesRegex(WorkerDiagnostic, "171300"):
+            mux_bitrate(settings, video)
 
     def test_srt_output_keyframe_seconds_follow_output_frame_rate(self):
         """Use frame rate rather than field rate and keep existing frame-count settings."""

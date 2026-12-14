@@ -10,11 +10,25 @@
     "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
     "latency_ms": { "type": "integer", "minimum": 20, "maximum": 5000, "default": 125 },
     "stream_id": { "type": "string", "maxLength": 512, "pattern": "^[^\\u0000-\\u001f\\u007f]*$" },
-    "video_codec": { "const": "h264" },
+    "video_codec": { "enum": ["h264", "jpegxs"] },
     "video_mode": {
       "enum": ["source", "720p50", "720p5994", "720p60", "1080i50", "1080i5994", "1080i60", "1080p2398", "1080p24", "1080p25", "1080p2997", "1080p30", "1080p50", "1080p5994", "1080p60", "2160p25", "2160p50", "2160p5994", "2160p60"]
     },
-    "pixel_format": { "enum": ["auto", "I420", "I420_10LE", "Y42B", "I422_10LE", "Y444", "Y444_10LE"], "default": "auto" },
+    "pixel_format": { "enum": ["auto", "I420", "I420_10LE", "Y42B", "I422_10LE", "I422_12LE", "Y444", "Y444_10LE", "Y444_12LE"], "default": "auto" },
+    "jpegxs": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "bits_per_pixel": { "type": "number", "minimum": 0.001, "maximum": 100, "default": 3 },
+        "rate_control_mode": { "enum": ["cbr-precinct", "cbr-precinct-move-padding", "cbr-slice"], "default": "cbr-precinct" },
+        "quant_mode": { "enum": ["deadzone", "uniform"], "default": "deadzone" },
+        "coding_signs": { "enum": ["disable", "fast", "full"], "default": "disable" },
+        "decomp_h": { "type": "integer", "minimum": 1, "maximum": 5, "default": 5 },
+        "decomp_v": { "type": "integer", "minimum": 0, "maximum": 2, "default": 2 },
+        "slice_height": { "type": "integer", "minimum": 1, "maximum": 16, "default": 16 },
+        "threads": { "type": "integer", "minimum": 0, "maximum": 2147483647, "default": 0 }
+      }
+    },
     "video_profile": {
       "enum": ["auto", "constrained-baseline", "baseline", "main", "high", "high-10", "high-4:2:2", "high-4:4:4"],
       "default": "auto"
@@ -40,6 +54,11 @@
     }
   },
   "allOf": [
+    {
+      "if": { "properties": { "video_codec": { "const": "jpegxs" } } },
+      "then": { "properties": { "pixel_format": { "enum": ["auto", "Y42B", "I422_10LE", "I422_12LE", "Y444", "Y444_10LE", "Y444_12LE"] } } },
+      "else": { "properties": { "jpegxs": false, "pixel_format": { "not": { "enum": ["I422_12LE", "Y444_12LE"] } } } }
+    },
     { "not": { "required": ["gop_frames", "gop_seconds"] } },
     {
       "if": { "required": ["mux_rate_mode"], "properties": { "mux_rate_mode": { "const": "manual" } } },

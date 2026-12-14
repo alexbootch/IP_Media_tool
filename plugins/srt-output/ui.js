@@ -1,6 +1,6 @@
 import { appendField, selectField, srtAddressField } from "/assets/node-fields.js";
 
-const VIDEO_CODECS = [["h264", "H.264 · x264 (програмний)"]];
+const VIDEO_CODECS = [["h264", "H.264 · x264 (програмний)"], ["jpegxs", "JPEG XS · SVT (програмний)"]];
 const VIDEO_MODES = [
   ["source", "Як у джерела"], ["720p50", "720p50"], ["720p5994", "720p59.94"], ["720p60", "720p60"],
   ["1080i50", "1080i50"], ["1080i5994", "1080i59.94"], ["1080i60", "1080i60"],
@@ -14,6 +14,23 @@ const PIXEL_FORMATS = [
   ["auto", "Автоматично"], ["I420", "4:2:0 · 8 біт (I420)"], ["I420_10LE", "4:2:0 · 10 біт"],
   ["Y42B", "4:2:2 · 8 біт"], ["I422_10LE", "4:2:2 · 10 біт"],
   ["Y444", "4:4:4 · 8 біт"], ["Y444_10LE", "4:4:4 · 10 біт"],
+];
+const JPEGXS_PIXEL_FORMATS = [
+  ["auto", "Автоматично"], ["Y42B", "4:2:2 · 8 біт"], ["I422_10LE", "4:2:2 · 10 біт"], ["I422_12LE", "4:2:2 · 12 біт"],
+  ["Y444", "4:4:4 · 8 біт"], ["Y444_10LE", "4:4:4 · 10 біт"], ["Y444_12LE", "4:4:4 · 12 біт"],
+];
+const JPEGXS_PARAMETERS = [
+  { key: "bits_per_pixel", label: "Біт на піксель", min: 0.001, max: 100, step: "any", initial: 3 },
+  { key: "rate_control_mode", label: "Керування бітрейтом", initial: "cbr-precinct", choices: [
+    ["cbr-precinct", "CBR · бюджет на прецинкт"], ["cbr-precinct-move-padding", "CBR · перерозподіл заповнення між прецинктами"],
+    ["cbr-slice", "CBR · бюджет на слайс"],
+  ] },
+  { key: "quant_mode", label: "Квантування", initial: "deadzone", choices: [["deadzone", "З мертвою зоною"], ["uniform", "Рівномірне"]] },
+  { key: "coding_signs", label: "Кодування знаків", initial: "disable", choices: [["disable", "Вимкнено"], ["fast", "Швидке"], ["full", "Повне"]] },
+  { key: "decomp_h", label: "Горизонтальна декомпозиція", min: 1, max: 5, initial: 5 },
+  { key: "decomp_v", label: "Вертикальна декомпозиція", min: 0, max: 2, initial: 2 },
+  { key: "slice_height", label: "Висота слайса, рядків", min: 1, max: 16, initial: 16 },
+  { key: "threads", label: "Потоки енкодера", min: 0, max: 2147483647, initial: 0, help: "0 — автоматично." },
 ];
 const BASELINE = new Set(["constrained-baseline", "baseline"]);
 const PROFILES = [
@@ -110,6 +127,15 @@ function minimumMuxRate(video, reservePercent, pairs) {
   return Math.ceil((payload + reserve) / 100) * 100;
 }
 
+/** Estimate JPEG XS payload for a fixed standard mode using its exact frame rate. */
+function jpegxsRate(mode, bpp) {
+  const [, lines, scan, nominal] = /^(720|1080|2160)([pi])(\d+)$/.exec(mode);
+  const width = { 720: 1280, 1080: 1920, 2160: 3840 }[lines];
+  const fraction = { 2398: 24000, 2997: 30000, 5994: 60000 }[nominal];
+  const framesPerSecond = (fraction ? fraction / 1001 : Number(nominal)) / (scan === "i" ? 2 : 1);
+  return Math.ceil(width * Number(lines) * framesPerSecond * bpp / 1000);
+}
+
 /** Add an independently expandable settings section. */
 function settingsSection(container, title, open = false) {
   const section = document.createElement("details");
@@ -163,6 +189,19 @@ export function mount(container, { readOnly, request }) {
   const lowLatency = document.createElement("input");
   lowLatency.type = "checkbox";
   appendField(x264, "Оптимізація енкодера для низької затримки", lowLatency, { readOnly });
+  const jpegxs = document.createElement("fieldset");
+  jpegxs.className = "node-srt-output__encoder";
+  const jpegxsTitle = document.createElement("legend");
+  jpegxsTitle.textContent = "Параметри JPEG XS";
+  jpegxs.append(jpegxsTitle);
+  videoSettings.append(jpegxs);
+  const jpegxsFormat = appendField(jpegxs, "Піксельний формат", selectField(JPEGXS_PIXEL_FORMATS, "auto"), { readOnly });
+  const jpegxsFields = {};
+  for (const { key, label, min, max, step, initial, choices, help } of JPEGXS_PARAMETERS) {
+    const control = choices ? selectField(choices, initial) : numberInput(min, max);
+    if (step) control.step = step;
+    jpegxsFields[key] = appendField(jpegxs, label, control, { readOnly, help });
+  }
   const mux = document.createElement("fieldset");
   mux.className = "node-srt-output__mux";
   const muxTitle = document.createElement("legend");
@@ -191,6 +230,21 @@ export function mount(container, { readOnly, request }) {
   function refreshEncoder() {
     x264.hidden = codec.value !== "h264";
     x264.disabled = readOnly || x264.hidden;
+    jpegxs.hidden = codec.value !== "jpegxs";
+    jpegxs.disabled = readOnly || jpegxs.hidden;
+    refreshJpegxs();
+  }
+
+  /** Validate the relationships between JPEG XS decomposition and slice settings. */
+  function refreshJpegxs() {
+    const horizontal = jpegxsFields.decomp_h;
+    const vertical = jpegxsFields.decomp_v.valueAsNumber;
+    const slice = jpegxsFields.slice_height;
+    horizontal.setCustomValidity(horizontal.valueAsNumber < vertical
+      ? "Горизонтальна декомпозиція має бути не меншою за вертикальну." : "");
+    const multiple = 2 ** vertical;
+    slice.setCustomValidity(slice.valueAsNumber % multiple
+      ? `Висота слайса має бути кратною ${multiple}.` : "");
   }
 
   /** Explain the preserved frame count until the operator selects a time interval. */
@@ -237,16 +291,23 @@ export function mount(container, { readOnly, request }) {
     muxTarget.setCustomValidity("");
     muxHint.textContent = "";
     if (!fixed) return;
-    if (rateControl.value === "cqp") {
+    const usingJpegxs = codec.value === "jpegxs";
+    if (!usingJpegxs && rateControl.value === "cqp") {
       muxHint.textContent = "Для постійного MPEG-TS виберіть відеорежим з обмеженням бітрейту.";
       muxMode.setCustomValidity(muxHint.textContent);
       return;
     }
-    if (!bitrate.validity.valid || !muxReserve.validity.valid || !bitrate.value || !muxReserve.value) return;
+    const rate = usingJpegxs ? jpegxsFields.bits_per_pixel : bitrate;
+    if (!rate.validity.valid || !muxReserve.validity.valid || !rate.value || !muxReserve.value) return;
+    if (usingJpegxs && videoMode.value === "source") {
+      muxHint.textContent = "Бітрейт JPEG XS та мінімум MPEG-TS розрахуються після отримання формату джерела.";
+      return;
+    }
     const pairs = drafts.slice(0, pairRows.childElementCount).map(serializePair);
     if (pairs.some((pair) => pair.enabled && (!Number.isInteger(pair.bitrate_kbps)
       || pair.bitrate_kbps < 64 || pair.bitrate_kbps > 384))) return;
-    const minimum = minimumMuxRate(Number(bitrate.value), Number(muxReserve.value), pairs);
+    const videoKbps = usingJpegxs ? jpegxsRate(videoMode.value, rate.valueAsNumber) : rate.valueAsNumber;
+    const minimum = minimumMuxRate(videoKbps, Number(muxReserve.value), pairs);
     muxHint.textContent = manual ? `Мінімальний бітрейт із запасом — ${formatNumber.format(minimum)} кбіт/с.`
       : `Розрахований бітрейт MPEG-TS — ${formatNumber.format(minimum)} кбіт/с.`;
     if (manual && muxTarget.valueAsNumber < minimum) muxTarget.setCustomValidity(muxHint.textContent);
@@ -334,6 +395,7 @@ export function mount(container, { readOnly, request }) {
     if (event.target === gop || event.target === videoMode) refreshGopHelp();
     if ([videoMode, pixelFormat].includes(event.target)) refreshProfiles();
     if ([profile, rateControl, lowLatency].includes(event.target)) refreshRateFields();
+    if (jpegxs.contains(event.target)) refreshJpegxs();
     refreshMux();
   }
 
@@ -364,16 +426,21 @@ export function mount(container, { readOnly, request }) {
       }
       const settings = { mode: mode.value, address: address.read(), port: Number(port.value),
         latency_ms: Number(latency.value), stream_id: streamId.value, video_codec: codec.value,
-        video_mode: videoMode.value, pixel_format: pixelFormat.value, video_profile: profile.value,
-        rate_control: rateControl.value, speed_preset: preset.value,
-        b_frames: Number(frames.value),
-        low_latency: lowLatency.checked, audio_pairs: pairs, mux_rate_mode: muxMode.value };
-      if (!gop.checkValidity()) throw new Error(gop.validationMessage);
-      if (legacyGopFrames !== undefined && gop.value === "") settings.gop_frames = legacyGopFrames;
-      else settings.gop_seconds = gop.valueAsNumber;
-      if (rateControl.value !== "cqp") settings.bitrate_kbps = Number(bitrate.value);
-      if (!quantizer.parentElement.hidden) settings.quantizer = Number(quantizer.value);
-      if (!vbv.parentElement.hidden) settings.vbv_buffer_ms = Number(vbv.value);
+        video_mode: videoMode.value, audio_pairs: pairs, mux_rate_mode: muxMode.value };
+      if (codec.value === "jpegxs") {
+        settings.pixel_format = jpegxsFormat.value;
+        settings.jpegxs = Object.fromEntries(Object.entries(jpegxsFields).map(([key, control]) =>
+          [key, control.type === "number" ? control.valueAsNumber : control.value]));
+      } else {
+        Object.assign(settings, { pixel_format: pixelFormat.value, video_profile: profile.value,
+          rate_control: rateControl.value, speed_preset: preset.value, b_frames: Number(frames.value), low_latency: lowLatency.checked });
+        if (!gop.checkValidity()) throw new Error(gop.validationMessage);
+        if (legacyGopFrames !== undefined && gop.value === "") settings.gop_frames = legacyGopFrames;
+        else settings.gop_seconds = gop.valueAsNumber;
+        if (rateControl.value !== "cqp") settings.bitrate_kbps = Number(bitrate.value);
+        if (!quantizer.parentElement.hidden) settings.quantizer = Number(quantizer.value);
+        if (!vbv.parentElement.hidden) settings.vbv_buffer_ms = Number(vbv.value);
+      }
       if (muxMode.value !== "variable") settings.mux_reserve_percent = Number(muxReserve.value);
       if (muxMode.value === "manual") settings.mux_bitrate_kbps = Number(muxTarget.value);
       return settings;
@@ -396,9 +463,11 @@ export function mount(container, { readOnly, request }) {
         codec.prepend(unavailable);
         codec.value = "";
       }
-      refreshEncoder();
       videoMode.value = settings.video_mode ?? "source";
-      pixelFormat.value = settings.pixel_format ?? "auto";
+      pixelFormat.value = savedCodec === "h264" ? settings.pixel_format ?? "auto" : "auto";
+      jpegxsFormat.value = savedCodec === "jpegxs" ? settings.pixel_format ?? "auto" : "auto";
+      for (const { key, initial } of JPEGXS_PARAMETERS) jpegxsFields[key].value = settings.jpegxs?.[key] ?? initial;
+      refreshEncoder();
       rateControl.value = settings.rate_control ?? "bitrate";
       refreshProfiles(settings.video_profile ?? "auto");
       bitrate.value = settings.bitrate_kbps ?? 6000;

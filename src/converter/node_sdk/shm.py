@@ -23,7 +23,8 @@ RING_VERSION = 2
 RING_ABI = "mmap_ring_v2"
 MAGIC = b"IPMSHM02"
 MAX_BYTES = 128 * 1024 * 1024
-MAX_FRAME = 32 * 1024 * 1024
+# A ring must hold at least two frames, including metadata. This allows native UHD 4:4:4.
+MAX_FRAME = (MAX_BYTES - HEADER.size) // 2 - SLOT.size
 MAX_SLOTS = 64
 IDENTIFIER = re.compile(r"[a-z][a-z0-9_-]{0,63}")
 DISCONT = 1

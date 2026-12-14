@@ -683,7 +683,8 @@ export function initializeGraph({ request, role, notify }) {
       }
       if (detail.status?.node_type === "srt-output") {
         const { srt_audio_pairs: pairs, srt_silent_channels: silence, srt_bytes_sent: sent,
-          mpegts_bitrate_kbps: muxRate, mpegts_minimum_kbps: muxMinimum } = detail.status.metrics;
+          video_codec: codec, mpegts_bitrate_kbps: muxRate, mpegts_minimum_kbps: muxMinimum } = detail.status.metrics;
+        if (codec) rows.push(["Відеокодек", codec]);
         if (Number.isInteger(pairs)) rows.push(["Аудіопари в MPEG-TS", sessionNumber.format(pairs)]);
         if (silence) rows.push(["Аудіоканали з тишею", sessionNumber.format(silence)]);
         if (muxRate) rows.push(["Цільовий бітрейт MPEG-TS", `${sessionNumber.format(muxRate)} кбіт/с`]);

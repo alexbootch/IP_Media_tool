@@ -16,12 +16,13 @@ VIDEO_CODECS = {
     "video/x-h265": ("H.265", "h265parse", ("avdec_h265",), ("nvh265dec", "vah265dec")),
     "video/mpeg": ("MPEG-2", "mpegvideoparse", ("avdec_mpeg2video",), ("nvmpeg2videodec", "vampeg2dec")),
     "video/x-av1": ("AV1", "av1parse", ("dav1ddec", "av1dec", "avdec_av1"), ("nvav1dec", "vaav1dec")),
+    "image/x-jxsc": ("JPEG XS", None, ("svtjpegxsdec",), ()),
 }
 CHROMA_SUBSAMPLING = {"4:2:0": (1, 1), "4:2:2": (1, 0), "4:4:4": (0, 0)}
 RECONNECT_DELAY = 1
 DECODER_TIMEOUT = 10
 MAX_START_SKEW = 250_000_000
-TS_BUFFERS = 64
+TS_BUFFERS = 128
 AUDIO_RING = (16, 256 * 1024)
 MAX_AUDIO_TRACKS = 16
 HOSTNAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
@@ -197,23 +198,31 @@ class Worker(NodeWorker):
             self.decoder = next((name for name in software if Gst.ElementFactory.find(name) is not None), None)
             if self.decoder is None:
                 raise WorkerDiagnostic("dependency_unavailable", f"No software decoder for {codec}: install {' or '.join(software)}.")
-            if self.settings.get("hardware_decode", False):
+            if hardware and self.settings.get("hardware_decode", False):
                 self.metrics["decoder_fallback_reason"] = self.hardware_failures.get(codec, "hardware_unavailable")
                 if codec not in self.software_fallbacks:
                     self.software_fallbacks.add(codec)
                     self.metrics["decoder_fallbacks"] += 1
         self.metrics.update(decoder=self.decoder, decoder_hardware=self.hardware)
-        if self.hardware:
+        if self.hardware or not hardware:
             self.metrics.pop("decoder_fallback_reason", None)
-        parser = make(Gst, parser_name, **({"config_interval": -1} if media_type in {"video/x-h264", "video/x-h265"} else {}))
         decoder = make(Gst, self.decoder)
-        parser.get_static_pad("src").add_probe(Gst.PadProbeType.EVENT_DOWNSTREAM,
-                                               self.check_decoder_caps, decoder.get_static_pad("sink"))
+        elements = []
+        decoder_sink = decoder.get_static_pad("sink")
+        if parser_name:
+            parser = make(Gst, parser_name, **({"config_interval": -1} if media_type in {"video/x-h264", "video/x-h265"} else {}))
+            elements.append(parser)
+            caps_pad = parser.get_static_pad("src")
+        else:
+            # tsdemux already emits frame-aligned JPEG XS with depth and sampling.
+            decoder.set_property("threads", self.settings.get("jpegxs_threads", 0))
+            caps_pad = decoder_sink
+        caps_pad.add_probe(Gst.PadProbeType.EVENT_DOWNSTREAM, self.check_decoder_caps, decoder_sink)
         # SHM consumes system memory, while pixel format is negotiated by the decoder.
         output = make(Gst, "capsfilter", caps=Gst.Caps.from_string(
             "video/x-raw;video/x-raw(format:Interlaced),interlace-mode=alternate"))
         decoder.get_static_pad("src").add_probe(Gst.PadProbeType.EVENT_DOWNSTREAM, self.check_output_caps)
-        return [parser, decoder, output]
+        return [*elements, decoder, output]
 
     def check_output_caps(self, pad, info):
         """Check that the decoder supplies a linear layout and preserves source precision."""
@@ -271,9 +280,14 @@ class Worker(NodeWorker):
             return Gst.PadProbeReturn.OK
         caps = event.parse_caps()
         structure = caps.get_structure(0)
-        self.encoded_depth = max((structure.get_value(key) for key in ("bit-depth-luma", "bit-depth-chroma")
-                                  if structure.has_field(key)), default=0)
-        self.encoded_chroma = CHROMA_SUBSAMPLING.get(structure.get_string("chroma-format"))
+        if structure.get_name() == "image/x-jxsc":
+            self.encoded_depth = structure.get_int("depth")[1]
+            sampling = structure.get_string("sampling") or ""
+            self.encoded_chroma = CHROMA_SUBSAMPLING.get(sampling.removeprefix("YCbCr-"))
+        else:
+            self.encoded_depth = max((structure.get_value(key) for key in ("bit-depth-luma", "bit-depth-chroma")
+                                      if structure.has_field(key)), default=0)
+            self.encoded_chroma = CHROMA_SUBSAMPLING.get(structure.get_string("chroma-format"))
         if self.hardware and not decoder_sink.query_accept_caps(caps):
             self.decoder_rejected = True
             return Gst.PadProbeReturn.DROP
@@ -364,12 +378,14 @@ class Worker(NodeWorker):
             if check_bus(Gst, self.pipeline, allow_eos=True):
                 return "srt_program_changed"
             available = TS_BUFFERS - self.app.get_property("current-level-buffers")
-            for _ in range(min(32, available)):
+            forwarded = False
+            for _ in range(available):
                 sample = self.transport_sink.emit("try-pull-sample", 0)
                 if sample is None:
                     break
                 if self.app.emit("push-buffer", sample.get_buffer()) != Gst.FlowReturn.OK:
                     raise WorkerDiagnostic("pipeline_error", "The demuxer stopped accepting SRT payload buffers.")
+                forwarded = True
                 if first_packet is None and self.settings["mode"] == "listener":
                     self.metrics["srt_listener_stage"] = "receiving"
                 first_packet = now if first_packet is None else first_packet
@@ -408,7 +424,8 @@ class Worker(NodeWorker):
             if (self.generation is None and self.generation_wait_since is not None
                     and now - self.generation_wait_since > DECODER_TIMEOUT and "video" in self.last_sample):
                 raise WorkerDiagnostic("unsupported_format", "The incoming program did not deliver a usable A/V timeline.")
-            await asyncio.sleep(0.002)
+            # Drain high-bitrate transport without imposing an idle delay after each burst.
+            await asyncio.sleep(0 if forwarded else 0.002)
 
     async def ingest(self, endpoint, sample, now):
         """Timestamp one decoded sample on the container's common running-time clock."""
