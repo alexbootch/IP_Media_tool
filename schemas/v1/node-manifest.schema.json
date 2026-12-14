@@ -13,6 +13,7 @@
     "settings_version": { "$ref": "common.schema.json#/$defs/revision" },
     "name": { "type": "string", "minLength": 1, "maxLength": 100 },
     "description": { "type": "string", "maxLength": 1000 },
+    "deprecated": { "type": "boolean" },
     "kind": { "enum": ["input", "output", "processor"] },
     "worker": {
       "type": "object", "additionalProperties": false,
@@ -34,7 +35,7 @@
           "id": { "$ref": "common.schema.json#/$defs/identifier" },
           "name": { "type": "string", "minLength": 1, "maxLength": 80 },
           "direction": { "enum": ["input", "output"] },
-          "contract_type": { "const": "raw_av" },
+          "contract_type": { "enum": ["raw_av", "mpeg_ts"] },
           "required": { "type": "boolean" }
         }
       }

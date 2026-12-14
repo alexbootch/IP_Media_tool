@@ -42,7 +42,7 @@ def add_audio(worker, tracks, mux):
                                 for candidate in dict.fromkeys((*preferred, "S32LE", "S16LE", "F32LE"))
                                 if sink_caps.can_intersect(pcm_caps(Gst, candidate, rate))), (None, None))
         if fmt is None:
-            raise WorkerDiagnostic("unsupported_format", "The SRT audio codec cannot accept the selected stereo pair.")
+            raise WorkerDiagnostic("unsupported_format", "The MPEG-TS audio codec cannot accept the selected stereo pair.")
         target = pcm_caps(Gst, fmt, target_rate)
         tail = [make(Gst, "capsfilter", caps=target), encoder, *encoded, queue(Gst)]
         if len(routes) > 1:
@@ -57,7 +57,7 @@ def add_audio(worker, tracks, mux):
             track = descriptions[endpoint]
             original, rate = track["format"], track["sample_rate"]
             if original not in PCM_BYTES:
-                raise WorkerDiagnostic("unsupported_format", "SRT audio needs interleaved S16LE, S32LE or F32LE PCM.")
+                raise WorkerDiagnostic("unsupported_format", "MPEG-TS audio encoding needs interleaved S16LE, S32LE or F32LE PCM.")
             app = worker.make_source(pcm_caps(Gst, original, rate), 12)
             branch = [app]
             if original != fmt:
@@ -71,7 +71,7 @@ def add_audio(worker, tracks, mux):
                 link_chain(worker.pipeline, *branch, last)
                 pad = mixer.request_pad_simple("sink_%u")
                 if pad is None or last.get_static_pad("src").link(pad) != Gst.PadLinkReturn.OK:
-                    raise WorkerDiagnostic("unsupported_format", "Cannot align the SRT audio pair by timestamp.")
+                    raise WorkerDiagnostic("unsupported_format", "Cannot align the selected audio pair by timestamp.")
             else:
                 worker.link_mux_branch(mux, 257 + index, [*branch, *tail])
             sources[endpoint].append((app, PCM_BYTES[original], track["channels"], tuple(slots)))
@@ -95,7 +95,7 @@ def audio_encoder(Gst, pair):
         elif pair["mode"] == "stereo":
             encoder = make(Gst, "avenc_mp2", bitrate=bitrate * 1000)
         else:
-            raise WorkerDiagnostic("dependency_unavailable", "SRT MP2 Dual Mono requires GStreamer twolamemp2enc.")
+            raise WorkerDiagnostic("dependency_unavailable", "MP2 Dual Mono requires GStreamer twolamemp2enc.")
         return [encoder, make(Gst, "mpegaudioparse"), make(Gst, "capsfilter", caps=Gst.Caps.from_string(
             "audio/mpeg,mpegversion=1,layer=2,parsed=true"))]
     mpeg2 = codec == "aac-mpeg2"
@@ -104,11 +104,11 @@ def audio_encoder(Gst, pair):
         "audio/mpeg,mpegversion=4,base-profile=lc,stream-format=adts,framed=true"))]
     if mpeg2:
         # Retain the LC profile bits already written by aacparse when selecting the MPEG-2 ID.
-        from .adts import Mpeg2Adts
+        from .mpegts_adts import Mpeg2Adts
 
         if Gst.ElementFactory.find("ipmediasrtmpeg2adts") is None:
             if not Gst.Element.register(None, "ipmediasrtmpeg2adts", Gst.Rank.NONE, Mpeg2Adts):
-                raise WorkerDiagnostic("dependency_unavailable", "Cannot register the SRT MPEG-2 AAC framer.")
+                raise WorkerDiagnostic("dependency_unavailable", "Cannot register the MPEG-2 AAC framer.")
         chain.append(make(Gst, "ipmediasrtmpeg2adts"))
     return chain
 

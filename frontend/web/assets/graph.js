@@ -93,7 +93,8 @@ export function initializeGraph({ request, role, notify }) {
   const $ = (id) => document.getElementById(id);
   const ui = {
     viewport: $("graph-viewport"), stage: $("graph-stage"), plane: $("graph-plane"), cards: $("graph-nodes"), edges: $("graph-edges"),
-    bank: $("node-bank"), inputBank: $("node-bank-input"), outputBank: $("node-bank-output"), reload: $("graph-reload"),
+    bank: $("node-bank"), inputBank: $("node-bank-input"), processorBank: $("node-bank-processor"),
+    outputBank: $("node-bank-output"), reload: $("graph-reload"),
     runtime: $("graph-runtime"), dialog: $("graph-dialog"), remove: $("graph-node-delete"),
     zoomIn: $("graph-zoom-in"), zoomOut: $("graph-zoom-out"), zoomReset: $("graph-zoom-reset"), zoomFit: $("graph-zoom-fit"),
     form: $("graph-form"), name: $("graph-name"), settings: $("graph-settings"), connections: $("graph-connections"),
@@ -659,7 +660,7 @@ export function initializeGraph({ request, role, notify }) {
       if (Number.isInteger(detail.last_exit_code)) rows.push(["Останній код завершення", detail.last_exit_code]);
       for (const [key, label] of Object.entries(SESSION_COUNTER_LABELS)) {
         const value = session.counters[key];
-        const resumedOutput = key === "srt_reconnects" && detail.status?.node_type === "srt-output";
+        const resumedOutput = key === "srt_reconnects" && ["srt-output", "srt-ts-output"].includes(detail.status?.node_type);
         if (!Number.isFinite(value)) continue;
         let formatted = sessionNumber.format(value);
         if (key === "srt_backpressure_drops") {
@@ -681,15 +682,16 @@ export function initializeGraph({ request, role, notify }) {
         if (metrics?.video_shm_format) rows.push(["Формат у SHM", metrics.video_shm_format]);
         if (reason) rows.push(["Причина переходу на CPU", reason]);
       }
-      if (detail.status?.node_type === "srt-output") {
+      if (["srt-output", "srt-ts-output", "x264-encoder", "jpegxs-encoder"].includes(detail.status?.node_type)) {
         const { srt_audio_pairs: pairs, srt_silent_channels: silence, srt_bytes_sent: sent,
-          video_codec: codec, mpegts_bitrate_kbps: muxRate, mpegts_minimum_kbps: muxMinimum } = detail.status.metrics;
+          ts_bytes: published, video_codec: codec, mpegts_bitrate_kbps: muxRate, mpegts_minimum_kbps: muxMinimum } = detail.status.metrics;
         if (codec) rows.push(["Відеокодек", codec]);
         if (Number.isInteger(pairs)) rows.push(["Аудіопари в MPEG-TS", sessionNumber.format(pairs)]);
         if (silence) rows.push(["Аудіоканали з тишею", sessionNumber.format(silence)]);
         if (muxRate) rows.push(["Цільовий бітрейт MPEG-TS", `${sessionNumber.format(muxRate)} кбіт/с`]);
         if (muxMinimum) rows.push(["Мінімальний бітрейт MPEG-TS із запасом", `${sessionNumber.format(muxMinimum)} кбіт/с`]);
         if (Number.isFinite(sent)) rows.push(["Передано через SRT", formatBytes(sent)]);
+        if (Number.isFinite(published)) rows.push(["Опубліковано MPEG-TS у SHM", formatBytes(published)]);
       }
       const delay = detail.status?.metrics?.playout_delay_ms;
       if (Number.isFinite(delay)) rows.push(["Буфер відтворення", `${sessionNumber.format(delay)} мс`]);
@@ -806,14 +808,16 @@ export function initializeGraph({ request, role, notify }) {
     catch (failure) { report(failure); }
   }
 
-  /** Create two banks strictly from the installed module catalog. */
+  /** Build node banks from the installed module catalog. */
   function renderBank() {
     bankItems.length = 0;
     ui.inputBank.replaceChildren();
+    ui.processorBank.replaceChildren();
     ui.outputBank.replaceChildren();
+    const banks = { input: ui.inputBank, processor: ui.processorBank, output: ui.outputBank };
     for (const module of modules.values()) {
-      const group = module.kind === "input" ? ui.inputBank : module.kind === "output" ? ui.outputBank : null;
-      if (!group) continue;
+      const group = banks[module.kind];
+      if (!group || module.deprecated) continue;
       const item = button(module.name, (event) => {
         if (event.detail !== 0) return;
         const bounds = ui.viewport.getBoundingClientRect();
@@ -1057,8 +1061,9 @@ export function initializeGraph({ request, role, notify }) {
     ui.name.value = config?.name ?? modules.get(type)?.name ?? "";
     ui.settings.value = JSON.stringify(config?.settings ?? {}, null, 2);
     const module = modules.get(type);
-    const inputs = module?.kind === "output" ? [] : (module?.ports ?? []).filter((port) => port.direction === "input");
-    if (config && module?.kind !== "output") {
+    const usesEdges = module?.kind === "output" || module?.kind === "processor";
+    const inputs = usesEdges ? [] : (module?.ports ?? []).filter((port) => port.direction === "input");
+    if (config && !usesEdges) {
       for (const id of Object.keys(config.connections)) {
         if (!inputs.some((port) => port.id === id)) inputs.push({ id, name: id });
       }
@@ -1131,7 +1136,7 @@ export function initializeGraph({ request, role, notify }) {
         catch { throw new Error("Параметри мають бути коректним JSON."); }
       }
       if (!settings || Array.isArray(settings) || typeof settings !== "object") throw new Error("Параметри мають бути JSON-об’єктом.");
-      const connections = manifest.kind === "output" ? (draft.connections ?? {}) : Object.create(null);
+      const connections = manifest.kind === "input" ? Object.create(null) : (draft.connections ?? {});
       for (const source of ui.connections.querySelectorAll("select")) {
         if (!source.value) continue;
         const [source_node_id, source_port_id] = JSON.parse(source.value);

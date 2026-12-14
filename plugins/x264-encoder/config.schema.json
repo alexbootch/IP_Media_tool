@@ -1,0 +1,380 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "x264 Encoder settings v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "video_mode",
+    "audio_pairs"
+  ],
+  "properties": {
+    "video_mode": {
+      "enum": [
+        "source",
+        "720p50",
+        "720p5994",
+        "720p60",
+        "1080i50",
+        "1080i5994",
+        "1080i60",
+        "1080p2398",
+        "1080p24",
+        "1080p25",
+        "1080p2997",
+        "1080p30",
+        "1080p50",
+        "1080p5994",
+        "1080p60",
+        "2160p25",
+        "2160p50",
+        "2160p5994",
+        "2160p60"
+      ]
+    },
+    "pixel_format": {
+      "enum": [
+        "auto",
+        "I420",
+        "I420_10LE",
+        "Y42B",
+        "I422_10LE",
+        "Y444",
+        "Y444_10LE"
+      ],
+      "default": "auto"
+    },
+    "video_profile": {
+      "enum": [
+        "auto",
+        "constrained-baseline",
+        "baseline",
+        "main",
+        "high",
+        "high-10",
+        "high-4:2:2",
+        "high-4:4:4"
+      ],
+      "default": "auto"
+    },
+    "rate_control": {
+      "enum": [
+        "bitrate",
+        "cbr",
+        "cqp",
+        "crf"
+      ],
+      "default": "bitrate"
+    },
+    "quantizer": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 50,
+      "default": 23
+    },
+    "vbv_buffer_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000,
+      "default": 600
+    },
+    "low_latency": {
+      "type": "boolean",
+      "default": true
+    },
+    "b_frames": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 16,
+      "default": 0
+    },
+    "bitrate_kbps": {
+      "type": "integer",
+      "minimum": 100,
+      "maximum": 100000,
+      "default": 6000
+    },
+    "mux_rate_mode": {
+      "enum": [
+        "variable",
+        "auto",
+        "manual"
+      ],
+      "default": "variable"
+    },
+    "mux_bitrate_kbps": {
+      "type": "integer",
+      "minimum": 100,
+      "maximum": 1000000
+    },
+    "mux_reserve_percent": {
+      "type": "integer",
+      "minimum": 5,
+      "maximum": 100,
+      "default": 10
+    },
+    "gop_frames": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 600
+    },
+    "gop_seconds": {
+      "type": "number",
+      "minimum": 0.02,
+      "maximum": 60,
+      "default": 1
+    },
+    "speed_preset": {
+      "enum": [
+        "ultrafast",
+        "superfast",
+        "veryfast",
+        "faster",
+        "fast",
+        "medium",
+        "slow",
+        "slower",
+        "veryslow",
+        "placebo"
+      ],
+      "default": "veryfast"
+    },
+    "audio_pairs": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "prefixItems": [
+        {
+          "$ref": "#/$defs/audio_pair",
+          "properties": {
+            "enabled": {
+              "const": true
+            }
+          }
+        }
+      ],
+      "items": {
+        "$ref": "#/$defs/audio_pair"
+      }
+    }
+  },
+  "allOf": [
+    {
+      "not": {
+        "required": [
+          "gop_frames",
+          "gop_seconds"
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "mux_rate_mode"
+        ],
+        "properties": {
+          "mux_rate_mode": {
+            "const": "manual"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "mux_bitrate_kbps"
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "mux_rate_mode"
+        ],
+        "properties": {
+          "mux_rate_mode": {
+            "enum": [
+              "auto",
+              "manual"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "rate_control": {
+            "not": {
+              "const": "cqp"
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "video_profile"
+        ],
+        "properties": {
+          "video_profile": {
+            "enum": [
+              "baseline",
+              "constrained-baseline"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "video_mode": {
+            "not": {
+              "enum": [
+                "1080i50",
+                "1080i5994",
+                "1080i60"
+              ]
+            }
+          },
+          "b_frames": {
+            "const": 0
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "low_latency": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "b_frames": {
+            "const": 0
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "audio_pair": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "source_pair",
+        "codec",
+        "mode"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "source_pair": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32
+        },
+        "codec": {
+          "enum": [
+            "aac-mpeg4",
+            "aac-mpeg2",
+            "mp2",
+            "pcm"
+          ]
+        },
+        "mode": {
+          "enum": [
+            "stereo",
+            "dual_mono",
+            "left_both",
+            "right_both"
+          ]
+        },
+        "bitrate_kbps": {
+          "type": "integer",
+          "minimum": 64,
+          "maximum": 384,
+          "default": 192
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "codec": {
+                "enum": [
+                  "aac-mpeg4",
+                  "aac-mpeg2"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "mode": {
+                "enum": [
+                  "stereo",
+                  "left_both",
+                  "right_both"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "codec": {
+                "const": "mp2"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "mode": {
+                "enum": [
+                  "stereo",
+                  "dual_mono"
+                ]
+              },
+              "bitrate_kbps": {
+                "enum": [
+                  64,
+                  80,
+                  96,
+                  112,
+                  128,
+                  160,
+                  192,
+                  224,
+                  256,
+                  320,
+                  384
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "codec": {
+                "const": "pcm"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "mode": {
+                "enum": [
+                  "stereo",
+                  "dual_mono"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

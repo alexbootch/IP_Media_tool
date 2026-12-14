@@ -10,9 +10,12 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
+from converter.config.modules import ModuleRegistry
 from converter.config.validation import ConfigError, SchemaRegistry
+from converter.node_sdk import mpegts_encoder, mpegts_mux, mpegts_video
+from converter.node_sdk.media import validate_contract
 from converter.node_sdk.runner import load_worker
-from converter.node_sdk.shm import DISCONT, MediaFrame
+from converter.node_sdk.shm import DISCONT, RING_ABI, RING_VERSION, MediaFrame
 from converter.node_sdk.worker import WorkerContext, WorkerDiagnostic
 from converter.runtime.protocol import MAX_FRAME, encode_frame
 from converter.runtime.supervisor import Supervisor, WorkerEntry
@@ -195,8 +198,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
     def test_srt_output_mpegts_budget_includes_enabled_pairs_and_headroom(self):
         """Allow legacy variable TS and validate automatic and manual TS bitrate budgets."""
-        worker = load_worker(ROOT, "srt-output")
-        mux_bitrate = sys.modules[f"{worker.__module__}.mux"].mux_bitrate
+        mux_bitrate = mpegts_mux.mux_bitrate
         settings = {"bitrate_kbps": 6000, "rate_control": "cbr", "audio_pairs": [
             {"enabled": True, "codec": "aac-mpeg4", "bitrate_kbps": 192},
             {"enabled": False, "codec": "pcm"},
@@ -236,8 +238,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         """Use the full raster at the encoder input and the codestream field height at the mux."""
         from converter.node_sdk.gst_shm import gst
 
-        worker = load_worker(ROOT, "srt-output")
-        video = sys.modules[f"{worker.__module__}.video"]
+        video = mpegts_video
         Gst = gst()
         settings = {"video_codec": "jpegxs", "video_mode": "source", "pixel_format": "I422_10LE"}
         caps = "video/x-raw,format=I422_10LE,width=1920,height=1080,framerate=25/1"
@@ -255,8 +256,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
     def test_srt_output_h264_cbr_sets_vbv_and_hrd(self):
         """Apply the H.264 CBR configuration to the interlaced encoder as well."""
-        worker = load_worker(ROOT, "srt-output")
-        video = sys.modules[f"{worker.__module__}.video"]
+        video = mpegts_video
         encoder = Mock()
         settings = {"bitrate_kbps": 8000, "b_frames": 0, "rate_control": "cbr"}
         with patch.object(video, "set_enum") as set_enum:
@@ -283,8 +283,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
     def test_srt_output_jpegxs_mux_uses_frame_rate_and_source_caps(self):
         """Budget two interlaced fields as one frame and defer source-mode validation until caps arrive."""
-        worker = load_worker(ROOT, "srt-output")
-        mux_bitrate = sys.modules[f"{worker.__module__}.mux"].mux_bitrate
+        mux_bitrate = mpegts_mux.mux_bitrate
         settings = {"video_codec": "jpegxs", "video_mode": "1080i50", "mux_rate_mode": "auto",
                     "jpegxs": {"bits_per_pixel": 3}, "audio_pairs": [{"enabled": True, "codec": "aac-mpeg4"}]}
         self.assertEqual(mux_bitrate(settings), (171300, 171300))
@@ -329,8 +328,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
     def test_srt_output_keyframe_seconds_follow_output_frame_rate(self):
         """Use frame rate rather than field rate and keep existing frame-count settings."""
-        worker = load_worker(ROOT, "srt-output")
-        video = sys.modules[f"{worker.__module__}.video"]
+        video = mpegts_video
         for mode, expected in (("1080p50", 50), ("1080i50", 25), ("1080i5994", 30), ("1080p2398", 24)):
             with self.subTest(mode=mode):
                 self.assertEqual(video.key_interval_frames({}, *video.MODES[mode][2:]), expected)
@@ -341,7 +339,6 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def test_srt_output_retries_full_appsrc_until_the_frame_expires(self):
         """Send after transient queue pressure and count a drop only after the deadline."""
         worker_class = load_worker(ROOT, "srt-output")
-        plugin = sys.modules[worker_class.__module__]
         first_frame = MediaFrame(b"video", pts=0, duration=20_000_000)
         cases = ((420_000_000, 0, False), (500_000_000, 4, True), (810_000_000, 4, True))
         for now, queue_level, expires in cases:
@@ -362,7 +359,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                                                 "srt_video_backpressure_drops"), 0)
                 app = Mock()
                 app.get_property.side_effect = (4, 4, queue_level, 4)
-                with patch.object(plugin, "check_bus"), self.assertRaises(EOFError):
+                with patch.object(mpegts_encoder, "check_bus"), self.assertRaises(EOFError):
                     await worker.feed("video", app, {}, first_frame)
                 if expires:
                     worker.push.assert_not_called()
@@ -372,6 +369,33 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(worker.metrics["srt_backpressure_drops"], int(expires))
                 self.assertEqual(worker.metrics["srt_video_backpressure_drops"], int(expires))
                 self.assertEqual(worker.metrics["late_drops"], 0)
+
+    def test_srt_ts_output_requires_an_encoder_edge(self):
+        """Accept either encoder while rejecting raw video on the MPEG-TS SRT input."""
+        modules = ModuleRegistry(ROOT / "plugins", self.schemas)
+        modules.scan()
+        self.assertIn("srt-ts-output", modules.modules)
+        for encoder in ("x264-encoder", "jpegxs-encoder"):
+            with self.subTest(encoder=encoder):
+                self.assertIn(encoder, modules.modules)
+                nodes = {NODE_ID: {"type": encoder, "connections": {}}, INSTANCE_ID: {
+                    "type": "srt-ts-output", "connections": {"in": {"source_node_id": NODE_ID, "source_port_id": "out"}}}}
+                self.assertFalse(any(issue["severity"] == "error" for issue in modules.validate_graph(nodes)))
+                nodes[NODE_ID]["type"] = "sdi-input"
+                self.assertTrue(any(issue["code"] == "invalid_connection" for issue in modules.validate_graph(nodes)))
+
+    def test_mpegts_contract_has_one_packet_endpoint(self):
+        """Accept an opaque TS endpoint and reject a declaration mixing raw A/V and TS."""
+        generation = "30000000-0000-4000-8000-000000000001"
+        contract = {"schema_version": 1, "source_node_id": NODE_ID, "source_port_id": "out",
+                    "instance_id": INSTANCE_ID, "contract_revision": 1, "transport_generation": generation,
+                    "state": "ready", "video": None, "audio": [], "mpeg_ts": {"endpoint_id": "ts", "packet_size": 188},
+                    "endpoints": [{"endpoint_id": "ts", "transport": "shm", "descriptor_version": RING_VERSION,
+                                   "descriptor": {"abi": RING_ABI, "slots": 64, "slot_bytes": 1316}}],
+                    "timing": {"model_version": 1, "clock_domain_id": generation, "timestamp_unit": "ns"}}
+        validate_contract(self.schemas, ROOT, contract)
+        with self.assertRaises(ConfigError):
+            validate_contract(self.schemas, ROOT, {**contract, "audio": [{}]})
 
     async def test_live_media_withdrawal_has_a_correlated_request(self):
         """Withdraw a published generation while the worker is still running."""

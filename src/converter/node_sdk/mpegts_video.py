@@ -1,4 +1,4 @@
-"""Convert a raw SHM video stream only as required by the selected SRT encoder."""
+"""Convert raw video only as required by the selected MPEG-TS encoder."""
 
 from fractions import Fraction
 

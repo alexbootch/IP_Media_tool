@@ -113,13 +113,13 @@ class WorkerContext:
         async with self._write_lock:
             await write_frame(self.writer, message)
 
-    def create_shm_generation(self, source_port_id, *, video, audio, buffers):
+    def create_shm_generation(self, source_port_id, *, video=None, audio=(), buffers, mpeg_ts=None):
         """Allocate rings for an output port using actual negotiated stream metadata."""
         if self.media_root is None or self.cancelled.is_set() or not any(port["id"] == source_port_id and port["direction"] == "output" for port in self.ports):
             raise ConfigError("invalid_config", "SHM generation requires a declared output port.")
         if len(self.generations) >= 64 or sum(item.port_id == source_port_id for item in self.generations.values()) >= 2:
             raise ConfigError("transport_error", "Close unused generations before allocating new rings.")
-        generation = ShmGeneration(self, source_port_id, video, audio, buffers)
+        generation = ShmGeneration(self, source_port_id, video, list(audio), buffers, mpeg_ts)
         self.generations[generation.generation] = generation
         return generation
 

@@ -633,6 +633,9 @@ class Supervisor:
         previous = self.contracts.get(source)
         publishing = message["kind"] == "contract"
         if publishing:
+            port = next(port for port in manifest["ports"] if port["id"] == port_id)
+            if port["contract_type"] != ("mpeg_ts" if "mpeg_ts" in payload else "raw_av"):
+                raise ConfigError("transport_error", "Media contract type does not match the publisher port.")
             if previous is not None and previous["transport_generation"] == payload["transport_generation"]:
                 raise ConfigError("transport_error", "Media replacement requires a new generation.")
             validate_contract(self.modules.schemas, self.media_root, payload, inspect_rings=True)
@@ -699,7 +702,7 @@ class Supervisor:
                 listener = status["metrics"].get("srt_listener_stage")
                 if isinstance(listener, str) and listener != previous_listener and listener in SRT_LISTENER_MESSAGES:
                     self._log(entry, "srt.listener", message=SRT_LISTENER_MESSAGES[listener])
-            if status["node_type"] == "srt-output":
+            if status["node_type"] in {"srt-output", "srt-ts-output"}:
                 for key, description in SRT_OUTPUT_EVENTS.items():
                     count = status["metrics"].get(key)
                     previous_count = previous_metrics.get(key, 0)

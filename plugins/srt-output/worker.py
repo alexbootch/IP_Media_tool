@@ -1,23 +1,18 @@
 """Encode one SHM generation and publish its synchronized MPEG-TS over SRT."""
 
 import asyncio
-from dataclasses import replace
 from ipaddress import ip_address
 import re
 
-from converter.node_sdk import DISCONT, NodeWorker, WorkerDiagnostic
+from converter.node_sdk import NodeWorker, WorkerDiagnostic
 from converter.node_sdk.gst_pipeline import check_bus, link_chain, make, play
-from converter.node_sdk.gst_shm import gst, to_gst_buffer, video_flag_map
-from converter.node_sdk.shm import INTERLACED, TOP_FIELD_FIRST
+from converter.node_sdk.gst_shm import gst, video_flag_map
+from converter.node_sdk.mpegts_audio import add_audio, queue
+from converter.node_sdk.mpegts_encoder import RawAvPump
+from converter.node_sdk.mpegts_mux import mux_bitrate
+from converter.node_sdk.mpegts_video import build_video, validate_jpegxs
 
-from .audio import add_audio, queue, select_pcm
-from .mux import mux_bitrate
-from .video import build_video, validate_jpegxs
 
-
-PUSH_AHEAD_NS = 100_000_000
-MAX_LATE_NS = 300_000_000
-MEDIA_TIMEOUT = 5
 HOST_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
 
 
@@ -31,7 +26,7 @@ def transport_address(address):
         raise WorkerDiagnostic("invalid_config", "Enter a valid SRT host name or IP address.") from None
 
 
-class Worker(NodeWorker):
+class Worker(RawAvPump, NodeWorker):
     """Own the receiver-independent SHM cursor, encoder pipeline and SRT socket."""
 
     async def validate_config(self, config):
@@ -81,12 +76,6 @@ class Worker(NodeWorker):
             self.reader = self.context.open_shm(contract)
             self.metrics["generation"] = contract["transport_generation"]
             self.task = asyncio.create_task(self.consume(contract))
-
-    def make_source(self, caps, maximum):
-        """Provide live TIME buffers while keeping the software encoder's backlog bounded."""
-        Gst = self.Gst
-        return make(Gst, "appsrc", caps=caps, is_live=True, format=Gst.Format.TIME,
-                    do_timestamp=False, block=False, max_bytes=0, max_buffers=maximum)
 
     def make_sink(self):
         """Set Caller destination or Listener bind address and optional Stream ID filter."""
@@ -138,13 +127,6 @@ class Worker(NodeWorker):
         stats = self.sink.get_property("stats")
         return stats.get_uint64("bytes-sent-total")[1], True
 
-    def link_mux_branch(self, mux, pid, chain):
-        """Reserve a stable PID and connect one encoded or packed elementary stream."""
-        link_chain(self.pipeline, *chain)
-        pad = mux.request_pad_simple(f"sink_{pid}")
-        if pad is None or chain[-1].get_static_pad("src").link(pad) != self.Gst.PadLinkReturn.OK:
-            raise WorkerDiagnostic("unsupported_format", f"Cannot attach MPEG-TS PID {pid} to the SRT muxer.")
-
     def build_pipeline(self, video, tracks):
         """Construct both media branches and the bounded network egress."""
         Gst = self.Gst
@@ -171,24 +153,6 @@ class Worker(NodeWorker):
         app = self.make_source(Gst.Caps.from_string(video["caps"]), 4)
         self.link_mux_branch(mux, 256, [app, *video_chain, queue(Gst)])
         return app, add_audio(self, tracks, mux)
-
-    async def resolve_field_order(self, video):
-        """Use the first interlaced SHM buffer's field flags if caps omit the order."""
-        if video["interlace_mode"] != "interleaved" or video["field_order"] is not None:
-            return video, None
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + MEDIA_TIMEOUT
-        while (frame := self.reader.read(video["endpoint_id"], newest=True)) is None:
-            if loop.time() >= deadline:
-                raise WorkerDiagnostic("timeout", "SRT Output did not receive the first video frame from SHM.")
-            await asyncio.sleep(0.01)
-        if frame.flags & INTERLACED:
-            order = "top-field-first" if frame.flags & TOP_FIELD_FIRST else "bottom-field-first"
-            caps = self.Gst.Caps.from_string(video["caps"])
-            caps.set_value("field-order", order)
-            video = {**video, "caps": caps.to_string(), "field_order": order}
-        self.metrics["shm_skipped"] += frame.skipped
-        return video, frame
 
     async def consume(self, contract):
         """Keep Listener open and retry transient Caller socket failures with bounded backoff."""
@@ -217,87 +181,20 @@ class Worker(NodeWorker):
             delay = min(delay * 2, 5)
 
     async def feed(self, video_endpoint, video_app, audio, first_frame):
-        """Pace independent SHM streams using one timestamp offset for picture and sound."""
-        Gst = self.Gst
-        loop = asyncio.get_running_loop()
-        submitted = dict.fromkeys((video_endpoint, *audio), loop.time())
-        sources = {endpoint: ([(video_app,)] if endpoint == video_endpoint else audio[endpoint])
-                   for endpoint in submitted}
-        pending = {} if first_frame is None else {video_endpoint: first_frame}
-        last_pts = {}
-        discontinuous = set(sources)
-        waiting_for_queue = set()
-        origin = anchor = None
-        progress = 0
-        next_stats = loop.time()
-        last_send = None
-        while True:
-            check_bus(Gst, self.pipeline)
-            clock, base = self.pipeline.get_clock(), self.pipeline.get_base_time()
-            now = max(0, clock.get_time() - base) if clock is not None and base not in (0, Gst.CLOCK_TIME_NONE) else None
-            for endpoint in sources:
-                if endpoint in pending:
-                    continue
-                frame = self.reader.read(endpoint, newest=endpoint not in last_pts and origin is None)
-                if frame is not None:
-                    pending[endpoint] = frame
-                    submitted[endpoint] = loop.time()
-                    self.metrics["shm_skipped"] += frame.skipped
-                    if frame.skipped:
-                        discontinuous.add(endpoint)
-            if origin is None and now is not None and len(pending) == len(sources):
-                earliest = min(pending, key=lambda endpoint: pending[endpoint].pts)
-                first_pts = pending[earliest].pts
-                if max(frame.pts for frame in pending.values()) - first_pts > MAX_LATE_NS:
-                    del pending[earliest]
-                    self.metrics["startup_drops"] += 1
-                else:
-                    origin, anchor = first_pts, now + PUSH_AHEAD_NS
-            if origin is not None and now is not None:
-                for endpoint, frame in list(pending.items()):
-                    scheduled = anchor + frame.pts - origin
-                    if scheduled > now + PUSH_AHEAD_NS:
-                        continue
-                    is_video = endpoint == video_endpoint
-                    if frame.pts < origin or frame.pts <= last_pts.get(endpoint, -1):
-                        del pending[endpoint]
-                        waiting_for_queue.discard(endpoint)
-                        self.metrics["timestamp_drops"] += 1
-                        discontinuous.add(endpoint)
-                        continue
-                    late = scheduled < now - MAX_LATE_NS
-                    full = not late and any(app.get_property("current-level-buffers") >= app.get_property("max-buffers")
-                                            for app, *_ in sources[endpoint])
-                    if full and scheduled > now:
-                        # Retry within the existing push-ahead interval without delaying playout.
-                        waiting_for_queue.add(endpoint)
-                        continue
-                    del pending[endpoint]
-                    if late or full:
-                        if full or endpoint in waiting_for_queue:
-                            self.metrics["srt_backpressure_drops"] += 1
-                            counter = "srt_video_backpressure_drops" if is_video else "srt_audio_backpressure_drops"
-                            self.metrics[counter] += 1
-                        else:
-                            self.metrics["late_drops"] += 1
-                        waiting_for_queue.discard(endpoint)
-                        discontinuous.add(endpoint)
-                        continue
-                    waiting_for_queue.discard(endpoint)
-                    if endpoint in discontinuous:
-                        frame = replace(frame, flags=frame.flags | DISCONT)
-                    self.push(sources[endpoint], frame, origin, anchor, video=is_video)
-                    last_pts[endpoint] = frame.pts
-                    discontinuous.discard(endpoint)
-            stamp = loop.time()
-            if stamp - min(submitted.values()) > MEDIA_TIMEOUT:
-                raise WorkerDiagnostic("timeout", "SRT Output stopped receiving timed media from SHM.")
-            if stamp >= next_stats:
-                total, has_receiver = self.send_progress()
-                last_send = await self.update_send_status(total - progress, has_receiver, stamp, last_send)
-                progress = total
-                next_stats = stamp + 0.25
-            await asyncio.sleep(0.002)
+        """Run the shared encoder pump with the legacy sender's progress observer."""
+        self.transport_progress = 0
+        self.next_stats = asyncio.get_running_loop().time()
+        self.last_send = None
+        await super().feed(video_endpoint, video_app, audio, first_frame)
+
+    async def drain_mux(self):
+        """Observe the legacy transport's progress while the shared pump feeds the muxer."""
+        stamp = asyncio.get_running_loop().time()
+        if stamp >= self.next_stats:
+            total, has_receiver = self.send_progress()
+            self.last_send = await self.update_send_status(total - self.transport_progress, has_receiver, stamp, self.last_send)
+            self.transport_progress = total
+            self.next_stats = stamp + 0.25
 
     async def update_send_status(self, delta, has_receiver, stamp, last_send):
         """Report transport activity separately from a live producer or a full queue."""
@@ -314,22 +211,6 @@ class Worker(NodeWorker):
         if state == "running" and (not has_receiver or last_send is not None and stamp - last_send >= 1):
             await self.context.set_state("waiting_signal")
         return last_send
-
-    def push(self, destinations, frame, origin, anchor, *, video):
-        """Copy each selected pair while preserving the original A/V timestamp relationship."""
-        Gst = self.Gst
-        native = sum(bit for bit, shared in self.flags if frame.flags & shared) if video else 0
-        for app, *mapping in destinations:
-            sample = replace(frame, data=select_pcm(frame.data, *mapping)) if mapping else frame
-            buffer = to_gst_buffer(Gst, sample, base=origin, video_flags=native)
-            buffer.pts += anchor
-            if buffer.dts != Gst.CLOCK_TIME_NONE:
-                buffer.dts += anchor
-            result = app.emit("push-buffer", buffer)
-            if result != Gst.FlowReturn.OK:
-                check_bus(Gst, self.pipeline)
-                raise WorkerDiagnostic("pipeline_error", f"SRT appsrc push-buffer returned {result.value_nick}.")
-            self.metrics["video_buffers" if video else "audio_buffers"] += 1
 
     async def get_status(self):
         """Expose session counters and propagate a fatal branch error to the runtime."""

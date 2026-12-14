@@ -1,0 +1,4 @@
+[data-node-type="srt-ts-output"] > .node-srt-ts-output__fields {
+  display: grid;
+  gap: var(--node-field-gap);
+}

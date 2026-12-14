@@ -5,7 +5,7 @@ from math import ceil
 
 from converter.node_sdk import WorkerDiagnostic
 
-from .video import JPEGXS_DEFAULT_BPP, output_dimensions
+from .mpegts_video import JPEGXS_DEFAULT_BPP, output_dimensions
 
 DEFAULT_MUX_RESERVE_PERCENT = 10
 MIN_MUX_RESERVE_KBPS = 250

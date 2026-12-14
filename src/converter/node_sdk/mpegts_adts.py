@@ -1,4 +1,4 @@
-"""Mark MPEG-2 AAC-LC access units after GStreamer's ADTS framing."""
+"""Mark MPEG-2 AAC-LC access units for MPEG-TS after GStreamer's ADTS framing."""
 
 import gi
 

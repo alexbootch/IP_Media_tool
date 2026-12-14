@@ -16,20 +16,30 @@ class GenerationRetired(Exception):
 
 
 def validate_sample(layout, frame):
-    """Reject noncanonical frame sizes and incomplete interleaved PCM samples."""
+    """Reject partial frames, PCM samples and transport packets."""
     exact, alignment = layout
     size = len(frame.data)
     if (exact and size != alignment) or (not exact and size % alignment):
-        raise ConfigError("unsupported_format", "Sample bytes do not match the canonical raw layout.")
+        raise ConfigError("unsupported_format", "Sample bytes do not match the published media layout.")
+
+
+def media_layouts(contract):
+    """Resolve either a packet-aligned TS endpoint or its existing raw A/V layouts."""
+    if ts := contract.get("mpeg_ts"):
+        return {ts["endpoint_id"]: (False, ts["packet_size"])}
+    return validate_caps(contract["video"], contract["audio"])
 
 
 def validate_contract(schemas, root, contract, *, inspect_rings=False):
     """Validate stream topology and ABI; optionally inspect owned ring headers."""
     schemas.validate("media-contract", contract)
+    ts = contract.get("mpeg_ts")
     streams = ([contract["video"]] if contract["video"] else []) + contract["audio"]
     endpoints = contract["endpoints"]
-    expected_ids = {stream["endpoint_id"] for stream in streams}
-    if len({stream["stream_id"] for stream in streams}) != len(streams) or len(expected_ids) != len(streams) or len(endpoints) != len(streams) or {item["endpoint_id"] for item in endpoints} != expected_ids:
+    expected_ids = {ts["endpoint_id"]} if ts else {stream["endpoint_id"] for stream in streams}
+    if (len({stream["stream_id"] for stream in streams}) != len(streams)
+            or len(expected_ids) != len(endpoints) or len(endpoints) != (1 if ts else len(streams))
+            or {item["endpoint_id"] for item in endpoints} != expected_ids):
         raise ConfigError("invalid_config", "SHM v1 requires unique stream IDs and one endpoint per stream.")
     for stream in contract["audio"]:
         labels = stream["channel_labels"]
@@ -56,7 +66,7 @@ def validate_contract(schemas, root, contract, *, inspect_rings=False):
 class ShmGeneration:
     """Producer-owned set of rings. Publish only after actual caps and allocation exist."""
 
-    def __init__(self, context, source_port_id, video, audio, buffers):
+    def __init__(self, context, source_port_id, video, audio, buffers, mpeg_ts=None):
         """Allocate one ring per stream using descriptors and a fresh generation UUID."""
         self.context = context
         self.port_id = source_port_id
@@ -73,8 +83,10 @@ class ShmGeneration:
                            "descriptor": {"abi": RING_ABI, "slots": values[0], "slot_bytes": values[1]}} for key, values in buffers.items()],
             "timing": {"model_version": 1, "clock_domain_id": self.generation, "timestamp_unit": "ns"},
         }
+        if mpeg_ts is not None:
+            self._contract["mpeg_ts"] = copy.deepcopy(mpeg_ts)
         validate_contract(context.schemas, context.media_root, self._contract)
-        self.layouts = validate_caps(self._contract["video"], self._contract["audio"])
+        self.layouts = media_layouts(self._contract)
         total = sum(ring_size(ring.slots, ring.slot_bytes) for item in context.generations.values() for ring in item.rings.values())
         total += sum(ring_size(*dimensions) for dimensions in buffers.values())
         if total > 2 * MAX_BYTES:
@@ -126,7 +138,7 @@ class ShmReader:
     def __init__(self, context, contract):
         """Open each ring and roll back all opened descriptors on partial failure."""
         validate_contract(context.schemas, context.media_root, contract)
-        self.layouts = validate_caps(contract["video"], contract["audio"])
+        self.layouts = media_layouts(contract)
         self.rings = {}
         with ExitStack() as pending:
             for item in contract["endpoints"]:
