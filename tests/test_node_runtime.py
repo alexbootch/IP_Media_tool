@@ -384,6 +384,37 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 nodes[NODE_ID]["type"] = "sdi-input"
                 self.assertTrue(any(issue["code"] == "invalid_connection" for issue in modules.validate_graph(nodes)))
 
+    async def test_srt_ts_output_pushes_blocks_after_shm_discontinuities(self):
+        """Forward both types of SHM gaps through the same appsrc as the initial block."""
+        worker_class = load_worker(ROOT, "srt-ts-output")
+        worker = worker_class(None)
+        worker.Gst = Mock()
+        worker.pipeline = Mock()
+        worker.metrics = {"shm_skipped": 0}
+        worker.reader = Mock()
+        frames = (
+            MediaFrame(b"\x47" * 188, pts=0, duration=1, skipped=10),
+            MediaFrame(b"\x47" * 188, pts=4, duration=1, skipped=3),
+            MediaFrame(b"\x47" * 188, pts=5, duration=1, flags=DISCONT),
+            MediaFrame(b"\x47" * 188, pts=6, duration=1),
+        )
+        buffers = [Mock() for _ in frames]
+        worker.reader.read.side_effect = (*frames, EOFError)
+        worker.Gst.Buffer.new_wrapped.side_effect = buffers
+        app = Mock()
+        app.get_property.return_value = 0
+        app.emit.return_value = worker.Gst.FlowReturn.OK
+
+        with patch.object(sys.modules[worker_class.__module__], "check_bus"), self.assertRaises(EOFError):
+            await worker.feed("ts", app)
+
+        self.assertEqual([call.args for call in app.emit.call_args_list], [("push-buffer", buf) for buf in buffers])
+        buffers[0].set_flags.assert_not_called()
+        buffers[1].set_flags.assert_called_once_with(worker.Gst.BufferFlags.DISCONT)
+        buffers[2].set_flags.assert_called_once_with(worker.Gst.BufferFlags.DISCONT)
+        buffers[3].set_flags.assert_not_called()
+        self.assertEqual(worker.metrics["shm_skipped"], 4)
+
     def test_mpegts_contract_has_one_packet_endpoint(self):
         """Accept an opaque TS endpoint and reject a declaration mixing raw A/V and TS."""
         generation = "30000000-0000-4000-8000-000000000001"

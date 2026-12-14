@@ -10,7 +10,7 @@ from converter.node_sdk.gst_shm import gst
 
 
 HOST_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
-MEDIA_TIMEOUT = 5
+RETRY_RESET_SECONDS = 5
 
 
 def transport_address(address):
@@ -131,7 +131,7 @@ class Worker(NodeWorker):
             finally:
                 self.release_pipeline()
             self.metrics["srt_reconnects"] += 1
-            if loop.time() - started >= MEDIA_TIMEOUT:
+            if loop.time() - started >= RETRY_RESET_SECONDS:
                 delay = 0.5
             await asyncio.sleep(delay)
             delay = min(delay * 2, 5)
@@ -140,7 +140,7 @@ class Worker(NodeWorker):
         """Forward packet blocks without changing the encoded TS payload or its PIDs."""
         Gst = self.Gst
         loop = asyncio.get_running_loop()
-        last_input = last_progress = next_stats = loop.time()
+        last_progress = next_stats = loop.time()
         previous = 0
         first = True
         while True:
@@ -150,18 +150,17 @@ class Worker(NodeWorker):
                 frame = self.reader.read(endpoint, newest=first)
                 if frame is None:
                     break
-                if not first and (frame.skipped or frame.flags & DISCONT):
+                discontinuity = bool(frame.flags & DISCONT or (not first and frame.skipped))
+                if not first and discontinuity:
                     self.metrics["shm_skipped"] += frame.skipped or 1
-                    return
                 first = False
-                last_input = loop.time()
                 buffer = Gst.Buffer.new_wrapped(frame.data)
+                if discontinuity:
+                    buffer.set_flags(Gst.BufferFlags.DISCONT)
                 if app.emit("push-buffer", buffer) != Gst.FlowReturn.OK:
                     check_bus(Gst, self.pipeline)
                     raise WorkerDiagnostic("pipeline_error", "SRT appsrc rejected a transport block.")
             now = loop.time()
-            if now - last_input > MEDIA_TIMEOUT:
-                return
             if now >= next_stats:
                 previous, last_progress = await self.report_progress(previous, last_progress, now)
                 next_stats = now + 0.25
