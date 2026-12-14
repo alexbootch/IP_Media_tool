@@ -294,6 +294,39 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(WorkerDiagnostic, "171300"):
             mux_bitrate(settings, video)
 
+    async def test_srt_output_jpegxs_paces_ts_with_or_without_a_listener_peer(self):
+        """Keep PCR pacing active while JPEG XS peers disconnect and reconnect."""
+        worker_class = load_worker(ROOT, "srt-output")
+        plugin = sys.modules[worker_class.__module__]
+        for codec in ("h264", "jpegxs"):
+            with self.subTest(codec=codec):
+                worker = worker_class(self.context)
+                worker.Gst = Mock()
+                worker.settings = {"mode": "listener", "address": "127.0.0.1", "port": 15008, "video_codec": codec}
+                worker.metrics = {}
+                worker.link_mux_branch = Mock()
+                names = ("srtsink", "mpegtsmux", "queue", "tsparse", "clocksync", "appsrc")
+                elements = {name: Mock(name=name) for name in names}
+
+                def make_element(_gst, name, **properties):
+                    """Record the factory call and return the corresponding inert element."""
+                    return elements[name]
+
+                with (patch.object(plugin, "make", side_effect=make_element) as make,
+                      patch.object(plugin, "build_video", return_value=[]), patch.object(plugin, "queue"),
+                      patch.object(plugin, "add_audio"), patch.object(plugin, "link_chain") as link):
+                    worker.build_pipeline({"caps": "video/x-raw"}, [])
+
+                options = {call.args[1]: call.kwargs for call in make.call_args_list}
+                jpegxs = codec == "jpegxs"
+                self.assertEqual(options["srtsink"]["wait_for_connection"], not jpegxs)
+                self.assertEqual(options["tsparse"]["set_timestamps"], jpegxs)
+                if jpegxs:
+                    self.assertTrue(options["clocksync"]["sync_to_first"])
+                    self.assertEqual(link.call_args.args[-3:], (elements["tsparse"], elements["clocksync"], elements["srtsink"]))
+                else:
+                    self.assertNotIn("clocksync", options)
+
     def test_srt_output_keyframe_seconds_follow_output_frame_rate(self):
         """Use frame rate rather than field rate and keep existing frame-count settings."""
         worker = load_worker(ROOT, "srt-output")
