@@ -43,3 +43,25 @@
   align-items: end;
   gap: var(--node-field-gap);
 }
+
+[data-node-type="srt-output"] .node-srt-output__gop {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 0.4rem;
+  align-items: end;
+}
+
+[data-node-type="srt-output"] .node-srt-output__gop > div {
+  display: grid;
+  margin-block-end: 8px;
+}
+
+[data-node-type="srt-output"] .node-srt-output__gop > small { grid-column: 1 / -1; }
+[data-node-type="srt-output"] .node-srt-output__gop input { appearance: textfield; }
+[data-node-type="srt-output"] .node-srt-output__gop input::-webkit-inner-spin-button { appearance: none; }
+
+[data-node-type="srt-output"] .node-srt-output__gop button {
+  min-width: 2rem;
+  padding: 0 0.4rem;
+  line-height: 1.25;
+}

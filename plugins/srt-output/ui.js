@@ -41,6 +41,46 @@ function numberInput(min, max) {
   return input;
 }
 
+/** Provide whole-second arrows while accepting an exact fractional interval typed by the operator. */
+function gopField(container, readOnly) {
+  const row = document.createElement("div");
+  row.className = "node-srt-output__gop";
+  const input = appendField(row, "Інтервал ключових кадрів, с", numberInput(0.02, 60), { readOnly });
+  input.step = "any";
+  const buttons = document.createElement("div");
+  const help = document.createElement("small");
+  help.className = "field-help";
+  help.textContent = "Максимальний інтервал. Кількість кадрів розраховується за частотою виходу.";
+
+  /** Move to the next whole second in the requested direction, within the saved setting's bounds. */
+  function adjust(direction) {
+    const value = input.valueAsNumber;
+    const next = Number.isNaN(value) ? 1 : direction > 0 ? Math.floor(value) + 1 : Math.ceil(value) - 1;
+    const clamped = Math.min(Number(input.max), Math.max(Number(input.min), next));
+    if (value === clamped) return;
+    input.valueAsNumber = clamped;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  for (const [direction, icon, label] of [[1, "▴", "Збільшити інтервал"], [-1, "▾", "Зменшити інтервал"]]) {
+    const button = document.createElement("button");
+    Object.assign(button, { type: "button", textContent: icon, disabled: readOnly });
+    button.setAttribute("aria-label", label);
+    /** Move by the same increment as the input's keyboard arrows. */
+    button.onclick = () => adjust(direction);
+    buttons.append(button);
+  }
+  /** Keep keyboard and pointer stepping consistent. */
+  input.onkeydown = (event) => {
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+    event.preventDefault();
+    adjust(event.key === "ArrowUp" ? 1 : -1);
+  };
+  row.append(buttons, help);
+  container.append(row);
+  return { input, help };
+}
+
 /** Build a default row with a matching source pair and only the first PID enabled. */
 function defaultPair(index) {
   return { enabled: index === 0, source_pair: index + 1, codec: "aac-mpeg4", mode: "stereo", bitrate_kbps: 192 };
@@ -115,10 +155,7 @@ export function mount(container, { readOnly, request }) {
   const quantizer = appendField(x264, "QP / CRF", numberInput(1, 50), { readOnly,
     help: "Менше значення дає вищу якість і зазвичай більший бітрейт." });
   const vbv = appendField(x264, "Буфер VBV, мс", numberInput(0, 10000), { readOnly });
-  const gop = appendField(x264, "Інтервал ключових кадрів, с", numberInput(0.02, 60), { readOnly,
-    help: "Максимальний інтервал. Кількість кадрів розраховується за частотою виходу." });
-  gop.step = "any";
-  const gopHelp = gop.parentElement.querySelector("small");
+  const { input: gop, help: gopHelp } = gopField(x264, readOnly);
   const defaultGopHelp = gopHelp.textContent;
   const preset = appendField(x264, "Швидкість енкодера", selectField(PRESETS.map((value) => [value, value]), "veryfast"), { readOnly });
   const frames = appendField(x264, "B-кадри, максимум", numberInput(0, 16), { readOnly,
