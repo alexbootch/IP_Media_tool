@@ -215,6 +215,44 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(WorkerDiagnostic):
             mux_bitrate(settings)
 
+    def test_srt_input_decodes_audio_by_demux_caps(self):
+        """Select MPEG Layer II and PCM independently of AAC on each track."""
+        from converter.node_sdk.gst_shm import gst
+
+        worker = load_worker(ROOT, "srt-input")(self.context)
+        Gst = worker.Gst = gst()
+        for media_caps, factories in (
+            ("audio/mpeg,mpegversion=4", ["aacparse", "avdec_aac"]),
+            ("audio/mpeg,mpegversion=1", ["mpegaudioparse", "avdec_mp2float"]),
+            ("audio/x-smpte-302m", ["avdec_s302m"]),
+        ):
+            with self.subTest(caps=media_caps), patch.object(sys.modules[type(worker).__module__], "make") as make:
+                caps = Gst.Caps.from_string(media_caps)
+                worker.audio_chain(caps.get_structure(0))
+                self.assertEqual([call.args[1] for call in make.call_args_list],
+                                 [*factories, "audioconvert", "capsfilter"])
+
+    def test_srt_output_jpegxs_interlaced_signals_field_height_to_mux(self):
+        """Use the full raster at the encoder input and the codestream field height at the mux."""
+        from converter.node_sdk.gst_shm import gst
+
+        worker = load_worker(ROOT, "srt-output")
+        video = sys.modules[f"{worker.__module__}.video"]
+        Gst = gst()
+        settings = {"video_codec": "jpegxs", "video_mode": "source", "pixel_format": "I422_10LE"}
+        caps = "video/x-raw,format=I422_10LE,width=1920,height=1080,framerate=25/1"
+        description = {"width": 1920, "height": 1080, "format": "I422_10LE",
+                       "framerate": {"fps_num": 25, "fps_den": 1}, "interlace_mode": "interleaved",
+                       "field_order": "top-field-first",
+                       "caps": caps + ",interlace-mode=interleaved,field-order=top-field-first"}
+        chain = video.build_video(Gst, description, settings)
+        self.assertEqual([element.get_factory().get_name() for element in chain],
+                         ["svtjpegxsenc", "capsfilter", "capssetter"])
+        self.assertEqual(chain[-1].get_property("caps").get_structure(0).get_int("height"), (True, 540))
+        description.update(interlace_mode="progressive", field_order=None, caps=caps + ",interlace-mode=progressive")
+        chain = video.build_video(Gst, description, settings)
+        self.assertEqual([element.get_factory().get_name() for element in chain], ["svtjpegxsenc", "capsfilter"])
+
     def test_srt_output_h264_cbr_sets_vbv_and_hrd(self):
         """Apply the H.264 CBR configuration to the interlaced encoder as well."""
         worker = load_worker(ROOT, "srt-output")

@@ -92,7 +92,7 @@ build_runtime() {
             -Dgst-plugins-bad:aom=enabled
             -Dgst-plugins-bad:svtjpegxs=enabled -Dgst-plugins-bad:decklink=enabled -Dgst-plugins-bad:srt=enabled
             -Dgst-plugins-bad:srtp=enabled -Dgst-plugins-bad:x265=enabled -Dgpl=enabled -Dgst-plugins-ugly:x264=enabled)
-        factories=("${PRIMARY_FACTORIES[@]}" twolamemp2enc mpegaudioparse aacparse avenc_s302m)
+        factories=("${PRIMARY_FACTORIES[@]}" capssetter twolamemp2enc mpegaudioparse aacparse avdec_mp2float avenc_s302m avdec_s302m)
     else
         commit=2d8273151571fcab887cc81de48e87aeb61b5c06
         # Keep the old runtime focused on H.264 NVENC and the SDI/MP4 tests.

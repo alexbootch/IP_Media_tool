@@ -170,9 +170,16 @@ def build_video(Gst, description, settings):
             raise WorkerDiagnostic("unsupported_format", "JPEG XS in MPEG-TS requires an integer frame rate or N×1000/1001.")
         if target_fields and field_order is None:
             raise WorkerDiagnostic("unsupported_format", "JPEG XS requires a known field order for interlaced video.")
+        if target_fields and height % 2:
+            raise WorkerDiagnostic("unsupported_format", "Interlaced JPEG XS requires an even frame height.")
         constraints = jpegxs_formats(raw, pixel_format)
         encoder = jpegxs_encoder(Gst, settings)
         encoded = [encoder, make(Gst, "capsfilter", caps=Gst.Caps.from_string("image/x-jxsc,alignment=frame"))]
+        if target_fields:
+            # H.222.0 writes the codestream picture height into the JPEG XS PMT descriptor.
+            # SVT emits two field codestreams but advertises the full frame height to mpegtsmux.
+            field_caps = Gst.Caps.from_string(f"image/x-jxsc,height=(int){height // 2}")
+            encoded.append(make(Gst, "capssetter", caps=field_caps, join=True, replace=False))
     else:
         profile = settings.get("video_profile", "auto")
         constraints = encoder_formats(profile, pixel_format, target_fields, settings.get("b_frames", 0))

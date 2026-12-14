@@ -20,7 +20,7 @@
 ## Перевірка JPEG XS на Ubuntu
 
 ```bash
-for element in svtjpegxsenc svtjpegxsdec mpegtsmux tsdemux; do
+for element in svtjpegxsenc svtjpegxsdec capssetter mpegtsmux tsdemux mpegaudioparse avdec_mp2float avdec_s302m; do
   ip-media-tool-gstreamer primary gst-inspect-1.0 --exists "$element" \
     && printf 'OK %s\n' "$element" || printf 'MISSING %s\n' "$element"
 done
@@ -29,6 +29,24 @@ done
 1. Подайте реальний сигнал 1080i50 із тестом lip-sync на SDI Input і з’єднайте її із SRT Output. На виході виберіть JPEG XS, 1080i50, 4:2:2 · 10 біт, `3` біт/піксель, змінний MPEG-TS та одну AAC-пару.
 2. На одному сервері задайте SRT Input як Listener на `127.0.0.1:15008`, контейнер MPEG-TS, а SRT Output як Caller на ту саму адресу й порт. Спочатку запустіть Listener. Перевірте у статистиці входу `JPEG XS`, декодер `svtjpegxsdec` і формат SHM `I422_10LE`. Під’єднайте до SRT Input SDI Output у режимі 1080i50 і звірте порядок полів, звукові канали та lip-sync.
 3. Поміняйте Caller і Listener місцями. Перервіть і відновіть передачу, звірте нову генерацію SHM та lip-sync. Повторіть з 1080p50, а для перевірки глибини й субдискретизації виберіть 4:4:4 · 12 біт та звірте `Y444_12LE` у статистиці SRT Input.
+4. Замість AAC виберіть MP2, потім повторіть із PCM SMPTE 302M. Якщо джерело має кілька пар, одночасно відправте AAC, MP2 і PCM на різних PID. Перевірте у SRT Input кількість доріжок, а на виході порядок каналів та lip-sync.
+
+Для перевірки сигналізації JPEG XS запишіть кілька секунд MPEG-TS без перекодування. Приклад для SRT Output у режимі Listener на `127.0.0.1:15008`.
+
+```bash
+capture=$(mktemp --suffix=.ts /tmp/ip-media-jpegxs.XXXXXX)
+timeout --signal=INT --kill-after=3s 8s ip-media-tool-gstreamer primary gst-launch-1.0 -q -e \
+  srtsrc uri='srt://127.0.0.1:15008?mode=caller' ! filesink location="$capture"
+ip-media-tool-gstreamer primary gst-launch-1.0 -v \
+  filesrc location="$capture" ! tsdemux name=d d. ! 'image/x-jxsc' ! svtjpegxsdec ! fakesink
+```
+
+Для 1080i50 капси після `tsdemux` мають містити `height=1080`, `interlace-mode=fields` і `framerate=25/1`. Після `svtjpegxsdec` очікується `height=1080` та `interlace-mode=interleaved`. `ffprobe` можна запустити на машині, де вже є FFmpeg 8.1 або новіший випуск із підтримкою JPEG XS у MPEG-TS. Збірці FFmpeg для декодування також потрібен `libsvtjpegxs`.
+
+```bash
+ffprobe -v warning -show_entries stream=index,codec_name,width,height,field_order "$capture"
+ffmpeg -hide_banner -decoders | grep -i jpegxs
+```
 
 ## Перевірка на Ubuntu
 

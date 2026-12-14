@@ -139,7 +139,7 @@ class Worker(NodeWorker):
         play(Gst, self.pipeline)
 
     def link_pad(self, demux, pad):
-        """Build a bounded branch for the video PID or each AAC audio PID."""
+        """Build a bounded branch for the video PID or each announced audio PID."""
         kind = pad.get_name().split("_", 1)[0]
         if kind not in {"video", "audio"}:
             return
@@ -161,15 +161,13 @@ class Worker(NodeWorker):
                 video_selected = True
                 elements = self.video_chain(structure)
             else:
-                if structure.get_name() != "audio/mpeg" or structure.get_int("mpegversion")[1] not in {2, 4}:
-                    raise WorkerDiagnostic("unsupported_format", "SRT Input requires AAC audio tracks.")
                 if sum(key != "video" for key in self.sinks) >= MAX_AUDIO_TRACKS:
-                    raise WorkerDiagnostic("unsupported_format", "SRT Input supports up to 16 AAC tracks.")
+                    raise WorkerDiagnostic("unsupported_format", "SRT Input supports up to 16 audio tracks.")
                 track_id = pad.get_name().rsplit("_", 1)[-1]
                 if self.matroska:
                     track_id = f"{int(track_id):04d}"
                 endpoint = f"audio-{track_id}"
-                elements = self.audio_chain()
+                elements = self.audio_chain(structure)
             self.attach_branch(pad, endpoint, elements)
         except WorkerDiagnostic as error:
             if video_selected and self.hardware:
@@ -248,12 +246,22 @@ class Worker(NodeWorker):
             self.pad_error = WorkerDiagnostic("unsupported_format", message)
         return Gst.PadProbeReturn.DROP
 
-    def audio_chain(self):
-        """Decode each AAC track to interleaved float PCM at its native rate and layout."""
+    def audio_chain(self, structure):
+        """Decode an announced AAC, MPEG Layer II or SMPTE 302M track to native-layout PCM."""
         Gst = self.Gst
+        media_type = structure.get_name()
+        version = structure.get_int("mpegversion")[1]
+        if media_type == "audio/mpeg" and version in {2, 4}:
+            codecs = ("aacparse", "avdec_aac")
+        elif media_type == "audio/mpeg" and version == 1 and structure.get_int("layer")[1] in {0, 2}:
+            # MPEG-TS may omit the layer. The parser reads it from the actual frame header.
+            codecs = ("mpegaudioparse", "avdec_mp2float")
+        elif media_type == "audio/x-smpte-302m":
+            codecs = ("avdec_s302m",)
+        else:
+            raise WorkerDiagnostic("unsupported_format", f"Unsupported SRT audio caps: {structure.to_string()}")
         caps = Gst.Caps.from_string("audio/x-raw,format=F32LE,layout=interleaved")
-        return [make(Gst, "aacparse"), make(Gst, "avdec_aac"), make(Gst, "audioconvert"),
-                make(Gst, "capsfilter", caps=caps)]
+        return [*(make(Gst, factory) for factory in codecs), make(Gst, "audioconvert"), make(Gst, "capsfilter", caps=caps)]
 
     def attach_branch(self, pad, endpoint, elements):
         """Link and activate a dynamic branch before the streaming thread submits data."""
@@ -533,7 +541,7 @@ class Worker(NodeWorker):
         return canonical
 
     async def open_generation(self, now):
-        """Publish only a coherent video frame and all selected AAC tracks."""
+        """Publish only a coherent video frame and all selected audio tracks."""
         if (self.generation is not None or not self.program_ready or "video" not in self.frames
                 or self.frames.keys() != self.sinks.keys()):
             return
