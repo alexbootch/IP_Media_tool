@@ -28,6 +28,79 @@ function setOptions(select, options, value) {
   select.value = value;
 }
 
+/** Show a remote address for Caller and the server's local addresses for Listener. */
+export function srtAddressField(container, { readOnly, request, callerLabel }) {
+  const wildcard = "0.0.0.0";
+  const caller = appendField(container, callerLabel, document.createElement("input"), { readOnly });
+  Object.assign(caller, { required: true, maxLength: 253 });
+  const listener = appendField(container, "Локальна адреса", selectField([], ""), { readOnly });
+  const hint = document.createElement("small");
+  hint.className = "field-help";
+  hint.setAttribute("aria-live", "polite");
+  listener.parentElement.append(hint);
+  const lifetime = new AbortController();
+  let mode;
+  let addresses;
+  let pending = false;
+
+  /** Keep a saved or edited address selected even when it is absent from the current list. */
+  function render(value = listener.value || wildcard) {
+    const options = [[wildcard, `${wildcard} · усі локальні IPv4-адреси`]];
+    for (const { address, interface: name } of addresses ?? []) options.push([address, `${address} · ${name}`]);
+    if (!options.some(([address]) => address === value)) {
+      options.push([value, `${value} · ${addresses ? "збережена адреса поза списком" : "збережена адреса"}`]);
+    }
+    setOptions(listener, options, value);
+    hint.textContent = pending ? "Завантаження адрес…" : addresses === null ? "Перелік локальних адрес недоступний." : "";
+  }
+
+  /** Read the server inventory when Listener settings are selected. */
+  async function loadAddresses() {
+    if (pending) return;
+    pending = true;
+    render();
+    try {
+      const result = await request("/api/hardware/local-addresses", {
+        signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(5000)]),
+      });
+      addresses = result.addresses ?? null;
+    } catch {
+      addresses = null;
+    } finally {
+      pending = false;
+      if (!lifetime.signal.aborted) render();
+    }
+  }
+
+  /** Switch the active control while retaining separate drafts for both roles. */
+  function setMode(value) {
+    if (mode === value) return;
+    mode = value;
+    const listening = value === "listener";
+    caller.parentElement.hidden = listening;
+    caller.disabled = readOnly || listening;
+    listener.parentElement.hidden = !listening;
+    listener.disabled = readOnly || !listening;
+    if (listening) void loadAddresses();
+  }
+
+  render();
+  setMode("caller");
+  return {
+    setMode,
+    /** Restore the address from the saved connection role. */
+    update(value, address) {
+      caller.value = value === "listener" ? "" : address;
+      render(value === "listener" && address ? address : wildcard);
+      setMode(value);
+    },
+    /** Return the address of the active role. */
+    read() { return mode === "listener" ? listener.value : caller.value.trim(); },
+    /** Cancel discovery when the dialog closes. */
+    unmount() { lifetime.abort(); },
+  };
+}
+
 /** Refresh the discovered ports for one direction, retaining a saved unavailable ID. */
 export function updateDeckLinkPorts(select, direction, capabilities, currentId = select.value) {
   const label = capabilities === undefined ? "Завантаження портів…" : capabilities ? "Оберіть порт DeckLink" : "Перелік портів недоступний";

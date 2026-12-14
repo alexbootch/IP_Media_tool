@@ -16,7 +16,7 @@ from starlette.concurrency import run_in_threadpool
 from converter.security.store import AccessError, IdentityStore
 from converter.hardware.encoder_capabilities import EncoderCapabilityManager
 from converter.hardware.decklink_capabilities import DeckLinkCapabilityManager
-from converter.hardware.resource_usage import HostUsage
+from converter.hardware.resource_usage import HostUsage, local_addresses
 from converter.config.validation import ConfigError, SchemaRegistry, canonical_id, decode_json
 from converter.config.modules import ModuleRegistry
 from converter.config.store import NodeConfigStore
@@ -358,6 +358,12 @@ def encoder_capabilities(current=Depends(identity)):
 async def resource_usage(request: Request, current=Depends(identity)):
     """Return the last host sample to an authenticated workspace."""
     return dict(request.app.state.host_usage.snapshot)
+
+
+@app.get("/api/hardware/local-addresses")
+def hardware_local_addresses(current=Depends(identity)):
+    """List the server's local addresses for authenticated node settings."""
+    return {"addresses": local_addresses()}
 
 
 @app.post("/api/hardware/encoder-capabilities/refresh", status_code=202)

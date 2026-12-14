@@ -1,5 +1,6 @@
-import { appendField, selectField } from "/assets/node-fields.js";
+import { appendField, selectField, srtAddressField } from "/assets/node-fields.js";
 
+const VIDEO_CODECS = [["h264", "H.264 · x264 (програмний)"]];
 const VIDEO_MODES = [
   ["source", "Як у джерела"], ["720p50", "720p50"], ["720p5994", "720p59.94"], ["720p60", "720p60"],
   ["1080i50", "1080i50"], ["1080i5994", "1080i59.94"], ["1080i60", "1080i60"],
@@ -84,46 +85,47 @@ function settingsSection(container, title, open = false) {
 }
 
 /** Mount a self-contained SRT sender form and preserve edits across status updates. */
-export function mount(container, { readOnly }) {
+export function mount(container, { readOnly, request }) {
   const fields = document.createElement("div");
   fields.className = "node-srt-output__fields";
   container.append(fields);
   const transport = settingsSection(fields, "SRT", true);
-  const videoSettings = settingsSection(fields, "Відеоенкодер · H.264 / x264");
+  const videoSettings = settingsSection(fields, "Відеоенкодер");
   const audio = settingsSection(fields, "Звук");
   const mode = appendField(transport, "Режим SRT", selectField([["caller", "Caller"], ["listener", "Listener"]], "caller"), { readOnly });
-  const address = appendField(transport, "Адреса", document.createElement("input"), { readOnly,
-    help: "Caller використовує адресу приймача. Listener відкриває UDP-порт на локальній адресі." });
-  Object.assign(address, { required: true, maxLength: 253 });
+  const address = srtAddressField(transport, { readOnly, request, callerLabel: "Адреса приймача" });
   const port = appendField(transport, "UDP-порт", numberInput(1, 65535), { readOnly });
   const latency = appendField(transport, "Затримка SRT, мс", numberInput(20, 5000), { readOnly });
   const streamId = appendField(transport, "Stream ID", document.createElement("input"), { readOnly });
   streamId.maxLength = 512;
-  const legacyCodecHint = document.createElement("small");
-  legacyCodecHint.className = "field-help";
-  legacyCodecHint.textContent = "У збереженій ноді вибрано недоступний кодек. Перевірте профіль і збережіть налаштування для H.264.";
-  legacyCodecHint.hidden = true;
-  videoSettings.append(legacyCodecHint);
+  const codec = appendField(videoSettings, "Кодек відео", selectField(VIDEO_CODECS, "h264"), { readOnly });
+  codec.required = true;
   const videoMode = appendField(videoSettings, "Режим відео", selectField(VIDEO_MODES, "source"), { readOnly });
-  const pixelFormat = appendField(videoSettings, "Піксельний формат", selectField(PIXEL_FORMATS, "auto"), { readOnly,
+  const x264 = document.createElement("fieldset");
+  x264.className = "node-srt-output__encoder";
+  const x264Title = document.createElement("legend");
+  x264Title.textContent = "Параметри x264";
+  x264.append(x264Title);
+  videoSettings.append(x264);
+  const pixelFormat = appendField(x264, "Піксельний формат", selectField(PIXEL_FORMATS, "auto"), { readOnly,
     help: "Для приймачів з обмеженнями декодера можна явно задати 4:2:0 · 8 біт." });
-  const profile = appendField(videoSettings, "Профіль енкодера", document.createElement("select"), { readOnly });
-  const rateControl = appendField(videoSettings, "Керування бітрейтом", selectField(RATE_MODES, "bitrate"), { readOnly });
-  const bitrate = appendField(videoSettings, "Бітрейт відео, кбіт/с", numberInput(100, 100000), { readOnly });
-  const quantizer = appendField(videoSettings, "QP / CRF", numberInput(1, 50), { readOnly,
+  const profile = appendField(x264, "Профіль енкодера", document.createElement("select"), { readOnly });
+  const rateControl = appendField(x264, "Керування бітрейтом", selectField(RATE_MODES, "bitrate"), { readOnly });
+  const bitrate = appendField(x264, "Бітрейт відео, кбіт/с", numberInput(100, 100000), { readOnly });
+  const quantizer = appendField(x264, "QP / CRF", numberInput(1, 50), { readOnly,
     help: "Менше значення дає вищу якість і зазвичай більший бітрейт." });
-  const vbv = appendField(videoSettings, "Буфер VBV, мс", numberInput(0, 10000), { readOnly });
-  const gop = appendField(videoSettings, "Інтервал ключових кадрів, с", numberInput(0.02, 60), { readOnly,
+  const vbv = appendField(x264, "Буфер VBV, мс", numberInput(0, 10000), { readOnly });
+  const gop = appendField(x264, "Інтервал ключових кадрів, с", numberInput(0.02, 60), { readOnly,
     help: "Максимальний інтервал. Кількість кадрів розраховується за частотою виходу." });
   gop.step = "any";
   const gopHelp = gop.parentElement.querySelector("small");
   const defaultGopHelp = gopHelp.textContent;
-  const preset = appendField(videoSettings, "Швидкість енкодера", selectField(PRESETS.map((value) => [value, value]), "veryfast"), { readOnly });
-  const frames = appendField(videoSettings, "B-кадри, максимум", numberInput(0, 16), { readOnly,
+  const preset = appendField(x264, "Швидкість енкодера", selectField(PRESETS.map((value) => [value, value]), "veryfast"), { readOnly });
+  const frames = appendField(x264, "B-кадри, максимум", numberInput(0, 16), { readOnly,
     help: "Доступні без оптимізації для низької затримки та з профілями, які підтримують B-кадри." });
   const lowLatency = document.createElement("input");
   lowLatency.type = "checkbox";
-  appendField(videoSettings, "Оптимізація енкодера для низької затримки", lowLatency, { readOnly });
+  appendField(x264, "Оптимізація енкодера для низької затримки", lowLatency, { readOnly });
   const mux = document.createElement("fieldset");
   mux.className = "node-srt-output__mux";
   const muxTitle = document.createElement("legend");
@@ -147,6 +149,12 @@ export function mount(container, { readOnly }) {
   let channelCount = null;
   let dirty = false;
   let legacyGopFrames;
+
+  /** Show the encoder options for the selected codec. */
+  function refreshEncoder() {
+    x264.hidden = codec.value !== "h264";
+    x264.disabled = readOnly || x264.hidden;
+  }
 
   /** Explain the preserved frame count until the operator selects a time interval. */
   function refreshGopHelp() {
@@ -280,6 +288,8 @@ export function mount(container, { readOnly }) {
   /** Preserve settings edits and update the video choices and mux budget. */
   function onEdit(event) {
     dirty = true;
+    if (event.target === mode) address.setMode(mode.value);
+    if (event.target === codec) refreshEncoder();
     if (event.target === videoMode && legacyGopFrames !== undefined) {
       legacyGopFrames = undefined;
       if (gop.value === "") gop.value = 1;
@@ -302,6 +312,10 @@ export function mount(container, { readOnly }) {
   return {
     /** Serialize the current node form using the node's versioned settings schema. */
     readSettings() {
+      if (!codec.value) {
+        videoSettings.parentElement.open = true;
+        throw new Error("Оберіть доступний відеокодек.");
+      }
       const pairs = drafts.slice(0, pairRows.childElementCount).map(serializePair);
       if (pairs.some((pair) => pair.enabled && pair.codec === "mp2" && !MP2_BITRATES.includes(pair.bitrate_kbps))) {
         audio.parentElement.open = true;
@@ -311,8 +325,8 @@ export function mount(container, { readOnly }) {
       if (!muxMode.checkValidity() || !muxTarget.checkValidity()) {
         throw new Error(muxMode.validationMessage || muxTarget.validationMessage);
       }
-      const settings = { mode: mode.value, address: address.value.trim(), port: Number(port.value),
-        latency_ms: Number(latency.value), stream_id: streamId.value, video_codec: "h264",
+      const settings = { mode: mode.value, address: address.read(), port: Number(port.value),
+        latency_ms: Number(latency.value), stream_id: streamId.value, video_codec: codec.value,
         video_mode: videoMode.value, pixel_format: pixelFormat.value, video_profile: profile.value,
         rate_control: rateControl.value, speed_preset: preset.value,
         b_frames: Number(frames.value),
@@ -332,11 +346,20 @@ export function mount(container, { readOnly }) {
       if (dirty) return;
       const settings = config?.settings ?? {};
       mode.value = settings.mode ?? "caller";
-      address.value = settings.address ?? "";
+      address.update(mode.value, settings.address ?? "");
       port.value = settings.port ?? 9000;
       latency.value = settings.latency_ms ?? 125;
       streamId.value = settings.stream_id ?? "";
-      legacyCodecHint.hidden = !settings.video_codec || settings.video_codec === "h264";
+      const savedCodec = settings.video_codec ?? "h264";
+      codec.querySelector('option[value=""]')?.remove();
+      codec.value = savedCodec;
+      if (codec.selectedIndex === -1) {
+        const unavailable = new Option(`Недоступний кодек (${savedCodec})`, "");
+        unavailable.disabled = true;
+        codec.prepend(unavailable);
+        codec.value = "";
+      }
+      refreshEncoder();
       videoMode.value = settings.video_mode ?? "source";
       pixelFormat.value = settings.pixel_format ?? "auto";
       rateControl.value = settings.rate_control ?? "bitrate";
@@ -366,6 +389,9 @@ export function mount(container, { readOnly }) {
     /** Keep this software phase independent of hardware inventory updates. */
     updateCapabilities() {},
     /** Remove the form and its instance-owned controls. */
-    unmount() { fields.remove(); },
+    unmount() {
+      address.unmount();
+      fields.remove();
+    },
   };
 }

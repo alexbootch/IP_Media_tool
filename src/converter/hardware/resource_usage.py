@@ -1,6 +1,8 @@
-"""Read transient Linux and NVIDIA resource counters without probing capabilities."""
+"""Read Linux and NVIDIA resource counters and local network addresses."""
 
 import asyncio
+from ipaddress import ip_address
+import json
 import os
 from pathlib import Path
 import re
@@ -11,6 +13,36 @@ from xml.etree import ElementTree
 
 HOST_INTERVAL = 2
 GPU_INTERVAL = 5
+
+
+def local_addresses():
+    """Read bindable addresses from active Linux interfaces without probing the network."""
+    try:
+        result = subprocess.run(
+            ["ip", "-j", "address", "show", "up"],
+            check=True, capture_output=True, text=True, timeout=2,
+        )
+        interfaces = json.loads(result.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+    addresses = {}
+    for interface in interfaces:
+        for info in interface.get("addr_info", []):
+            flags = info.get("flags", [])
+            if any(info.get(flag) or flag in flags for flag in ("tentative", "dadfailed")):
+                continue
+            try:
+                address = ip_address(info.get("local"))
+            except ValueError:
+                continue
+            if address.is_unspecified or address.is_multicast or (address.version == 6 and address.is_link_local):
+                continue
+            addresses.setdefault(address, interface["ifname"])
+    return [
+        {"address": str(address), "interface": name}
+        for address, name in sorted(addresses.items(), key=lambda item: (item[1], item[0].version, int(item[0])))
+    ]
 
 
 def cpu_times():

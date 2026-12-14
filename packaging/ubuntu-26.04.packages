@@ -2,6 +2,7 @@
 acl
 ca-certificates
 curl
+iproute2
 pciutils
 kmod
 logrotate
