@@ -8,7 +8,9 @@ from uuid import uuid4
 
 from converter.config.validation import ConfigError
 from converter.node_sdk.gst_shm import validate_caps
-from converter.node_sdk.shm import MAX_BYTES, RING_ABI, RING_VERSION, Ring, ring_path, ring_size
+from converter.node_sdk.shm import (
+    MAX_BYTES, RESERVED_RING_ABI, RESERVED_RING_VERSION, RING_ABI, RING_VERSION, Ring, ring_path, ring_size,
+)
 
 
 class GenerationRetired(Exception):
@@ -50,16 +52,19 @@ def validate_contract(schemas, root, contract, *, inspect_rings=False):
     size = 0
     for item in endpoints:
         descriptor = item["descriptor"]
-        if item["descriptor_version"] != RING_VERSION or descriptor.keys() != {"abi", "slots", "slot_bytes"} or descriptor["abi"] != RING_ABI:
+        version = item["descriptor_version"]
+        reserved = version == RESERVED_RING_VERSION and ts is not None
+        supported_abi = RESERVED_RING_ABI if reserved else RING_ABI
+        if (not reserved and version != RING_VERSION) or descriptor.keys() != {"abi", "slots", "slot_bytes"} or descriptor["abi"] != supported_abi:
             raise ConfigError("unsupported_format", "Unsupported SHM descriptor.")
-        size += ring_size(descriptor["slots"], descriptor["slot_bytes"])
+        size += ring_size(descriptor["slots"], descriptor["slot_bytes"], reserved=reserved)
         if size > MAX_BYTES:
             raise ConfigError("unsupported_format", "SHM generation exceeds 128 MiB.")
         path = ring_path(root, contract["instance_id"], contract["transport_generation"], item["endpoint_id"])
         if inspect_rings:
             if path.parent.is_symlink() or path.parent.parent.is_symlink():
                 raise ConfigError("transport_error", "Invalid SHM directory.")
-            ring = Ring(path, descriptor["slots"], descriptor["slot_bytes"])
+            ring = Ring(path, descriptor["slots"], descriptor["slot_bytes"], reserved=reserved)
             ring.close()
 
 
@@ -75,20 +80,22 @@ class ShmGeneration:
         self.rings = {}
         self.closed = False
         self.published = False
+        reserved = mpeg_ts is not None
+        version, abi = (RESERVED_RING_VERSION, RESERVED_RING_ABI) if reserved else (RING_VERSION, RING_ABI)
         self._contract = {
             "schema_version": 1, "source_node_id": context.node_id, "source_port_id": source_port_id,
             "instance_id": context.instance_id, "contract_revision": 1, "transport_generation": self.generation,
             "state": "ready", "video": copy.deepcopy(video), "audio": copy.deepcopy(audio),
-            "endpoints": [{"endpoint_id": key, "transport": "shm", "descriptor_version": RING_VERSION,
-                           "descriptor": {"abi": RING_ABI, "slots": values[0], "slot_bytes": values[1]}} for key, values in buffers.items()],
+            "endpoints": [{"endpoint_id": key, "transport": "shm", "descriptor_version": version,
+                           "descriptor": {"abi": abi, "slots": values[0], "slot_bytes": values[1]}} for key, values in buffers.items()],
             "timing": {"model_version": 1, "clock_domain_id": self.generation, "timestamp_unit": "ns"},
         }
         if mpeg_ts is not None:
             self._contract["mpeg_ts"] = copy.deepcopy(mpeg_ts)
         validate_contract(context.schemas, context.media_root, self._contract)
         self.layouts = media_layouts(self._contract)
-        total = sum(ring_size(ring.slots, ring.slot_bytes) for item in context.generations.values() for ring in item.rings.values())
-        total += sum(ring_size(*dimensions) for dimensions in buffers.values())
+        total = sum(ring.size for item in context.generations.values() for ring in item.rings.values())
+        total += sum(ring_size(*dimensions, reserved=reserved) for dimensions in buffers.values())
         if total > 2 * MAX_BYTES:
             raise ConfigError("unsupported_format", "Worker SHM allocation exceeds 256 MiB.")
         self.directory.mkdir(mode=0o700)
@@ -97,13 +104,13 @@ class ShmGeneration:
                 if slot_bytes < self.layouts[key][1]:
                     raise ConfigError("unsupported_format", "SHM slot is smaller than one canonical media frame.")
                 path = ring_path(context.media_root, context.instance_id, self.generation, key)
-                self.rings[key] = Ring(path, slots, slot_bytes, create=True)
+                self.rings[key] = Ring(path, slots, slot_bytes, create=True, reserved=reserved)
         except BaseException:
             self._close()
             raise
 
     def write(self, endpoint_id, frame):
-        """Commit one normalized frame; return false if a reader is copying a slot."""
+        """Commit one normalized frame; return false when no eligible slot is writable."""
         validate_sample(self.layouts[endpoint_id], frame)
         return self.rings[endpoint_id].write(frame)
 
@@ -146,7 +153,8 @@ class ShmReader:
                 path = ring_path(context.media_root, contract["instance_id"], contract["transport_generation"], endpoint)
                 descriptor = item["descriptor"]
                 try:
-                    ring = Ring(path, descriptor["slots"], descriptor["slot_bytes"])
+                    ring = Ring(path, descriptor["slots"], descriptor["slot_bytes"],
+                                reserved=item["descriptor_version"] == RESERVED_RING_VERSION)
                 except FileNotFoundError:
                     raise GenerationRetired from None
                 pending.callback(ring.close)

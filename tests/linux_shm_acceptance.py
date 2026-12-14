@@ -45,6 +45,39 @@ def exercise_slot_contention(directory):
         assert reader.read() is None
 
 
+def exercise_mpegts_reserve(directory):
+    """Keep one TS slot pinned through several wraps while a second reader follows live."""
+    path = directory / "mpegts-reserve.ring"
+    with ExitStack() as cleanup:
+        writer = Ring(path, 2, 188, create=True, reserved=True)
+        slow = Ring(path, 2, 188, reserved=True)
+        fast = Ring(path, 2, 188, reserved=True)
+        for ring in (writer, slow, fast):
+            cleanup.callback(ring.close)
+
+        first = MediaFrame(bytes([0x47]) + bytes(187), 1, 1)
+        assert writer.write(first)
+        assert fast.read().data == first.data
+        held = slow._published_slot(1)
+        assert held is not None and slow._lock_slot(held, fcntl.F_RDLCK)
+        try:
+            for sequence in range(2, 10):
+                data = bytes([0x47, sequence]) + bytes(186)
+                assert writer.write(MediaFrame(data, sequence, 1)), sequence
+                if sequence == 3:
+                    assert fast._published_slot(sequence) != held
+                received = fast.read()
+                assert received is not None and received.sequence == sequence and received.data == data
+                assert received.skipped == 0 and not received.flags & DISCONT
+        finally:
+            slow._lock_slot(held, fcntl.F_UNLCK)
+
+        retained = slow.read()
+        assert retained is not None and retained.sequence == 8 and retained.skipped == 7
+        assert retained.flags & DISCONT
+        assert slow.read().sequence == 9
+
+
 def write_json(path, data):
     """Write an inert fixture configuration inside the isolated project copy."""
     path.write_text(json.dumps(data), encoding="utf-8")
@@ -151,6 +184,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="ipm-shm-", dir="/dev/shm") as workspace:
         directory = Path(workspace)
         exercise_slot_contention(directory)
+        exercise_mpegts_reserve(directory)
         release = directory / "release"
         shutil.copytree(ROOT / "src", release / "src", ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copytree(ROOT / "schemas", release / "schemas")

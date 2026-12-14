@@ -15,7 +15,7 @@ from converter.config.validation import ConfigError, SchemaRegistry
 from converter.node_sdk import mpegts_encoder, mpegts_mux, mpegts_video
 from converter.node_sdk.media import validate_contract
 from converter.node_sdk.runner import load_worker
-from converter.node_sdk.shm import DISCONT, RING_ABI, RING_VERSION, MediaFrame
+from converter.node_sdk.shm import DISCONT, RESERVED_RING_ABI, RESERVED_RING_VERSION, RING_ABI, RING_VERSION, MediaFrame
 from converter.node_sdk.worker import WorkerContext, WorkerDiagnostic
 from converter.runtime.protocol import MAX_FRAME, encode_frame
 from converter.runtime.supervisor import Supervisor, WorkerEntry
@@ -425,6 +425,10 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                                    "descriptor": {"abi": RING_ABI, "slots": 64, "slot_bytes": 1316}}],
                     "timing": {"model_version": 1, "clock_domain_id": generation, "timestamp_unit": "ns"}}
         validate_contract(self.schemas, ROOT, contract)
+        endpoint = contract["endpoints"][0]
+        reserved = {**contract, "endpoints": [{**endpoint, "descriptor_version": RESERVED_RING_VERSION,
+                                             "descriptor": {**endpoint["descriptor"], "abi": RESERVED_RING_ABI}}]}
+        validate_contract(self.schemas, ROOT, reserved)
         with self.assertRaises(ConfigError):
             validate_contract(self.schemas, ROOT, {**contract, "audio": [{}]})
 

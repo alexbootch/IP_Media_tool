@@ -22,6 +22,13 @@ FILE_LOCK = struct.Struct("@hhqqi0q")
 RING_VERSION = 2
 RING_ABI = "mmap_ring_v2"
 MAGIC = b"IPMSHM02"
+RESERVED_RING_VERSION = 3
+RESERVED_RING_ABI = "mmap_ring_v3"
+RESERVED_MAGIC = b"IPMSHM03"
+RESERVE_SLOTS = 8
+# One aligned word publishes a logical sequence and its physical slot together.
+SLOT_INDEX_BITS = 8
+SLOT_INDEX_MASK = (1 << SLOT_INDEX_BITS) - 1
 MAX_BYTES = 128 * 1024 * 1024
 # A ring must hold at least two frames, including metadata. This allows native UHD 4:4:4.
 MAX_FRAME = (MAX_BYTES - HEADER.size) // 2 - SLOT.size
@@ -102,11 +109,13 @@ def ring_path(root, instance_id, generation, endpoint_id):
     return Path(root) / instance_id / generation / (endpoint_id + ".ring")
 
 
-def ring_size(slots, slot_bytes):
+def ring_size(slots, slot_bytes, *, reserved=False):
     """Bound storage and arithmetic before opening or allocating a mapping."""
     if type(slots) is not int or type(slot_bytes) is not int or not 2 <= slots <= MAX_SLOTS or not 1 <= slot_bytes <= MAX_FRAME:
         raise ConfigError("unsupported_format", "Invalid SHM ring dimensions.")
     size = HEADER.size + slots * (SLOT.size + slot_bytes)
+    if reserved:
+        size += slots * SEQUENCE.size + RESERVE_SLOTS * (SLOT.size + slot_bytes)
     if size > MAX_BYTES:
         raise ConfigError("unsupported_format", "SHM ring exceeds the allocation limit.")
     return size
@@ -115,10 +124,17 @@ def ring_size(slots, slot_bytes):
 class Ring:
     """Single writer with independent readers and nonblocking per-slot locks."""
 
-    def __init__(self, path, slots, slot_bytes, *, create=False):
+    def __init__(self, path, slots, slot_bytes, *, create=False, reserved=False):
         """Allocate backing pages up front; consumers verify the file and header."""
         self.path, self.slots, self.slot_bytes = Path(path), slots, slot_bytes
-        self.size = ring_size(slots, slot_bytes)
+        self.size = ring_size(slots, slot_bytes, reserved=reserved)
+        self.reserved = reserved
+        self.data_offset = HEADER.size + (slots * SEQUENCE.size if reserved else 0)
+        self.physical_slots = slots + (RESERVE_SLOTS if reserved else 0)
+        if create and reserved:
+            self.slot_map = list(range(slots))
+            self.spare_slots = set(range(slots, self.physical_slots))
+        magic = RESERVED_MAGIC if reserved else MAGIC
         self.writable = create
         self.cursor = 0
         self.dropped = 0
@@ -132,8 +148,8 @@ class Ring:
                 raise ConfigError("transport_error", "SHM backing file has invalid ownership, permissions or size.")
             self.mapping = mmap.mmap(self.fd, self.size, access=mmap.ACCESS_WRITE if create else mmap.ACCESS_READ)
             if create:
-                HEADER.pack_into(self.mapping, 0, MAGIC, slots, slot_bytes, 0)
-            if HEADER.unpack_from(self.mapping)[:3] != (MAGIC, slots, slot_bytes):
+                HEADER.pack_into(self.mapping, 0, magic, slots, slot_bytes, 0)
+            if HEADER.unpack_from(self.mapping)[:3] != (magic, slots, slot_bytes):
                 raise ConfigError("transport_error", "SHM header does not match the contract.")
         except BaseException:
             self.close()
@@ -143,7 +159,44 @@ class Ring:
 
     def _offset(self, sequence):
         """Locate a slot within the validated fixed-size layout."""
-        return HEADER.size + ((sequence - 1) % self.slots) * (SLOT.size + self.slot_bytes)
+        return self._physical_offset((sequence - 1) % self.slots)
+
+    def _physical_offset(self, physical):
+        """Return the start of a physical data slot after the optional index."""
+        return self.data_offset + physical * (SLOT.size + self.slot_bytes)
+
+    def _index_offset(self, logical):
+        """Locate the published index word for a logical slot."""
+        return HEADER.size + logical * SEQUENCE.size
+
+    def _reserve_write_slot(self, logical):
+        """Lock the current physical slot or swap in an available spare without waiting."""
+        current = self.slot_map[logical]
+        offset = self._physical_offset(current)
+        if self._lock_slot(offset, fcntl.F_WRLCK):
+            return offset
+        for spare in self.spare_slots:
+            offset = self._physical_offset(spare)
+            if self._lock_slot(offset, fcntl.F_WRLCK):
+                self.slot_map[logical] = spare
+                self.spare_slots.remove(spare)
+                self.spare_slots.add(current)
+                return offset
+        return None
+
+    def _published_slot(self, sequence):
+        """Read an index entry, retrying later if the writer has advanced past it."""
+        logical = (sequence - 1) % self.slots
+        entry = os.pread(self.fd, SEQUENCE.size, self._index_offset(logical))
+        if len(entry) != SEQUENCE.size:
+            raise ConfigError("transport_error", "Incomplete SHM index read.")
+        packed = SEQUENCE.unpack(entry)[0]
+        indexed, physical = packed >> SLOT_INDEX_BITS, packed & SLOT_INDEX_MASK
+        if indexed > sequence:
+            return None
+        if indexed != sequence or physical >= self.physical_slots:
+            raise ConfigError("transport_error", "Invalid SHM slot index.")
+        return self._physical_offset(physical)
 
     def _lock_slot(self, offset, kind):
         """Lock one slot via this open file description, even inside one process."""
@@ -165,8 +218,14 @@ class Ring:
         if not 0 < size <= self.slot_bytes or frame.pts < 0 or frame.duration <= 0 or frame.dts < -1 or frame.flags & ~KNOWN_FLAGS:
             raise ValueError("Invalid SHM frame")
         sequence = self.cursor + 1
-        offset = self._offset(sequence)
-        if not self._lock_slot(offset, fcntl.F_WRLCK):
+        logical = (sequence - 1) % self.slots
+        if self.reserved:
+            offset = self._reserve_write_slot(logical)
+        else:
+            offset = self._offset(sequence)
+            if not self._lock_slot(offset, fcntl.F_WRLCK):
+                offset = None
+        if offset is None:
             self.dropped += 1
             return False
         try:
@@ -177,6 +236,10 @@ class Ring:
             else:
                 self.mapping[start:start + size] = data
             SLOT.pack_into(self.mapping, offset, sequence, frame.pts, frame.dts, frame.duration, flags, size)
+            if self.reserved:
+                entry = SEQUENCE.pack((sequence << SLOT_INDEX_BITS) | self.slot_map[logical])
+                if os.pwrite(self.fd, entry, self._index_offset(logical)) != SEQUENCE.size:
+                    raise ConfigError("transport_error", "Incomplete SHM index commit.")
             # Readers fetch the committed sequence with pread, independently of slot copies.
             if os.pwrite(self.fd, SEQUENCE.pack(sequence), SEQUENCE_OFFSET) != SEQUENCE.size:
                 raise ConfigError("transport_error", "Incomplete SHM sequence commit.")
@@ -197,12 +260,12 @@ class Ring:
         if latest <= self.cursor:
             return None
         sequence = latest if newest else max(self.cursor + 1, latest - self.slots + 1)
-        offset = self._offset(sequence)
-        if not self._lock_slot(offset, fcntl.F_RDLCK):
+        offset = self._published_slot(sequence) if self.reserved else self._offset(sequence)
+        if offset is None or not self._lock_slot(offset, fcntl.F_RDLCK):
             return None
         try:
             stored, pts, dts, duration, flags, length = SLOT.unpack_from(self.mapping, offset)
-            if stored > sequence and (stored - sequence) % self.slots == 0:
+            if stored > sequence and (self.reserved or (stored - sequence) % self.slots == 0):
                 # The writer wrapped after our header read. Refresh on the next call.
                 return None
             if stored != sequence or not 0 < length <= self.slot_bytes or pts < 0 or dts < -1 or duration <= 0 or flags & ~KNOWN_FLAGS:
