@@ -12,6 +12,8 @@ from converter.node_sdk.shm import MAX_BYTES, PackedRows, ring_size
 
 
 VIDEO_FORMATS = {"UYVY", "v210", "ARGB", "BGRA", "r210"}
+VIDEO_SINK_BUFFERS = 4
+AUDIO_SINK_BUFFERS = 16
 AUDIO_SLOT_BYTES = 256 * 1024
 SIGNAL_TIMEOUT = 0.75
 
@@ -59,9 +61,9 @@ class Worker(NodeWorker):
         audio_caps = make(self.Gst, "capsfilter", caps=self.Gst.Caps.from_string(
             "audio/x-raw,format=" + settings.get("audio_format", "S32LE")))
         self.sinks = {
-            "video": make(self.Gst, "appsink", emit_signals=True, sync=False, max_buffers=4,
+            "video": make(self.Gst, "appsink", emit_signals=True, sync=False, max_buffers=VIDEO_SINK_BUFFERS,
                           drop=True, wait_on_eos=False),
-            "audio": make(self.Gst, "appsink", emit_signals=True, sync=False, max_buffers=16,
+            "audio": make(self.Gst, "appsink", emit_signals=True, sync=False, max_buffers=AUDIO_SINK_BUFFERS,
                           drop=True, wait_on_eos=False),
         }
         link_chain(self.pipeline, video, self.sinks["video"])
@@ -114,7 +116,7 @@ class Worker(NodeWorker):
                 loop.add_reader(self.bus_fd, self.on_bus_ready)
             now = loop.time()
             # Give each stream a turn even when the other has a backlog.
-            for _ in range(4):
+            for _ in range(VIDEO_SINK_BUFFERS):
                 received = False
                 for endpoint, sink in self.sinks.items():
                     sample = sink.emit("try-pull-sample", 0)
@@ -124,6 +126,13 @@ class Worker(NodeWorker):
                 if not received:
                     break
             else:
+                # Video has used its turn. Drain the rest of the PCM budget before yielding.
+                audio_sink = self.sinks["audio"]
+                for _ in range(AUDIO_SINK_BUFFERS - VIDEO_SINK_BUFFERS):
+                    sample = audio_sink.emit("try-pull-sample", 0)
+                    if sample is None:
+                        break
+                    await self.ingest("audio", sample, now)
                 # Existing queued samples may have no further new-sample notification.
                 self.capture_ready.set()
                 await asyncio.sleep(0)
@@ -143,10 +152,11 @@ class Worker(NodeWorker):
         caps = sample.get_caps()
         previous = self.caps.get(endpoint)
         if caps is not previous:
-            if previous is not None and not previous.is_equal(caps):
+            format_changed = previous is not None and not previous.is_equal(caps)
+            if format_changed:
                 await self.reset()
-                previous = None
-            if previous is None and endpoint == "video":
+                # Reuse this sample to seed the new generation with the new format.
+            if endpoint == "video" and (previous is None or format_changed):
                 self.cache_video_layout(caps)
             self.caps[endpoint] = caps
         self.last_sample[endpoint] = now
@@ -266,7 +276,7 @@ class Worker(NodeWorker):
         self.last_sample.clear()
         self.last_timing.clear()
         self.markers = None
-        self.discontinuous = set(self.sinks)
+        self.discontinuous.clear()
         for key in ("generation", "video_caps", "audio_caps"):
             self.metrics.pop(key, None)
         if self.context.status_snapshot()["state"] != "waiting_signal":
