@@ -21,7 +21,7 @@ class Mpeg2Adts(GstBase.BaseTransform):
     )
 
     def __init__(self):
-        """Preserve the original buffer timestamps and metadata on the edited buffer."""
+        """Use the output prepared below without a second transform pass."""
         super().__init__()
         self.set_in_place(True)
 
@@ -29,15 +29,26 @@ class Mpeg2Adts(GstBase.BaseTransform):
         """Map the MPEG version while retaining rate and channel constraints."""
         sink, src = self.__gsttemplates__
         origin, target = (sink, src) if direction == Gst.PadDirection.SINK else (src, sink)
-        mapped = caps.intersect(origin.get_caps())
+        common = caps.intersect(origin.get_caps())
+        if common.is_empty():
+            return common
+        # Intersection with ANY can return a reference to the template's caps.
+        mapped = common.copy()
         mapped.set_value("mpegversion", target.get_caps().get_structure(0).get_int("mpegversion")[1])
         return mapped if filter_caps is None else filter_caps.intersect(mapped)
 
-    def do_transform_ip(self, buffer):
-        """Change the ID only on an intact Layer 0, CRC-free AAC-LC header."""
-        header = buffer.extract_dup(0, min(7, buffer.get_size()))
+    def do_prepare_output_buffer(self, input_buffer):
+        """Set the MPEG-2 ID on a private AAC buffer before passing it downstream."""
+        header = input_buffer.extract_dup(0, min(7, input_buffer.get_size()))
         if len(header) != 7 or header[0] != 0xff or (header[1] & 0xf7) != 0xf1 or header[2] >> 6 != 1:
-            return Gst.FlowReturn.ERROR
-        if buffer.fill(1, bytes([header[1] | 0x08])) != 1:
-            return Gst.FlowReturn.ERROR
+            return Gst.FlowReturn.ERROR, None
+        # The buffer borrowed by the Python callback can carry an extra GI reference.
+        # Copy the compressed access unit, including its timing and flags, before writing.
+        output = input_buffer.copy_deep()
+        if output is None or output.fill(1, bytes([header[1] | 0x08])) != 1:
+            return Gst.FlowReturn.ERROR, None
+        return Gst.FlowReturn.OK, output
+
+    def do_transform_ip(self, _buffer):
+        """Forward the ADTS buffer already prepared with MPEG-2 signaling."""
         return Gst.FlowReturn.OK
