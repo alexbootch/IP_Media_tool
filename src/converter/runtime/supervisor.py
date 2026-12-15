@@ -46,6 +46,7 @@ SRT_OUTPUT_EVENTS = {
 CAPTURE_RESET_REASONS = {
     "video_timeout": "Відеосигнал зник",
     "audio_timeout": "Аудіосигнал зник",
+    "av_timeline_timeout": "Відео й аудіо не узгодилися. Повторно відкриваємо декодер.",
     "source_eos": "Джерело завершило потік",
     "audio_joined": "З’явилася аудіодоріжка",
     "video_format_changed": "Змінився формат відео",

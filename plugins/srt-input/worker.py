@@ -30,6 +30,7 @@ class Worker(ContainerInputWorker):
 
     transport_end_reasons = frozenset({"srt_disconnected", "srt_transport_timeout"})
     buffer_jpegxs_startup = True
+    recover_incomplete_av = True
 
     async def validate_config(self, config):
         """Validate addresses and the byte length of the SRT Stream ID."""

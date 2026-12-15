@@ -212,10 +212,6 @@ class MpegTsEncoderWorker(RawAvPump, NodeWorker):
             video, first_frame = await self.resolve_field_order(contract["video"], account_history=not jpegxs)
             encoded = build_video(Gst, video, self.settings)
             target, minimum = mux_bitrate(self.settings, video)
-            self.nominal_bitrate = target
-            if jpegxs and not target:
-                # Variable TS still carries a fixed-rate JPEG XS codestream and selected audio pairs.
-                self.nominal_bitrate, _ = mux_bitrate({**self.settings, "mux_rate_mode": "auto"}, video)
             self.pipeline = Gst.Pipeline.new("mpegts-encoder")
             alignment = self.mux_alignment(video, target)
             self.slot_bytes = alignment * TS_PACKET_SIZE
@@ -260,11 +256,8 @@ class MpegTsEncoderWorker(RawAvPump, NodeWorker):
             data = buf.extract_dup(0, buf.get_size())
             flags = DISCONT if self.discontinuous_ts else 0
             if self.generation is None:
-                stream = {"endpoint_id": TS_ENDPOINT, "packet_size": TS_PACKET_SIZE}
-                if self.nominal_bitrate:
-                    stream["nominal_bitrate_kbps"] = self.nominal_bitrate
                 self.generation = self.context.create_shm_generation(
-                    "out", mpeg_ts=stream,
+                    "out", mpeg_ts={"endpoint_id": TS_ENDPOINT, "packet_size": TS_PACKET_SIZE},
                     buffers={TS_ENDPOINT: (64, self.slot_bytes)})
             # TS consumers recover their network clock from PCR, not this local capture marker.
             if not self.generation.write(TS_ENDPOINT, MediaFrame(data, monotonic_ns(), 1, flags=flags)):

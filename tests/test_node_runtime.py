@@ -235,6 +235,34 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([call.args[1] for call in make.call_args_list],
                                  [*factories, "audioconvert", "capsfilter"])
 
+    async def test_srt_mpegts_audio_stall_keeps_the_transport(self):
+        """Withdraw stale A/V, wait for the audio, and allow decoder-only recovery."""
+        worker = load_worker(ROOT, "srt-input")(self.context)
+        worker.matroska = worker.hardware = False
+        worker.sinks = {}
+        worker.frames = {"video": object()}
+        worker.discontinuous = set()
+        worker.startup_video_queue = None
+        worker.generation = object()
+        worker.signal_timeout = 3
+        worker.last_sample = {"video": 24, "audio-101": 20}
+        worker.open_generation = AsyncMock()
+
+        async def withdraw(reason):
+            """Simulate the withdrawal without opening IPC or SHM."""
+            worker.generation = None
+
+        worker.reset = AsyncMock(side_effect=withdraw)
+        self.assertIsNone(await worker.drain_decoder(24, 20))
+        worker.reset.assert_awaited_once_with("audio_timeout")
+        self.assertEqual(worker.frames, {})
+        self.assertEqual(worker.generation_wait_since, 24)
+
+        worker.last_sample["video"] = 35
+        reason = await worker.drain_decoder(35, 20)
+        self.assertEqual(reason, "av_timeline_timeout")
+        self.assertNotIn(reason, worker.transport_end_reasons)
+
     async def test_mpegts_input_retries_a_jpegxs_decode_failure_once(self):
         """Rebuild after a damaged JPEG XS frame and surface a repeat failure."""
         error = WorkerDiagnostic("pipeline_error", "GStreamer svtjpegxsdec: gst-stream-error-quark/7.")
@@ -413,7 +441,6 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         worker.Gst = Mock()
         worker.settings = {"mode": "caller", "address": "127.0.0.1", "port": 15008, "latency_ms": 500}
         worker.listener = False
-        worker.nominal_bitrate = 330_000
         plugin = sys.modules[worker_class.__module__]
         with patch.object(plugin, "make", side_effect=(Mock(), Mock())) as make, patch.object(plugin, "link_chain") as link:
             app = worker.build_pipeline()
@@ -421,7 +448,6 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         source, sink = make.call_args_list
         self.assertEqual((source.args[1], sink.args[1]), ("appsrc", "srtsink"))
         self.assertIn("payloadsize=1316", sink.kwargs["uri"])
-        self.assertIn("maxbw=0&inputbw=41250000&oheadbw=25", sink.kwargs["uri"])
         self.assertFalse(sink.kwargs["sync"])
         link.assert_called_once_with(worker.pipeline, app, worker.sink)
         receive_options = dict(part.split("=") for part in socket_buffer_query(500, sending=False).split("&"))

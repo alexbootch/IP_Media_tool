@@ -7,7 +7,7 @@ import re
 from converter.node_sdk import DISCONT, NodeWorker, WorkerDiagnostic
 from converter.node_sdk.gst_pipeline import check_bus, link_chain, make, play
 from converter.node_sdk.gst_shm import gst
-from converter.node_sdk.srt_transport import SRT_OVERHEAD_PCT, socket_buffer_query
+from converter.node_sdk.srt_transport import socket_buffer_query
 
 
 HOST_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
@@ -26,8 +26,6 @@ def transport_address(address):
 
 class Worker(NodeWorker):
     """Own a TS cursor and one Caller or Listener socket."""
-
-    nominal_bitrate = None
 
     async def validate_config(self, config):
         """Validate the SRT endpoint and the byte length of its optional Stream ID."""
@@ -64,10 +62,8 @@ class Worker(NodeWorker):
         await self.close_media()
         await self.context.set_state("waiting_source")
         if contract is not None:
-            stream = contract["mpeg_ts"]
-            self.nominal_bitrate = stream.get("nominal_bitrate_kbps")
             self.reader = self.context.open_shm(contract)
-            self.task = asyncio.create_task(self.consume(stream["endpoint_id"]))
+            self.task = asyncio.create_task(self.consume(contract["mpeg_ts"]["endpoint_id"]))
 
     def make_sink(self):
         """Bind Listener or connect Caller while preserving the optional Stream ID filter."""
@@ -76,7 +72,7 @@ class Worker(NodeWorker):
         host = f"[{address}]" if ":" in address else address
         uri = f"srt://:{port}?mode=listener" if self.listener else f"srt://{host}:{port}?mode=caller"
         latency = settings.get("latency_ms", 125)
-        uri += "&" + socket_buffer_query(latency, sending=True, bitrate_kbps=self.nominal_bitrate)
+        uri += "&" + socket_buffer_query(latency, sending=True)
         sink = make(self.Gst, "srtsink", uri=uri, latency=latency,
                     wait_for_connection=False, auto_reconnect=False, sync=False, **{"async": False})
         stream_id = settings.get("stream_id", "")
@@ -147,10 +143,6 @@ class Worker(NodeWorker):
         Gst = self.Gst
         loop = asyncio.get_running_loop()
         last_progress = next_stats = loop.time()
-        next_block = last_progress
-        # GStreamer Listener drops a peer on a nonblocking send failure. Limit each burst
-        # to at most two SHM blocks while leaving headroom for the input stream.
-        burst_bytes_per_second = (self.nominal_bitrate or 0) * 125 * (100 + SRT_OVERHEAD_PCT) // 100
         previous = 0
         first = True
         while True:
@@ -158,8 +150,6 @@ class Worker(NodeWorker):
             available = 8 - app.get_property("current-level-buffers")
             pushed = False
             for _ in range(max(0, available)):
-                if burst_bytes_per_second and loop.time() < next_block:
-                    break
                 frame = self.reader.read(endpoint, newest=first)
                 if frame is None:
                     break
@@ -173,17 +163,12 @@ class Worker(NodeWorker):
                 if app.emit("push-buffer", buffer) != Gst.FlowReturn.OK:
                     check_bus(Gst, self.pipeline)
                     raise WorkerDiagnostic("pipeline_error", "SRT appsrc rejected a transport block.")
-                if burst_bytes_per_second:
-                    block_time = len(frame.data) / burst_bytes_per_second
-                    next_block = max(next_block, loop.time() - block_time) + block_time
                 pushed = True
             now = loop.time()
             if now >= next_stats:
                 previous, last_progress = await self.report_progress(previous, last_progress, now)
                 next_stats = now + 0.25
-            until_block = next_block - loop.time()
-            delay = min(0.002, until_block) if available > 0 and until_block > 0 else 0.002
-            await asyncio.sleep(0 if pushed else delay)
+            await asyncio.sleep(0 if pushed else 0.002)
 
     async def report_progress(self, previous, last_progress, now):
         """Expose transport progress without querying Listener socket stats on the media thread."""

@@ -30,6 +30,7 @@ class ContainerInputWorker(NodeWorker):
 
     transport_end_reasons = frozenset()
     buffer_jpegxs_startup = False
+    recover_incomplete_av = False
 
     async def start(self):
         """Initialize GStreamer and begin receiving without requiring an available sender."""
@@ -332,11 +333,22 @@ class ContainerInputWorker(NodeWorker):
                     message = "No supported video track found in the selected container."
                 raise WorkerDiagnostic("unsupported_format", message)
             return "video_timeout"
+        recover_av = self.recover_incomplete_av and not self.matroska
         if self.generation is not None and any(now - stamp > self.signal_timeout for stamp in self.last_sample.values()):
-            return "audio_timeout" if now - self.last_sample["video"] <= self.signal_timeout else "video_timeout"
+            if now - self.last_sample["video"] > self.signal_timeout:
+                return "video_timeout"
+            if not recover_av:
+                return "audio_timeout"
+            # Keep consuming TS while audio catches up so the receiver can resume on the same connection.
+            self.frames.clear()
+            self.discontinuous.update(self.sinks)
+            self.generation_wait_since = now
+            await self.reset("audio_timeout")
         # An announced audio track that never produces samples must not be silently omitted.
         if (self.generation is None and self.generation_wait_since is not None
                 and now - self.generation_wait_since > DECODER_TIMEOUT and "video" in self.last_sample):
+            if recover_av:
+                return "av_timeline_timeout"
             raise WorkerDiagnostic("unsupported_format", "The incoming program did not deliver a usable A/V timeline.")
         return None
 
