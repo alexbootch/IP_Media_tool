@@ -2,6 +2,7 @@
 
 import asyncio
 from ipaddress import ip_address
+from time import monotonic_ns
 
 from converter.node_sdk import DISCONT, NodeWorker, WorkerDiagnostic
 from converter.node_sdk.gst_pipeline import check_bus, link_chain, make, play
@@ -12,6 +13,7 @@ TS_PACKETS_PER_DATAGRAM = 7
 TS_PACKET_SIZE = 188
 RTP_HEADER_BYTES = 12
 SOURCE_MAX_BUFFERS = 8
+FRESH_START_NS = 100_000_000
 
 
 class Worker(NodeWorker):
@@ -87,7 +89,7 @@ class Worker(NodeWorker):
             available = SOURCE_MAX_BUFFERS - app.get_property("current-level-buffers")
             pushed = False
             for _ in range(available):
-                frame = self.reader.read(endpoint, newest=first)
+                frame = self.read_start(endpoint) if first else self.reader.read(endpoint)
                 if frame is None:
                     break
                 discontinuity = bool(frame.flags & DISCONT or frame.skipped)
@@ -106,6 +108,16 @@ class Worker(NodeWorker):
                 previous_bytes, last_progress = await self.report_progress(sink, previous_bytes, last_progress, now)
                 next_stats = now + 0.25
             await asyncio.sleep(0 if pushed else 0.002)
+
+    def read_start(self, endpoint):
+        """Preserve the initial TS tables of a fresh generation or join an existing live stream."""
+        frame = self.reader.read(endpoint)
+        if frame is None:
+            return None
+        if frame.sequence == 1 and monotonic_ns() - frame.pts <= FRESH_START_NS:
+            return frame
+        latest = self.reader.read(endpoint, newest=True) or frame
+        return latest if monotonic_ns() - latest.pts <= FRESH_START_NS else None
 
     async def report_progress(self, sink, previous_bytes, last_progress, now):
         """Report successful socket writes and reflect a paused stream in the node status."""

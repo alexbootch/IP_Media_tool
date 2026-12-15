@@ -21,12 +21,15 @@ DECODER_TIMEOUT = 10
 MAX_START_SKEW = 250_000_000
 AUDIO_RING = (16, 256 * 1024)
 MAX_AUDIO_TRACKS = 16
+DECODE_QUEUE_BUFFERS = 32
+DECODE_QUEUE_NS = 500_000_000
 
 
 class ContainerInputWorker(NodeWorker):
     """Own dynamic container branches, decoder fallback and the raw SHM generation."""
 
     transport_end_reasons = frozenset()
+    buffer_jpegxs_startup = False
 
     async def start(self):
         """Initialize GStreamer and begin receiving without requiring an available sender."""
@@ -53,6 +56,7 @@ class ContainerInputWorker(NodeWorker):
         self.discontinuous = set()
         self.program_ready = self.program_changed = False
         self.pad_error = self.video_info = self.generation_wait_since = self.decoder = None
+        self.startup_video_queue = None
         self.encoded_depth = 0
         self.encoded_chroma = None
         self.hardware = False
@@ -201,7 +205,10 @@ class ContainerInputWorker(NodeWorker):
         limit = 4 if endpoint == "video" else 16
         sink = make(Gst, "appsink", sync=False, **{"async": False}, max_buffers=limit,
                     wait_on_eos=False, enable_last_sample=False)
-        queue = make(Gst, "queue", max_size_buffers=32, max_size_bytes=0, max_size_time=500_000_000)
+        jpegxs_startup = self.buffer_jpegxs_startup and endpoint == "video" and self.decoder == "svtjpegxsdec"
+        queue = make(Gst, "queue", max_size_buffers=128 if jpegxs_startup else DECODE_QUEUE_BUFFERS,
+                     max_size_bytes=64 * 1024 * 1024 if jpegxs_startup else 0,
+                     max_size_time=2_000_000_000 if jpegxs_startup else DECODE_QUEUE_NS)
         chain = [queue, *elements, sink]
         link_chain(self.pipeline, *chain)
         if pad.link(queue.get_static_pad("sink")) != Gst.PadLinkReturn.OK:
@@ -210,6 +217,8 @@ class ContainerInputWorker(NodeWorker):
             if not element.sync_state_with_parent():
                 raise WorkerDiagnostic("pipeline_error", "Cannot activate a decoded MPEG-TS track.")
         self.sinks[endpoint] = sink
+        if jpegxs_startup:
+            self.startup_video_queue = queue
         self.discontinuous.add(endpoint)
 
     def check_decoder_caps(self, pad, info, decoder_sink):
@@ -307,6 +316,7 @@ class ContainerInputWorker(NodeWorker):
                 if not await self.ingest(endpoint, sample, now):
                     return "program_changed"
         await self.open_generation(now)
+        self.restore_video_queue()
         last_video = self.last_sample.get("video", first_packet)
         if last_video is not None and now - last_video > DECODER_TIMEOUT:
             if self.hardware:
@@ -329,6 +339,17 @@ class ContainerInputWorker(NodeWorker):
                 and now - self.generation_wait_since > DECODER_TIMEOUT and "video" in self.last_sample):
             raise WorkerDiagnostic("unsupported_format", "The incoming program did not deliver a usable A/V timeline.")
         return None
+
+    def restore_video_queue(self):
+        """Restore live buffering after the decoder has caught up with the startup backlog."""
+        queue = self.startup_video_queue
+        if (queue is not None and self.generation is not None
+                and queue.get_property("current-level-buffers") <= DECODE_QUEUE_BUFFERS // 4
+                and queue.get_property("current-level-time") <= DECODE_QUEUE_NS // 4):
+            queue.set_property("max-size-buffers", DECODE_QUEUE_BUFFERS)
+            queue.set_property("max-size-time", DECODE_QUEUE_NS)
+            queue.set_property("max-size-bytes", 0)
+            self.startup_video_queue = None
 
     async def ingest(self, endpoint, sample, now):
         """Timestamp one decoded sample on the container's common running-time clock."""
@@ -507,6 +528,7 @@ class ContainerInputWorker(NodeWorker):
             self.pipeline = None
             self.sinks.clear()
             self.app = None
+            self.startup_video_queue = None
 
     async def get_status(self):
         """Report decode selection and propagate terminal errors to the supervisor."""

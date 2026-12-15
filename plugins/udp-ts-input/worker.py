@@ -15,6 +15,8 @@ TS_CAPS = "video/mpegts,systemstream=true,packetsize=188"
 class Worker(ContainerInputWorker):
     """Own the UDP socket and feed native TS directly into the shared decoder."""
 
+    buffer_jpegxs_startup = True
+
     async def validate_config(self, config):
         """Require a literal local bind address or multicast group."""
         try:

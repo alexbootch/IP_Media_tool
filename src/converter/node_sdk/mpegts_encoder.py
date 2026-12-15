@@ -36,7 +36,7 @@ class RawAvPump:
         if pad is None or chain[-1].get_static_pad("src").link(pad) != self.Gst.PadLinkReturn.OK:
             raise WorkerDiagnostic("unsupported_format", f"Cannot attach MPEG-TS PID {pid} to the muxer.")
 
-    async def resolve_field_order(self, video):
+    async def resolve_field_order(self, video, *, account_history=True):
         """Use the first interlaced SHM buffer's field flags if caps omit the order."""
         if video["interlace_mode"] != "interleaved" or video["field_order"] is not None:
             return video, None
@@ -51,7 +51,8 @@ class RawAvPump:
             caps = self.Gst.Caps.from_string(video["caps"])
             caps.set_value("field-order", order)
             video = {**video, "caps": caps.to_string(), "field_order": order}
-        self.metrics["shm_skipped"] += frame.skipped
+        if account_history:
+            self.metrics["shm_skipped"] += frame.skipped
         return video, frame
 
     async def feed(self, video_endpoint, video_app, audio, first_frame):
@@ -62,6 +63,7 @@ class RawAvPump:
         sources = {endpoint: ([(video_app,)] if endpoint == video_endpoint else audio[endpoint])
                    for endpoint in submitted}
         pending = {} if first_frame is None else {video_endpoint: first_frame}
+        first_read = set(pending)
         last_pts = {}
         discontinuous = set(sources)
         waiting_for_queue = set()
@@ -77,7 +79,9 @@ class RawAvPump:
                 if frame is not None:
                     pending[endpoint] = frame
                     submitted[endpoint] = loop.time()
-                    self.metrics["shm_skipped"] += frame.skipped
+                    if endpoint in first_read:
+                        self.metrics["shm_skipped"] += frame.skipped
+                    first_read.add(endpoint)
                     if frame.skipped:
                         discontinuous.add(endpoint)
             if origin is None and now is not None and len(pending) == len(sources):
@@ -204,7 +208,8 @@ class MpegTsEncoderWorker(RawAvPump, NodeWorker):
         Gst = self.Gst
         await self.context.set_state("waiting_signal")
         try:
-            video, first_frame = await self.resolve_field_order(contract["video"])
+            jpegxs = self.video_codec == "jpegxs"
+            video, first_frame = await self.resolve_field_order(contract["video"], account_history=not jpegxs)
             encoded = build_video(Gst, video, self.settings)
             target, minimum = mux_bitrate(self.settings, video)
             self.pipeline = Gst.Pipeline.new("mpegts-encoder")
@@ -221,9 +226,25 @@ class MpegTsEncoderWorker(RawAvPump, NodeWorker):
             tracks = add_audio(self, contract["audio"], mux)
             self.last_output = asyncio.get_running_loop().time()
             play(Gst, self.pipeline)
+            if jpegxs:
+                encoder = next(element for element in encoded if element.get_factory().get_name() == "svtjpegxsenc")
+                await self.wait_encoder_caps(encoder.get_static_pad("sink"))
+                # A field-order sample read before initialization is older than the live start.
+                first_frame = None
+                self.last_output = asyncio.get_running_loop().time()
             await self.feed(video["endpoint_id"], app, tracks, first_frame)
         finally:
             await self.release_pipeline()
+
+    async def wait_encoder_caps(self, sink):
+        """Let SVT finish its synchronous CAPS initialization before submitting live frames."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + MEDIA_TIMEOUT
+        while sink.get_current_caps() is None:
+            check_bus(self.Gst, self.pipeline)
+            if loop.time() >= deadline:
+                raise WorkerDiagnostic("timeout", "JPEG XS encoder did not finish initializing its input format.")
+            await asyncio.sleep(0.005)
 
     async def drain_mux(self):
         """Publish complete TS blocks without waiting for the network or any reader."""

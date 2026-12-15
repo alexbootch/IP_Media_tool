@@ -425,6 +425,22 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(packetize.kwargs, options)
                 self.assertFalse(sink.kwargs["sync"])
 
+    def test_udp_ts_output_retains_the_first_block_of_a_fresh_generation(self):
+        """Start at the initial tables on a restart and join live when the initial block is stale."""
+        worker_class = load_worker(ROOT, "udp-ts-output")
+        worker = worker_class(self.context)
+        worker.reader = Mock()
+        now = 1_000_000_000
+        first = MediaFrame(b"tables", now - 10_000_000, 1, sequence=1)
+        stale = MediaFrame(b"tables", now - 500_000_000, 1, sequence=1)
+        live = MediaFrame(b"live", now - 1_000_000, 1, sequence=40)
+        with patch.object(sys.modules[worker_class.__module__], "monotonic_ns", return_value=now):
+            worker.reader.read.side_effect = (first, stale, live)
+            self.assertIs(worker.read_start("ts"), first)
+            worker.reader.read.assert_called_once_with("ts")
+            self.assertIs(worker.read_start("ts"), live)
+            worker.reader.read.assert_called_with("ts", newest=True)
+
     async def test_srt_ts_output_pushes_blocks_after_shm_discontinuities(self):
         """Forward both types of SHM gaps through the same appsrc as the initial block."""
         worker_class = load_worker(ROOT, "srt-ts-output")
