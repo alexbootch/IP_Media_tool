@@ -12,6 +12,11 @@
     "latency_ms": { "type": "integer", "minimum": 20, "maximum": 5000, "default": 125 },
     "stream_id": { "type": "string", "maxLength": 512, "pattern": "^[^\\u0000-\\u001f\\u007f]*$" },
     "hardware_decode": { "type": "boolean", "default": false },
+    "video_shm_format": {
+      "enum": ["native", "NV12"],
+      "deprecated": true,
+      "description": "Accepted for compatibility with existing configs. The worker publishes the native decoder format."
+    },
     "jpegxs_threads": { "type": "integer", "minimum": 0, "maximum": 2147483647, "default": 0 }
   }
 }
