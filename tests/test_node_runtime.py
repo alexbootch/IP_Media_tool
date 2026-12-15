@@ -235,8 +235,27 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([call.args[1] for call in make.call_args_list],
                                  [*factories, "audioconvert", "capsfilter"])
 
-    async def test_srt_mpegts_audio_stall_keeps_the_transport(self):
-        """Withdraw stale A/V, wait for the audio, and allow decoder-only recovery."""
+    def test_srt_mpegts_links_the_socket_directly_to_the_decode_pipeline(self):
+        """Use native transport buffers for TS and retain an appsrc for Matroska."""
+        worker_class = load_worker(ROOT, "srt-input")
+        worker = worker_class(self.context)
+        worker.Gst = Mock()
+        worker.make_source = Mock()
+        plugin = sys.modules[worker_class.__module__]
+        with patch.object(plugin, "make") as make:
+            worker.matroska = False
+            elements = worker.input_elements()
+            self.assertIs(elements[0], worker.make_source.return_value)
+            self.assertEqual([call.args[1] for call in make.call_args_list], ["queue", "capsfilter"])
+            self.assertFalse(worker.packet_received)
+            make.reset_mock()
+
+            worker.matroska = True
+            self.assertEqual(worker.input_elements(), [worker.app])
+            self.assertEqual(make.call_args.args[1], "appsrc")
+
+    async def test_srt_mpegts_audio_stall_waits_before_rebuilding(self):
+        """Withdraw stale A/V and give the existing pipeline a chance to resume."""
         worker = load_worker(ROOT, "srt-input")(self.context)
         worker.matroska = worker.hardware = False
         worker.sinks = {}

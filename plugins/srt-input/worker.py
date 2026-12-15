@@ -1,4 +1,4 @@
-"""Receive SRT and hand its transport payload to the shared container decoder."""
+"""Receive SRT and decode the selected container to raw A/V."""
 
 import asyncio
 from ipaddress import ip_address
@@ -12,6 +12,8 @@ from converter.node_sdk.srt_transport import socket_buffer_query
 
 RECONNECT_DELAY = 1
 TS_BUFFERS = 128
+MPEGTS_QUEUE_BYTES = 8 * 1024 * 1024
+MPEGTS_CAPS = "video/mpegts,systemstream=true"
 HOSTNAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
 
 
@@ -44,8 +46,8 @@ class Worker(ContainerInputWorker):
             return [{"code": error.code, "path": "settings", "message": str(error), "severity": "error"}]
         return []
 
-    def build_transport(self):
-        """Open one SRT connection and expose bounded payload buffers independently of decoding."""
+    def make_source(self):
+        """Configure the same Caller or Listener source for either container."""
         Gst = self.Gst
         address = receiver_address(self.settings["address"])
         port = self.settings["port"]
@@ -55,7 +57,6 @@ class Worker(ContainerInputWorker):
         latency = self.settings.get("latency_ms", 125)
         if not self.matroska:
             uri += "&" + socket_buffer_query(latency, sending=False)
-        self.transport = Gst.Pipeline.new("srt-transport")
         self.source = make(Gst, "srtsrc", uri=uri, wait_for_connection=True,
                            latency=latency, poll_timeout=200,
                            auto_reconnect=False, keep_listening=False)
@@ -70,9 +71,16 @@ class Worker(ContainerInputWorker):
             self.metrics["srt_listener_stage"] = "listening"
         elif stream_id:
             self.source.set_property("streamid", stream_id)
+        return self.source
+
+    def build_transport(self):
+        """Receive Matroska separately because each new demuxer needs fresh container headers."""
+        Gst = self.Gst
+        self.transport = Gst.Pipeline.new("srt-transport")
+        source = self.make_source()
         self.transport_sink = make(Gst, "appsink", sync=False, **{"async": False},
                                    max_buffers=TS_BUFFERS, wait_on_eos=False, enable_last_sample=False)
-        link_chain(self.transport, self.source, self.transport_sink)
+        link_chain(self.transport, source, self.transport_sink)
         play(Gst, self.transport)
 
     def accept_caller(self, source, address, stream_id):
@@ -87,18 +95,33 @@ class Worker(ContainerInputWorker):
         self.metrics["srt_listener_stage"] = "caller_connected"
 
     def input_elements(self):
-        """Build a bounded application source for the independently received SRT socket data."""
+        """Keep MPEG-TS packets and timing events on a single native GStreamer pipeline."""
         Gst = self.Gst
-        caps = "video/x-matroska" if self.matroska else "video/mpegts,systemstream=true"
-        self.app = make(Gst, "appsrc", caps=Gst.Caps.from_string(caps), is_live=True,
-                        format=Gst.Format.BYTES if self.matroska else Gst.Format.TIME,
-                        block=False, max_bytes=0, max_buffers=TS_BUFFERS)
+        if not self.matroska:
+            self.packet_received = False
+            source = self.make_source()
+            source.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, self.on_first_packet)
+            queue = make(Gst, "queue", max_size_buffers=0, max_size_bytes=MPEGTS_QUEUE_BYTES, max_size_time=0)
+            caps = make(Gst, "capsfilter", caps=Gst.Caps.from_string(MPEGTS_CAPS))
+            return [source, caps, queue]
+        self.app = make(Gst, "appsrc", caps=Gst.Caps.from_string("video/x-matroska"), is_live=True,
+                        format=Gst.Format.BYTES, block=False, max_bytes=0, max_buffers=TS_BUFFERS)
         return [self.app]
+
+    def on_first_packet(self, pad, info):
+        """Record initial packet arrival without a Python callback on every datagram."""
+        self.packet_received = True
+        if self.settings["mode"] == "listener":
+            self.metrics["srt_listener_stage"] = "receiving"
+        return self.Gst.PadProbeReturn.REMOVE
 
     async def consume(self):
         """Retry SRT after disconnects and discard each old media generation."""
-        self.transport = None
         self.metrics["srt_reconnects"] = 0
+        if not self.matroska:
+            await self.consume_mpegts()
+            return
+        self.transport = None
         while True:
             try:
                 try:
@@ -119,8 +142,25 @@ class Worker(ContainerInputWorker):
             self.metrics["capture_reset_reason"] = reason
             await asyncio.sleep(RECONNECT_DELAY)
 
+    async def consume_mpegts(self):
+        """Reopen the native SRT pipeline if its socket fails during startup or receiving."""
+        while True:
+            try:
+                reason = await self.receive()
+            except WorkerDiagnostic as error:
+                if not str(error).startswith("GStreamer srtsrc: gst-resource-error-quark/"):
+                    raise
+                if self.settings["mode"] == "listener":
+                    self.metrics["srt_listener_stage"] = "listen_failed"
+                reason = "srt_connect_retry"
+            self.metrics["srt_reconnects"] += 1
+            self.metrics["capture_reset_reason"] = reason
+            await asyncio.sleep(RECONNECT_DELAY)
+
     async def forward(self):
-        """Feed the demuxer, retire stale generations and detect stalled decode."""
+        """Observe native MPEG-TS decode or forward separately received Matroska."""
+        if not self.matroska:
+            return await self.forward_mpegts()
         Gst = self.Gst
         loop = asyncio.get_running_loop()
         last_packet = first_packet = None
@@ -135,15 +175,11 @@ class Worker(ContainerInputWorker):
                 return "srt_program_changed" if reason == "program_changed" else reason
             available = TS_BUFFERS - self.app.get_property("current-level-buffers")
             forwarded = False
-            batch = Gst.BufferList.new_sized(available) if available > 0 and not self.matroska else None
             for _ in range(available):
                 sample = self.transport_sink.emit("try-pull-sample", 0)
                 if sample is None:
                     break
-                buffer = sample.get_buffer()
-                if batch is not None:
-                    batch.insert(-1, buffer)
-                elif self.app.emit("push-buffer", buffer) != Gst.FlowReturn.OK:
+                if self.app.emit("push-buffer", sample.get_buffer()) != Gst.FlowReturn.OK:
                     raise WorkerDiagnostic("pipeline_error", "The demuxer stopped accepting SRT payload buffers.")
                 forwarded = True
                 if first_packet is None and self.settings["mode"] == "listener":
@@ -152,11 +188,28 @@ class Worker(ContainerInputWorker):
                 last_packet = now
                 if self.generation_wait_since is None:
                     self.generation_wait_since = now
-            if batch is not None and forwarded and self.app.emit("push-buffer-list", batch) != Gst.FlowReturn.OK:
-                raise WorkerDiagnostic("pipeline_error", "The demuxer stopped accepting SRT payload buffers.")
             if available > 0 and last_packet is not None and now - last_packet > self.signal_timeout:
                 return "srt_transport_timeout"
             if reason := await self.drain_decoder(now, first_packet):
                 return "srt_program_changed" if reason == "program_changed" else reason
             # Drain high-bitrate transport without imposing an idle delay after each burst.
             await asyncio.sleep(0 if forwarded else 0.002)
+
+    async def forward_mpegts(self):
+        """Drain decoded samples while srtsrc delivers TS directly to tsdemux."""
+        loop = asyncio.get_running_loop()
+        first_packet = None
+        while True:
+            try:
+                if reason := self.check_decoder(eos_reason="srt_disconnected"):
+                    return reason
+            except WorkerDiagnostic as error:
+                if not str(error).startswith("GStreamer srtsrc: gst-resource-error-quark/"):
+                    raise
+                return "srt_disconnected"
+            now = loop.time()
+            if self.packet_received and first_packet is None:
+                first_packet = self.generation_wait_since = now
+            if reason := await self.drain_decoder(now, first_packet):
+                return reason
+            await asyncio.sleep(0.002)

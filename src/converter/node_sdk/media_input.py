@@ -293,7 +293,7 @@ class ContainerInputWorker(NodeWorker):
         self.rejected_decoders.add(self.decoder)
         self.hardware_failures[self.metrics["video_codec"]] = reason
 
-    def check_decoder(self):
+    def check_decoder(self, *, eos_reason="program_changed"):
         """Return a restart reason for a changed program or a rejected hardware decoder."""
         if self.program_changed:
             return "program_changed"
@@ -303,7 +303,7 @@ class ContainerInputWorker(NodeWorker):
             self.fallback("hardware_unsupported")
             return "decoder_changed"
         if check_bus(self.Gst, self.pipeline, allow_eos=True):
-            return "program_changed"
+            return eos_reason
         return None
 
     async def drain_decoder(self, now, first_packet):
