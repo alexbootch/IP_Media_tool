@@ -2,6 +2,7 @@
 
 import asyncio
 from dataclasses import replace
+from threading import Lock
 
 from converter.node_sdk import DISCONT, NodeWorker, WorkerDiagnostic
 from converter.node_sdk.av_markers import Markers
@@ -21,6 +22,13 @@ class Worker(NodeWorker):
     async def start(self):
         """Start both capture branches on the same live GStreamer pipeline."""
         self.task = self.generation = None
+        self.capture_loop = asyncio.get_running_loop()
+        self.capture_ready = asyncio.Event()
+        self.sample_wake_lock = Lock()
+        self.sample_wake_pending = False
+        self.sample_handlers = []
+        self.bus_fd = self.signal_timer = None
+        self.bus_ready = False
         self.markers = None
         self.Gst = gst()
         self.flags = video_flag_map()
@@ -50,25 +58,61 @@ class Worker(NodeWorker):
         audio_caps = make(self.Gst, "capsfilter", caps=self.Gst.Caps.from_string(
             "audio/x-raw,format=" + settings.get("audio_format", "S32LE")))
         self.sinks = {
-            "video": make(self.Gst, "appsink", sync=False, max_buffers=4, drop=True, wait_on_eos=False),
-            "audio": make(self.Gst, "appsink", sync=False, max_buffers=16, drop=True, wait_on_eos=False),
+            "video": make(self.Gst, "appsink", emit_signals=True, sync=False, max_buffers=4,
+                          drop=True, wait_on_eos=False),
+            "audio": make(self.Gst, "appsink", emit_signals=True, sync=False, max_buffers=16,
+                          drop=True, wait_on_eos=False),
         }
         link_chain(self.pipeline, video, self.sinks["video"])
         link_chain(self.pipeline, audio, audio_caps, self.sinks["audio"])
+        for sink in self.sinks.values():
+            self.sample_handlers.append((sink, sink.connect("new-sample", self.on_sample)))
+        bus_fd = self.pipeline.get_bus().get_pollfd().fd
+        self.capture_loop.add_reader(bus_fd, self.on_bus_ready)
+        self.bus_fd = bus_fd
         play(self.Gst, self.pipeline)
         await self.context.set_state("waiting_signal")
         self.task = asyncio.create_task(self.consume())
 
+    def on_sample(self, _sink):
+        """Coalesce streaming-thread notifications without pulling or copying frames here."""
+        with self.sample_wake_lock:
+            if not self.sample_wake_pending:
+                self.sample_wake_pending = True
+                self.capture_loop.call_soon_threadsafe(self.capture_ready.set)
+        return self.Gst.FlowReturn.OK
+
+    def on_bus_ready(self):
+        """Request a single wakeup until consume clears the GStreamer bus."""
+        self.capture_loop.remove_reader(self.bus_fd)
+        self.bus_ready = True
+        self.capture_ready.set()
+
+    def on_signal_timeout(self):
+        """Wake the consumer to recheck the deadline on the same A/V event loop."""
+        self.signal_timer = None
+        self.capture_ready.set()
+
+    def cancel_signal_timer(self):
+        """Cancel the watchdog owned by the current SHM generation."""
+        if getattr(self, "signal_timer", None) is not None:
+            self.signal_timer.cancel()
+            self.signal_timer = None
+
     async def consume(self):
-        """Drain a bounded number of samples per tick and withdraw stale contracts."""
-        loop = asyncio.get_running_loop()
+        """Process sample, bus and timeout notifications on one A/V timeline."""
+        loop = self.capture_loop
         while True:
-            check_bus(self.Gst, self.pipeline)
+            await self.capture_ready.wait()
+            self.capture_ready.clear()
+            with self.sample_wake_lock:
+                self.sample_wake_pending = False
+            if self.bus_ready:
+                self.bus_ready = False
+                check_bus(self.Gst, self.pipeline)
+                loop.add_reader(self.bus_fd, self.on_bus_ready)
             now = loop.time()
-            if self.generation and any(now - self.last_sample[endpoint] > SIGNAL_TIMEOUT for endpoint in self.sinks):
-                self.metrics["signal_losses"] += 1
-                await self.reset()
-            # Service PCM on every video poll, even during a burst or renegotiation.
+            # Give each stream a turn even when the other has a backlog.
             for _ in range(4):
                 received = False
                 for endpoint, sink in self.sinks.items():
@@ -78,7 +122,17 @@ class Worker(NodeWorker):
                         received = True
                 if not received:
                     break
-            await asyncio.sleep(0.002)
+            else:
+                # Existing queued samples may have no further new-sample notification.
+                self.capture_ready.set()
+                await asyncio.sleep(0)
+            if self.generation is not None and self.signal_timer is None:
+                deadline = min(self.last_sample.values()) + SIGNAL_TIMEOUT
+                if deadline <= loop.time():
+                    self.metrics["signal_losses"] += 1
+                    await self.reset()
+                else:
+                    self.signal_timer = loop.call_at(deadline, self.on_signal_timeout)
 
     async def ingest(self, endpoint, sample, now):
         """Normalize one sample and establish a generation from a coherent A/V pair."""
@@ -190,6 +244,7 @@ class Worker(NodeWorker):
 
     async def reset(self):
         """Revoke the current generation and discard cached samples from the old signal."""
+        self.cancel_signal_timer()
         if self.generation is not None:
             await self.generation.close()
             self.generation = None
@@ -220,6 +275,14 @@ class Worker(NodeWorker):
             self.task.cancel()
             await asyncio.gather(self.task, return_exceptions=True)
             self.task = None
+        self.cancel_signal_timer()
+        if getattr(self, "bus_fd", None) is not None:
+            self.capture_loop.remove_reader(self.bus_fd)
+            self.bus_fd = None
+        handlers = getattr(self, "sample_handlers", [])
+        for sink, handler in handlers:
+            sink.disconnect(handler)
+        handlers.clear()
         if hasattr(self, "frames"):
             self.frames.clear()
         if getattr(self, "pipeline", None) is not None:
