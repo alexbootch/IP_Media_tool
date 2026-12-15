@@ -1,0 +1,324 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NVENC H.265 Encoder settings v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "gpu_id",
+    "video_mode",
+    "video_profile",
+    "pixel_format",
+    "rate_control",
+    "audio_pairs"
+  ],
+  "properties": {
+    "gpu_id": {
+      "type": "string",
+      "pattern": "^nvidia:GPU-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    },
+    "video_mode": {
+      "enum": [
+        "source",
+        "720p50",
+        "720p5994",
+        "720p60",
+        "1080p2398",
+        "1080p24",
+        "1080p25",
+        "1080p2997",
+        "1080p30",
+        "1080p50",
+        "1080p5994",
+        "1080p60",
+        "2160p25",
+        "2160p50",
+        "2160p5994",
+        "2160p60"
+      ]
+    },
+    "video_profile": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9:.-]{0,63}$"
+    },
+    "pixel_format": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_]{1,24}$"
+    },
+    "preset": {
+      "enum": [
+        "p1",
+        "p2",
+        "p3",
+        "p4",
+        "p5",
+        "p6",
+        "p7"
+      ]
+    },
+    "tune": {
+      "enum": [
+        "high-quality",
+        "low-latency",
+        "ultra-low-latency"
+      ]
+    },
+    "multi_pass": {
+      "enum": [
+        "disabled",
+        "two-pass-quarter",
+        "two-pass"
+      ]
+    },
+    "rate_control": {
+      "enum": [
+        "cbr",
+        "vbr",
+        "cqp"
+      ]
+    },
+    "bitrate_kbps": {
+      "type": "integer",
+      "minimum": 100,
+      "maximum": 1000000
+    },
+    "max_bitrate_kbps": {
+      "type": "integer",
+      "minimum": 100,
+      "maximum": 1000000
+    },
+    "quantizer": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 51
+    },
+    "gop_seconds": {
+      "type": "number",
+      "minimum": 0.02,
+      "maximum": 60,
+      "default": 1
+    },
+    "b_frames": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 16
+    },
+    "lookahead_frames": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 64
+    },
+    "vbv_kbits": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000000
+    },
+    "spatial_aq": {
+      "type": "boolean"
+    },
+    "temporal_aq": {
+      "type": "boolean"
+    },
+    "mux_rate_mode": {
+      "enum": [
+        "variable",
+        "auto",
+        "manual"
+      ],
+      "default": "variable"
+    },
+    "mux_bitrate_kbps": {
+      "type": "integer",
+      "minimum": 100,
+      "maximum": 1000000
+    },
+    "mux_reserve_percent": {
+      "type": "integer",
+      "minimum": 5,
+      "maximum": 100,
+      "default": 10
+    },
+    "audio_pairs": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "prefixItems": [
+        {
+          "$ref": "#/$defs/audio_pair",
+          "properties": {
+            "enabled": {
+              "const": true
+            }
+          }
+        }
+      ],
+      "items": {
+        "$ref": "#/$defs/audio_pair"
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "mux_rate_mode"
+        ],
+        "properties": {
+          "mux_rate_mode": {
+            "const": "manual"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "mux_bitrate_kbps"
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "mux_rate_mode"
+        ],
+        "properties": {
+          "mux_rate_mode": {
+            "enum": [
+              "auto",
+              "manual"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "rate_control": {
+            "not": {
+              "const": "cqp"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "audio_pair": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "source_pair",
+        "codec",
+        "mode"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "source_pair": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32
+        },
+        "codec": {
+          "enum": [
+            "aac-mpeg4",
+            "aac-mpeg2",
+            "mp2",
+            "pcm"
+          ]
+        },
+        "mode": {
+          "enum": [
+            "stereo",
+            "dual_mono",
+            "left_both",
+            "right_both"
+          ]
+        },
+        "bitrate_kbps": {
+          "type": "integer",
+          "minimum": 64,
+          "maximum": 384,
+          "default": 192
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "codec": {
+                "enum": [
+                  "aac-mpeg4",
+                  "aac-mpeg2"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "mode": {
+                "enum": [
+                  "stereo",
+                  "left_both",
+                  "right_both"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "codec": {
+                "const": "mp2"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "mode": {
+                "enum": [
+                  "stereo",
+                  "dual_mono"
+                ]
+              },
+              "bitrate_kbps": {
+                "enum": [
+                  64,
+                  80,
+                  96,
+                  112,
+                  128,
+                  160,
+                  192,
+                  224,
+                  256,
+                  320,
+                  384
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "codec": {
+                "const": "pcm"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "mode": {
+                "enum": [
+                  "stereo",
+                  "dual_mono"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

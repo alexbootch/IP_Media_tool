@@ -410,7 +410,10 @@ class Supervisor:
         for capability in requirements["capabilities"]:
             if capability["required"] and capability["provider"] == "decklink" and capability["name"] not in {"input", "output"}:
                 raise ConfigError("dependency_unavailable", "Unknown required DeckLink capability.", 409)
-        if any(item["required"] and item["provider"] != "decklink" for item in requirements["capabilities"]):
+        # GPU sessions are opened and checked by the device-bound worker; GPUs are shareable.
+        worker_checked = {("gpu", "nvenc-h264"), ("gpu", "nvenc-hevc")}
+        if any(item["required"] and item["provider"] != "decklink"
+               and (item["provider"], item["name"]) not in worker_checked for item in requirements["capabilities"]):
             raise ConfigError("dependency_unavailable", "Required capabilities have no runtime readiness provider yet.", 409)
         entry.launch_stage = "gst_registry"
         with tempfile.TemporaryDirectory(prefix="ip-media-worker-preflight-") as temporary:

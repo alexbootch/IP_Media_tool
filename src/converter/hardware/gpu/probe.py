@@ -18,6 +18,7 @@ import tempfile
 import uuid
 
 from converter.hardware.gpu import nvenc
+from converter.node_sdk.nvenc_video import FACTORY, encoder_modes, tuning_options
 
 
 NVIDIA_VENDOR_ID = "0x10de"
@@ -304,7 +305,7 @@ def probe_encoders(payload):
                 rc_modes = sorted({value.value_nick for value in getattr(enum_class, "__enum_values__", {}).values()})
             plugin = factory.get_plugin()
             # Retain exact per-format/per-memory caps for later route validation; global maxima are UI summaries only.
-            adapter["codecs"].append({
+            entry = {
                 "codec": codec, "element": name, "plugin_version": plugin.get_version() if plugin else None,
                 "profiles": profiles, "input_formats": formats, "interlace_modes": interlace,
                 "max_width": max(widths) if widths else None, "max_height": max(heights) if heights else None,
@@ -318,7 +319,14 @@ def probe_encoders(payload):
                 "rate_control_modes": rc_modes,
                 "sink_caps": sink_strings, "src_caps": source_strings, "format_modes": sink,
                 "provenance": "device-bound GStreamer nvcodec caps/properties", "native_hardware_only": None,
-            })
+            }
+            if codec in FACTORY and FACTORY[codec].fullmatch(name):
+                try:
+                    entry["encoder_modes"] = encoder_modes(Gst, element, codec, profiles, formats)
+                    entry["encoder_options"] = tuning_options(element)
+                except Exception as error:
+                    errors.append(f"{name}: could not verify encoder options: {error}"[:400])
+            adapter["codecs"].append(entry)
             element = None  # Remains in NULL; never open a streaming/encoding pipeline.
         except Exception as error:
             errors.append(f"{name}: {error}"[:400])

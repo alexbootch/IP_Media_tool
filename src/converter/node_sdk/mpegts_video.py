@@ -4,6 +4,7 @@ from fractions import Fraction
 
 from converter.node_sdk import WorkerDiagnostic
 from converter.node_sdk.gst_pipeline import make, set_enum
+from converter.node_sdk.nvenc_video import configure_nvenc, input_caps, output_caps, profile_sink_caps
 
 
 MODES = {
@@ -144,7 +145,7 @@ def key_interval_frames(settings, fps_num, fps_den):
     return max(1, round(seconds * Fraction(fps_num, fps_den)))
 
 
-def build_video(Gst, description, settings):
+def build_video(Gst, description, settings, *, nvenc_factory=None):
     """Return a selective raw conversion branch followed by the selected encoder."""
     jpegxs = settings["video_codec"] == "jpegxs"
     rate = description["framerate"]
@@ -156,6 +157,9 @@ def build_video(Gst, description, settings):
     width, height, n, d = output_dimensions(description, mode)
     source_fields = scan == "interleaved"
     target_fields = source_fields if mode == "source" else "i" in mode
+    if nvenc_factory and target_fields:
+        raise WorkerDiagnostic("unsupported_format",
+                               "NVENC in the primary runtime requires progressive output. Select a progressive video mode.")
     resize = (width, height) != source[:2]
     rate_change = n * source[3] != d * source[2]
     deinterlace = source_fields and (resize or rate_change or not target_fields)
@@ -165,7 +169,20 @@ def build_video(Gst, description, settings):
         field_order = "top-field-first"
     raw = Gst.Caps.from_string(description["caps"])
     pixel_format = settings.get("pixel_format", "auto")
-    if jpegxs:
+    hardware_caps = None
+    if nvenc_factory:
+        codec, profile = settings["hardware_codec"], settings["video_profile"]
+        encoder = make(Gst, nvenc_factory)
+        hardware_caps = profile_sink_caps(Gst, encoder, codec, profile)
+        if not hardware_caps.can_intersect(input_caps(Gst, pixel_format, (width, height, n, d))):
+            raise WorkerDiagnostic("unsupported_format",
+                                   "The selected GPU cannot encode this raster, frame rate, pixel format and NVENC profile.")
+        constraints = (pixel_format,)
+        configure_nvenc(encoder, settings, (n, d))
+        parser = {"h264": "h264parse", "hevc": "h265parse"}[codec]
+        encoded = [encoder, make(Gst, "capsfilter", caps=output_caps(Gst, codec, profile)),
+                   make(Gst, parser, config_interval=-1), make(Gst, "capsfilter", caps=output_caps(Gst, codec))]
+    elif jpegxs:
         if (d not in {1, 1001} or (d == 1001 and n % 1000) or n > 65535 * (1000 if d == 1001 else 1)):
             raise WorkerDiagnostic("unsupported_format", "JPEG XS in MPEG-TS requires an integer frame rate or N×1000/1001.")
         if target_fields and field_order is None:
@@ -209,7 +226,8 @@ def build_video(Gst, description, settings):
 
     fmt = description["format"]
     if not chain and (not constraints or fmt in constraints):
-        if raw.can_intersect(encoder.get_static_pad("sink").query_caps(None)):
+        sink_caps = hardware_caps if hardware_caps is not None else encoder.get_static_pad("sink").query_caps(None)
+        if raw.can_intersect(sink_caps):
             return encoded
 
     # Fix the raw format once, with the same format throughout the conversion chain.

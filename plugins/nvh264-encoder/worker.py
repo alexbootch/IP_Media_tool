@@ -1,0 +1,10 @@
+"""Encode H.264 on the configured NVIDIA GPU and publish the multiplexed TS."""
+
+from converter.node_sdk.mpegts_encoder import MpegTsEncoderWorker
+
+
+class Worker(MpegTsEncoderWorker):
+    """Select the device-bound NVIDIA H.264 encoder for this instance."""
+
+    video_codec = "h264"
+    hardware_codec = "h264"

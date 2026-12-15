@@ -1,0 +1,67 @@
+[data-node-type="nvh264-encoder"] > .node-mpegts-encoder__fields,
+[data-node-type="nvh264-encoder"] .node-mpegts-encoder__section-content,
+[data-node-type="nvh264-encoder"] .node-mpegts-encoder__audio {
+  display: grid;
+  gap: var(--node-field-gap);
+}
+
+[data-node-type="nvh264-encoder"] .node-mpegts-encoder__section {
+  min-inline-size: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+[data-node-type="nvh264-encoder"] .node-mpegts-encoder__section > summary {
+  padding: 0.65rem 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+[data-node-type="nvh264-encoder"] .node-mpegts-encoder__section > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: 7px;
+}
+
+[data-node-type="nvh264-encoder"] .node-mpegts-encoder__section-content {
+  min-inline-size: 0;
+  padding: 0.8rem;
+  border-block-start: 1px solid var(--line);
+}
+
+[data-node-type="nvh264-encoder"] .node-mpegts-encoder__pair,
+[data-node-type="nvh264-encoder"] .node-mpegts-encoder__encoder,
+[data-node-type="nvh264-encoder"] .node-mpegts-encoder__mux {
+  display: grid;
+  min-inline-size: 0;
+  gap: var(--node-field-gap);
+}
+
+[data-node-type="nvh264-encoder"] .node-mpegts-encoder__route {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: end;
+  gap: var(--node-field-gap);
+}
+
+[data-node-type="nvh264-encoder"] .node-mpegts-encoder__stepper {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 0.4rem;
+  align-items: end;
+}
+
+[data-node-type="nvh264-encoder"] .node-mpegts-encoder__stepper > div {
+  display: grid;
+  margin-block-end: 8px;
+}
+
+[data-node-type="nvh264-encoder"] .node-mpegts-encoder__stepper > small { grid-column: 1 / -1; }
+[data-node-type="nvh264-encoder"] .node-mpegts-encoder__stepper input { appearance: textfield; }
+[data-node-type="nvh264-encoder"] .node-mpegts-encoder__stepper input::-webkit-inner-spin-button { appearance: none; }
+
+[data-node-type="nvh264-encoder"] .node-mpegts-encoder__stepper button {
+  min-width: 2rem;
+  padding: 0 0.4rem;
+  line-height: 1.25;
+}

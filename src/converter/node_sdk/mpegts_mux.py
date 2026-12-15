@@ -29,6 +29,8 @@ def mux_bitrate(settings, video=None):
         if settings.get("rate_control", "bitrate") == "cqp":
             raise WorkerDiagnostic("invalid_config", "Для постійного бітрейту MPEG-TS виберіть відеорежим з обмеженням бітрейту.")
         video_kbps = settings.get("bitrate_kbps", 6000)
+        if settings.get("hardware_codec") and settings.get("rate_control") == "vbr":
+            video_kbps = settings.get("max_bitrate_kbps", video_kbps)
     audio = sum(PCM_PAIR_KBPS if pair["codec"] == "pcm" else pair.get("bitrate_kbps", 192)
                 for pair in settings["audio_pairs"] if pair["enabled"])
     payload = video_kbps + audio

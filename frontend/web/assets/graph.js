@@ -682,7 +682,7 @@ export function initializeGraph({ request, role, notify }) {
         if (metrics?.video_shm_format) rows.push(["Формат у SHM", metrics.video_shm_format]);
         if (reason) rows.push(["Причина переходу на CPU", reason]);
       }
-      if (["srt-output", "srt-ts-output", "x264-encoder", "jpegxs-encoder"].includes(detail.status?.node_type)) {
+      if (["srt-output", "srt-ts-output", "x264-encoder", "jpegxs-encoder", "nvh264-encoder", "nvh265-encoder"].includes(detail.status?.node_type)) {
         const { srt_audio_pairs: pairs, srt_silent_channels: silence, srt_bytes_sent: sent,
           ts_bytes: published, video_codec: codec, mpegts_bitrate_kbps: muxRate, mpegts_minimum_kbps: muxMinimum } = detail.status.metrics;
         if (codec) rows.push(["Відеокодек", codec]);
@@ -1105,6 +1105,19 @@ export function initializeGraph({ request, role, notify }) {
       let capabilities = null;
       if (module.requirements.capabilities.some(({ provider }) => provider === "decklink")) {
         capabilities = await request("/api/hardware/decklink-capabilities", { signal: AbortSignal.timeout(7000) }).catch(() => null);
+      }
+      if (module.requirements.capabilities.some(({ provider }) => provider === "gpu")) {
+        do {
+          capabilities = await request("/api/hardware/encoder-capabilities", { signal: AbortSignal.timeout(7000) })
+            .catch(() => ({ adapters: [] }));
+          if (revision !== settingsRevision || !ui.dialog.open) return;
+          controller.updateCapabilities(capabilities);
+          if (capabilities.query_running) {
+            /** Wait briefly for the existing server probe to finish. */
+            await new Promise((resolve) => setTimeout(resolve, 1200));
+          }
+        } while (capabilities.query_running && revision === settingsRevision && ui.dialog.open);
+        return;
       }
       if (revision === settingsRevision && ui.dialog.open) controller.updateCapabilities(capabilities);
     } catch {

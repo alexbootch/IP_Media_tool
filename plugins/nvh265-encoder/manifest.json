@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "type": "nvh265-encoder",
+  "version": "1.0.0",
+  "sdk_version": 1,
+  "settings_version": 1,
+  "name": "NVENC H.265 Encoder",
+  "kind": "processor",
+  "worker": {
+    "path": "worker.py",
+    "class_name": "Worker"
+  },
+  "ui": {
+    "path": "ui.js",
+    "stylesheet": "styles.css"
+  },
+  "config_schema": "config.schema.json",
+  "ports": [
+    {
+      "id": "in",
+      "name": "Джерело A/V",
+      "direction": "input",
+      "contract_type": "raw_av",
+      "required": true
+    },
+    {
+      "id": "out",
+      "name": "MPEG-TS",
+      "direction": "output",
+      "contract_type": "mpeg_ts",
+      "required": true
+    }
+  ],
+  "requirements": {
+    "gstreamer_factories": [
+      "appsrc",
+      "appsink",
+      "queue",
+      "mpegtsmux",
+      "audioconvert",
+      "h265parse"
+    ],
+    "capabilities": [
+      {
+        "provider": "gpu",
+        "name": "nvenc-hevc",
+        "required": true
+      }
+    ]
+  },
+  "description": "Апаратне кодування H.265 на вибраній NVIDIA GPU з виходом MPEG-TS."
+}

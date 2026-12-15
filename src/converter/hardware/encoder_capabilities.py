@@ -18,7 +18,7 @@ from threading import Event, Lock, Thread
 
 
 LOGGER = logging.getLogger("ip-media-tool.encoder-capabilities")
-CACHE_SCHEMA = 1
+CACHE_SCHEMA = 2
 MAX_OUTPUT_BYTES = 2_000_000
 
 

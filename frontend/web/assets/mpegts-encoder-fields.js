@@ -1,4 +1,5 @@
 import { appendField, selectField, srtAddressField } from "/assets/node-fields.js";
+import { mountNvencSettings } from "/assets/nvenc-encoder-fields.js";
 
 const VIDEO_CODECS = [["h264", "H.264 · x264 (програмний)"], ["jpegxs", "JPEG XS · SVT (програмний)"]];
 const VIDEO_MODES = [
@@ -165,7 +166,7 @@ function settingsSection(container, title, open = false) {
 }
 
 /** Mount a self-contained SRT sender form and preserve edits across status updates. */
-export function mountEncoderSettings(container, { readOnly, request }, fixedCodec = null) {
+export function mountEncoderSettings(container, { readOnly, request }, fixedCodec = null, hardware = false) {
   const fields = document.createElement("div");
   fields.className = "node-mpegts-encoder__fields";
   container.append(fields);
@@ -182,6 +183,11 @@ export function mountEncoderSettings(container, { readOnly, request }, fixedCode
   if (transport) appendField(videoSettings, "Кодек відео", codec, { readOnly });
   codec.required = true;
   const videoMode = appendField(videoSettings, "Режим відео", selectField(VIDEO_MODES, "source"), { readOnly });
+  videoMode.parentElement.hidden = hardware;
+  videoMode.disabled = hardware || readOnly;
+  const nvenc = hardware ? mountNvencSettings(videoSettings, {
+    codec: fixedCodec, readOnly, modeChoices: VIDEO_MODES, numberInput, gopField,
+  }) : null;
   const x264 = document.createElement("fieldset");
   x264.className = "node-mpegts-encoder__encoder";
   const x264Title = document.createElement("legend");
@@ -250,7 +256,7 @@ export function mountEncoderSettings(container, { readOnly, request }, fixedCode
 
   /** Show the encoder options for the selected codec. */
   function refreshEncoder() {
-    x264.hidden = codec.value !== "h264";
+    x264.hidden = hardware || codec.value !== "h264";
     x264.disabled = readOnly || x264.hidden;
     jpegxs.hidden = codec.value !== "jpegxs";
     jpegxs.disabled = readOnly || jpegxs.hidden;
@@ -314,13 +320,15 @@ export function mountEncoderSettings(container, { readOnly, request }, fixedCode
     muxHint.textContent = "";
     if (!fixed) return;
     const usingJpegxs = codec.value === "jpegxs";
-    if (!usingJpegxs && rateControl.value === "cqp") {
+    const hardwareRate = nvenc?.muxRate();
+    if (!usingJpegxs && (hardware ? hardwareRate === null : rateControl.value === "cqp")) {
       muxHint.textContent = "Для постійного MPEG-TS виберіть відеорежим з обмеженням бітрейту.";
       muxMode.setCustomValidity(muxHint.textContent);
       return;
     }
     const rate = usingJpegxs ? jpegxsFields.bits_per_pixel : bitrate;
-    if (!rate.validity.valid || !muxReserve.validity.valid || !rate.value || !muxReserve.value) return;
+    if ((hardware ? !Number.isFinite(hardwareRate) : !rate.validity.valid || !rate.value)
+        || !muxReserve.validity.valid || !muxReserve.value) return;
     if (usingJpegxs && videoMode.value === "source") {
       muxHint.textContent = "Бітрейт JPEG XS та мінімум MPEG-TS розрахуються після отримання формату джерела.";
       return;
@@ -328,7 +336,7 @@ export function mountEncoderSettings(container, { readOnly, request }, fixedCode
     const pairs = drafts.slice(0, pairRows.childElementCount).map(serializePair);
     if (pairs.some((pair) => pair.enabled && (!Number.isInteger(pair.bitrate_kbps)
       || pair.bitrate_kbps < 64 || pair.bitrate_kbps > 384))) return;
-    const videoKbps = usingJpegxs ? jpegxsRate(videoMode.value, rate.valueAsNumber) : rate.valueAsNumber;
+    const videoKbps = hardware ? hardwareRate : usingJpegxs ? jpegxsRate(videoMode.value, rate.valueAsNumber) : rate.valueAsNumber;
     const minimum = minimumMuxRate(videoKbps, Number(muxReserve.value), pairs);
     muxHint.textContent = manual ? `Мінімальний бітрейт із запасом — ${formatNumber.format(minimum)} кбіт/с.`
       : `Розрахований бітрейт MPEG-TS — ${formatNumber.format(minimum)} кбіт/с.`;
@@ -408,6 +416,7 @@ export function mountEncoderSettings(container, { readOnly, request }, fixedCode
   /** Preserve settings edits and update the video choices and mux budget. */
   function onEdit(event) {
     dirty = true;
+    nvenc?.onEdit(event.target);
     if (event.target === mode) address.setMode(mode.value);
     if (event.target === codec) refreshEncoder();
     if (event.target === videoMode && legacyGopFrames !== undefined) {
@@ -433,7 +442,7 @@ export function mountEncoderSettings(container, { readOnly, request }, fixedCode
   return {
     /** Serialize the current node form using the node's versioned settings schema. */
     readSettings() {
-      if (!codec.value) {
+      if (!hardware && !codec.value) {
         videoSettings.parentElement.open = true;
         throw new Error("Оберіть доступний відеокодек.");
       }
@@ -449,7 +458,9 @@ export function mountEncoderSettings(container, { readOnly, request }, fixedCode
       const settings = { video_mode: videoMode.value, audio_pairs: pairs, mux_rate_mode: muxMode.value };
       if (transport) Object.assign(settings, { mode: mode.value, address: address.read(), port: Number(port.value),
         latency_ms: Number(latency.value), stream_id: streamId.value, video_codec: codec.value });
-      if (codec.value === "jpegxs") {
+      if (nvenc) {
+        Object.assign(settings, nvenc.readSettings());
+      } else if (codec.value === "jpegxs") {
         settings.pixel_format = jpegxsFormat.value;
         settings.jpegxs = Object.fromEntries(Object.entries(jpegxsFields).map(([key, control]) =>
           [key, control.type === "number" ? control.valueAsNumber : control.value]));
@@ -471,6 +482,7 @@ export function mountEncoderSettings(container, { readOnly, request }, fixedCode
     updateConfig(config) {
       if (dirty) return;
       const settings = config?.settings ?? {};
+      nvenc?.updateConfig(settings);
       if (transport) {
         mode.value = settings.mode ?? "caller";
         address.update(mode.value, settings.address ?? "");
@@ -516,8 +528,11 @@ export function mountEncoderSettings(container, { readOnly, request }, fixedCode
       channelCount = channels;
       renderPairs();
     },
-    /** Keep this software phase independent of hardware inventory updates. */
-    updateCapabilities() {},
+    /** Refresh the selection of device-specific encoding options. */
+    updateCapabilities(snapshot) {
+      nvenc?.updateCapabilities(snapshot);
+      if (nvenc) refreshMux();
+    },
     /** Remove the form and its instance-owned controls. */
     unmount() {
       if (address) address.unmount();

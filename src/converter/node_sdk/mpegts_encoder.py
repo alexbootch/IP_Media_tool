@@ -11,6 +11,7 @@ from converter.node_sdk.gst_shm import gst, to_gst_buffer, video_flag_map
 from converter.node_sdk.mpegts_audio import add_audio, queue, select_pcm
 from converter.node_sdk.mpegts_mux import mux_bitrate
 from converter.node_sdk.mpegts_video import JPEGXS_DEFAULT_BPP, build_video, output_dimensions, validate_jpegxs
+from converter.node_sdk.nvenc_video import device_factory
 from converter.node_sdk.shm import INTERLACED, TOP_FIELD_FIRST, MediaFrame
 
 PUSH_AHEAD_NS = 100_000_000
@@ -155,10 +156,11 @@ class MpegTsEncoderWorker(RawAvPump, NodeWorker):
     """Own the raw SHM cursor, A/V encoder pipeline and published TS ring."""
 
     video_codec = None
+    hardware_codec = None
 
     def codec_settings(self, config):
         """Apply the module's immutable codec to the stored tuning settings."""
-        return {**config["settings"], "video_codec": self.video_codec}
+        return {**config["settings"], "video_codec": self.video_codec, "hardware_codec": self.hardware_codec}
 
     async def validate_config(self, config):
         """Validate codec tuning and enabled audio pairs against the mux budget."""
@@ -176,12 +178,16 @@ class MpegTsEncoderWorker(RawAvPump, NodeWorker):
         self.task = self.pipeline = self.reader = self.generation = None
         self.settings = self.codec_settings(self.context.config)
         self.Gst = gst()
+        self.nvenc_factory = (device_factory(self.Gst, self.hardware_codec, self.settings["gpu_id"])
+                              if self.hardware_codec else None)
         self.flags = video_flag_map()
         self.metrics = dict.fromkeys(("video_buffers", "audio_buffers", "shm_skipped", "startup_drops",
                                       "late_drops", "timestamp_drops", "srt_backpressure_drops",
                                       "srt_video_backpressure_drops", "srt_audio_backpressure_drops",
                                       "ts_bytes", "shm_drops"), 0)
-        self.metrics["video_codec"] = "JPEG XS" if self.video_codec == "jpegxs" else "H.264"
+        self.metrics["video_codec"] = {"jpegxs": "JPEG XS", "h264": "H.264", "hevc": "H.265 / HEVC"}[self.video_codec]
+        if self.nvenc_factory:
+            self.metrics["video_codec"] += f" · NVENC ({self.nvenc_factory})"
         await self.context.set_state("waiting_source")
 
     async def on_contract(self, local_port_id, contract):
@@ -210,7 +216,7 @@ class MpegTsEncoderWorker(RawAvPump, NodeWorker):
         try:
             jpegxs = self.video_codec == "jpegxs"
             video, first_frame = await self.resolve_field_order(contract["video"], account_history=not jpegxs)
-            encoded = build_video(Gst, video, self.settings)
+            encoded = build_video(Gst, video, self.settings, nvenc_factory=self.nvenc_factory)
             target, minimum = mux_bitrate(self.settings, video)
             self.pipeline = Gst.Pipeline.new("mpegts-encoder")
             alignment = self.mux_alignment(video, target)
