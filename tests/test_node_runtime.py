@@ -413,6 +413,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         worker.Gst = Mock()
         worker.settings = {"mode": "caller", "address": "127.0.0.1", "port": 15008, "latency_ms": 500}
         worker.listener = False
+        worker.nominal_bitrate = 330_000
         plugin = sys.modules[worker_class.__module__]
         with patch.object(plugin, "make", side_effect=(Mock(), Mock())) as make, patch.object(plugin, "link_chain") as link:
             app = worker.build_pipeline()
@@ -420,6 +421,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         source, sink = make.call_args_list
         self.assertEqual((source.args[1], sink.args[1]), ("appsrc", "srtsink"))
         self.assertIn("payloadsize=1316", sink.kwargs["uri"])
+        self.assertIn("maxbw=0&inputbw=41250000&oheadbw=25", sink.kwargs["uri"])
         self.assertFalse(sink.kwargs["sync"])
         link.assert_called_once_with(worker.pipeline, app, worker.sink)
         receive_options = dict(part.split("=") for part in socket_buffer_query(500, sending=False).split("&"))

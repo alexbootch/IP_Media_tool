@@ -19,7 +19,8 @@
       "required": ["endpoint_id", "packet_size"],
       "properties": {
         "endpoint_id": { "$ref": "common.schema.json#/$defs/identifier" },
-        "packet_size": { "const": 188 }
+        "packet_size": { "const": 188 },
+        "nominal_bitrate_kbps": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
       }
     },
     "endpoints": {
