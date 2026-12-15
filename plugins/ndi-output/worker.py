@@ -71,7 +71,7 @@ class Worker(NodeWorker):
                     max_bytes=0, max_buffers=maximum)
 
     def build_pipeline(self, contract):
-        """Combine UYVY picture and an interleaved float PCM bank for the NDI sender."""
+        """Combine compatible raw video and an interleaved float PCM bank for the NDI sender."""
         Gst = self.Gst
         video, tracks = contract["video"], contract["audio"]
         if (video is None or video["framerate"] is None or video["width"] % 2
@@ -83,11 +83,13 @@ class Worker(NodeWorker):
         combiner = make(Gst, "ndisinkcombiner")
         link_chain(self.pipeline, combiner, self.sink)
         app = self.make_source(video, 4)
+        video_pad = combiner.get_static_pad("video")
+        sink_pad = self.sink.get_static_pad("sink")
         chain = [app]
-        if video["format"] != "UYVY":
+        if video["format"] != "UYVY" and not self.accepts_native_video(video, video_pad, sink_pad):
             caps = Gst.Caps.from_string("video/x-raw,format=UYVY")
             chain += [make(Gst, "videoconvert"), make(Gst, "capsfilter", caps=caps)]
-        self.link_branch(combiner.get_static_pad("video"), "video", chain)
+        self.link_branch(video_pad, "video", chain)
         sources = {"video": (video["endpoint_id"], app, 4)}
 
         channels = sum(track["channels"] for track in tracks)
@@ -95,6 +97,29 @@ class Worker(NodeWorker):
         self.metrics.update(audio_input_channels=channels, audio_output_channels=channels)
         play(Gst, self.pipeline)
         return sources
+
+    def accepts_native_video(self, video, video_pad, sink_pad):
+        """Require a progressive 4:2:0 layout the loaded NDI sender accepts without repacking."""
+        if (video["format"] not in {"NV12", "I420", "YV12"} or video["height"] % 2
+                or video["interlace_mode"] != "progressive" or video_pad is None or sink_pad is None):
+            return False
+        caps = self.Gst.Caps.from_string(video["caps"])
+        if any(not caps.can_intersect(pad.get_pad_template_caps()) for pad in (video_pad, sink_pad)):
+            return False
+
+        from gi.repository import GstVideo
+
+        # SHM carries the canonical GstVideoInfo layout. NDI takes one base pointer and luma stride.
+        info = GstVideo.VideoInfo.new_from_caps(caps)
+        if info is None:
+            return False
+        y_stride = info.stride[0]
+        if info.offset[0] != 0 or info.offset[1] != y_stride * info.height:
+            return False
+        if video["format"] == "NV12":
+            return info.stride[1] == y_stride
+        return (info.stride[1] * 2 == y_stride and info.stride[2] == info.stride[1]
+                and info.offset[2] == info.offset[1] + info.stride[1] * (info.height // 2))
 
     def add_audio(self, tracks, combiner, channels):
         """Align distinct channel ranges by PTS before submitting one PCM bank to NDI."""
