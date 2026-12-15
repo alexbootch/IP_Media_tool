@@ -15,7 +15,7 @@ SOURCE_MAX_BUFFERS = 8
 
 
 class Worker(NodeWorker):
-    """Own the UDP sink, PCR pacing and an independent TS reader."""
+    """Own the UDP sink and an independent TS reader."""
 
     async def validate_config(self, config):
         """Require a concrete IPv4 or IPv6 destination address."""
@@ -47,21 +47,21 @@ class Worker(NodeWorker):
         self.task = asyncio.create_task(self.consume(contract["mpeg_ts"]["endpoint_id"]))
 
     def build_pipeline(self, pipeline):
-        """Group TS packets, pace with PCR and optionally payload MPEG-TS as RTP MP2T."""
+        """Packetize live SHM blocks at their publication cadence without per-packet waits."""
         Gst = self.Gst
         caps = Gst.Caps.from_string(f"video/mpegts,systemstream=true,packetsize={TS_PACKET_SIZE}")
         app = make(Gst, "appsrc", caps=caps, is_live=True, format=Gst.Format.TIME,
                    do_timestamp=True, block=False, max_bytes=0, max_buffers=SOURCE_MAX_BUFFERS)
-        packetizer = make(Gst, "tsparse", alignment=TS_PACKETS_PER_DATAGRAM, set_timestamps=True)
-        clock = make(Gst, "clocksync", sync_to_first=True)
-        elements = [app, packetizer, clock]
         if self.settings["mode"] == "rtp":
             mtu = TS_PACKETS_PER_DATAGRAM * TS_PACKET_SIZE + RTP_HEADER_BYTES
-            elements.append(make(Gst, "rtpmp2tpay", pt=33, mtu=mtu))
+            # The payloader splits large aligned blocks and uses the live appsrc timestamp for RTP.
+            packetizer = make(Gst, "rtpmp2tpay", pt=33, mtu=mtu)
+        else:
+            packetizer = make(Gst, "tsparse", alignment=TS_PACKETS_PER_DATAGRAM, set_timestamps=False)
         sink = make(Gst, "udpsink", host=str(ip_address(self.settings["address"])), port=self.settings["port"],
                     auto_multicast=False, ttl_mc=self.settings.get("multicast_ttl", 1),
                     sync=False, **{"async": False})
-        link_chain(pipeline, *elements, sink)
+        link_chain(pipeline, app, packetizer, sink)
         return app, sink
 
     async def consume(self, endpoint):
@@ -85,6 +85,7 @@ class Worker(NodeWorker):
         while True:
             check_bus(Gst, pipeline)
             available = SOURCE_MAX_BUFFERS - app.get_property("current-level-buffers")
+            pushed = False
             for _ in range(available):
                 frame = self.reader.read(endpoint, newest=first)
                 if frame is None:
@@ -99,11 +100,12 @@ class Worker(NodeWorker):
                 if app.emit("push-buffer", buffer) != Gst.FlowReturn.OK:
                     check_bus(Gst, pipeline)
                     raise WorkerDiagnostic("pipeline_error", "UDP/RTP appsrc rejected a transport block.")
+                pushed = True
             now = loop.time()
             if now >= next_stats:
                 previous_bytes, last_progress = await self.report_progress(sink, previous_bytes, last_progress, now)
                 next_stats = now + 0.25
-            await asyncio.sleep(0.002)
+            await asyncio.sleep(0 if pushed else 0.002)
 
     async def report_progress(self, sink, previous_bytes, last_progress, now):
         """Report successful socket writes and reflect a paused stream in the node status."""

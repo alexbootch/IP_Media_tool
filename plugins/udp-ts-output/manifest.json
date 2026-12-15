@@ -13,7 +13,7 @@
     { "id": "in", "name": "MPEG-TS", "direction": "input", "contract_type": "mpeg_ts", "required": true }
   ],
   "requirements": {
-    "gstreamer_factories": ["appsrc", "tsparse", "clocksync", "udpsink", "rtpmp2tpay"],
+    "gstreamer_factories": ["appsrc", "tsparse", "udpsink", "rtpmp2tpay"],
     "capabilities": []
   }
 }

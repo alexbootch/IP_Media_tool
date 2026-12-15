@@ -405,6 +405,26 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 nodes[NODE_ID]["type"] = "sdi-input"
                 self.assertTrue(any(issue["code"] == "invalid_connection" for issue in modules.validate_graph(nodes)))
 
+    def test_udp_ts_output_packetizes_without_a_per_datagram_clock_wait(self):
+        """Build UDP and RTP packetizers from the live SHM source timestamps."""
+        worker_class = load_worker(ROOT, "udp-ts-output")
+        plugin = sys.modules[worker_class.__module__]
+        for mode, packetizer, options in (
+            ("udp", "tsparse", {"alignment": 7, "set_timestamps": False}),
+            ("rtp", "rtpmp2tpay", {"pt": 33, "mtu": 1328}),
+        ):
+            with self.subTest(mode=mode), patch.object(plugin, "make") as make, patch.object(plugin, "link_chain"):
+                worker = worker_class(self.context)
+                worker.Gst = Mock()
+                worker.settings = {"mode": mode, "address": "127.0.0.1", "port": 1234}
+                worker.build_pipeline(Mock())
+                source, packetize, sink = make.call_args_list
+                self.assertEqual([call.args[1] for call in (source, packetize, sink)],
+                                 ["appsrc", packetizer, "udpsink"])
+                self.assertTrue(source.kwargs["do_timestamp"])
+                self.assertEqual(packetize.kwargs, options)
+                self.assertFalse(sink.kwargs["sync"])
+
     async def test_srt_ts_output_pushes_blocks_after_shm_discontinuities(self):
         """Forward both types of SHM gaps through the same appsrc as the initial block."""
         worker_class = load_worker(ROOT, "srt-ts-output")
