@@ -1,0 +1,4 @@
+[data-node-type="udp-ts-input"] > .node-udp-ts-input__fields {
+  display: grid;
+  gap: var(--node-field-gap);
+}

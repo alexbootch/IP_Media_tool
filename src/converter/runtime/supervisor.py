@@ -57,7 +57,9 @@ CAPTURE_RESET_REASONS = {
     "srt_disconnected": "SRT-з’єднання закрилося",
     "srt_transport_timeout": "SRT-пакети перестали надходити",
     "srt_program_changed": "SRT Input оновлює програму MPEG-TS",
-    "decoder_changed": "SRT Input підбирає інший декодер",
+    "program_changed": "Оновлюємо програму MPEG-TS",
+    "decoder_changed": "Підбираємо інший декодер",
+    "jpegxs_decode_error": "Помилка декодування JPEG XS. Повторно відкриваємо декодер.",
 }
 SRT_LISTENER_MESSAGES = {
     "listening": "UDP-порт відкрито, очікуємо Caller",

@@ -74,6 +74,14 @@ def check_bus(Gst, pipeline, *, allow_eos=False):
                     operation,
                 ):
                     reason += f" · {operation}"
+            if name == "svtjpegxsdec" and debug:
+                operation = debug.rstrip().rsplit("\n", 1)[-1].strip()
+                if re.fullmatch(
+                    r"(?:Couldn't probe input frame headers|Decoder failed to initialise), error code: 0x[0-9a-fA-F]{8}"
+                    r"|Input frame size smaller than expected size, [0-9]+ < [0-9]+",
+                    operation,
+                ):
+                    reason += f" · {operation}"
             raise WorkerDiagnostic("pipeline_error", f"GStreamer {name}: {error.domain}/{error.code}{reason}.")
         elif allow_eos:
             return True

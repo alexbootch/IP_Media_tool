@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "UDP/RTP MPEG-TS input settings v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["mode", "address", "port"],
+  "properties": {
+    "mode": { "enum": ["udp", "rtp"] },
+    "address": { "type": "string", "minLength": 1, "maxLength": 45, "pattern": "^[0-9A-Fa-f:.]+$" },
+    "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+    "rtp_latency_ms": { "type": "integer", "minimum": 0, "maximum": 2000, "default": 100 },
+    "multicast_interface": { "type": "string", "maxLength": 15, "pattern": "^[A-Za-z0-9_.-]*$" },
+    "hardware_decode": { "type": "boolean", "default": false },
+    "jpegxs_threads": { "type": "integer", "minimum": 0, "maximum": 2147483647, "default": 0 }
+  }
+}

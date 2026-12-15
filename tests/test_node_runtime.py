@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from converter.config.modules import ModuleRegistry
 from converter.config.validation import ConfigError, SchemaRegistry
-from converter.node_sdk import mpegts_encoder, mpegts_mux, mpegts_video
+from converter.node_sdk import media_input, mpegts_encoder, mpegts_mux, mpegts_video
 from converter.node_sdk.media import validate_contract
 from converter.node_sdk.runner import load_worker
 from converter.node_sdk.shm import DISCONT, RESERVED_RING_ABI, RESERVED_RING_VERSION, RING_ABI, RING_VERSION, MediaFrame
@@ -228,11 +228,32 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             ("audio/mpeg,mpegversion=1", ["mpegaudioparse", "avdec_mp2float"]),
             ("audio/x-smpte-302m", ["avdec_s302m"]),
         ):
-            with self.subTest(caps=media_caps), patch.object(sys.modules[type(worker).__module__], "make") as make:
+            with self.subTest(caps=media_caps), patch.object(media_input, "make") as make:
                 caps = Gst.Caps.from_string(media_caps)
                 worker.audio_chain(caps.get_structure(0))
                 self.assertEqual([call.args[1] for call in make.call_args_list],
                                  [*factories, "audioconvert", "capsfilter"])
+
+    async def test_mpegts_input_retries_a_jpegxs_decode_failure_once(self):
+        """Rebuild after a damaged JPEG XS frame and surface a repeat failure."""
+        error = WorkerDiagnostic("pipeline_error", "GStreamer svtjpegxsdec: gst-stream-error-quark/7.")
+        for node_type in ("srt-input", "udp-ts-input"):
+            with self.subTest(node_type=node_type):
+                worker = load_worker(ROOT, node_type)(self.context)
+                worker.matroska = worker.hardware = False
+                worker.decoder = "svtjpegxsdec"
+                worker.metrics = {}
+                worker.rejected_decoders, worker.software_fallbacks, worker.hardware_failures = set(), set(), {}
+                worker.build_pipeline = Mock()
+                worker.close_pipeline = Mock()
+                worker.forward = AsyncMock(side_effect=(error, error))
+                worker.reset = AsyncMock()
+
+                with self.assertRaises(WorkerDiagnostic):
+                    await worker.receive()
+
+                self.assertEqual(worker.build_pipeline.call_count, 2)
+                self.assertEqual(worker.reset.await_args_list[0].args, ("jpegxs_decode_error",))
 
     def test_srt_output_jpegxs_interlaced_signals_field_height_to_mux(self):
         """Use the full raster at the encoder input and the codestream field height at the mux."""

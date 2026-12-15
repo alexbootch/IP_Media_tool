@@ -14,7 +14,7 @@ PRIMARY_FACTORIES=(appsrc appsink shmsrc shmsink queue videoconvert videoscale v
     audioconvert audioresample alsasrc alsasink jpegenc svtjpegxsenc svtjpegxsdec
     decklinkvideosrc decklinkaudiosrc decklinkvideosink decklinkaudiosink mpegtsmux tsdemux tsparse clocksync srtsrc srtsink
     h264parse h265parse mpegvideoparse av1parse avdec_h264 avdec_h265 avdec_mpeg2video av1dec
-    avdec_aac avenc_aac x264enc x265enc webrtcbin nicesrc nicesink opusenc rtph264pay rtpopuspay udpsrc udpsink rtpmp2tpay rtpmp2tdepay)
+    avdec_aac avenc_aac x264enc x265enc webrtcbin nicesrc nicesink opusenc rtph264pay rtpopuspay udpsrc udpsink rtpmp2tpay rtpmp2tdepay rtpjitterbuffer)
 LEGACY_FACTORIES=(videotestsrc videoconvert rawvideoparse interlace h264parse mp4mux qtmux
     decklinkvideosrc decklinkaudiosrc decklinkvideosink decklinkaudiosink)
 

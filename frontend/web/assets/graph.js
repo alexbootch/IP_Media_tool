@@ -671,7 +671,7 @@ export function initializeGraph({ request, role, notify }) {
         }
         rows.push([resumedOutput ? "Відновлення передачі SRT" : label, formatted]);
       }
-      if (detail.status?.node_type === "srt-input") {
+      if (["srt-input", "udp-ts-input"].includes(detail.status?.node_type)) {
         const metrics = detail.status.metrics;
         const listener = SRT_LISTENER_LABELS[metrics?.srt_listener_stage];
         const decoder = metrics?.decoder;
