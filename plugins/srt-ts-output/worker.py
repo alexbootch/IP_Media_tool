@@ -7,6 +7,7 @@ import re
 from converter.node_sdk import DISCONT, NodeWorker, WorkerDiagnostic
 from converter.node_sdk.gst_pipeline import check_bus, link_chain, make, play
 from converter.node_sdk.gst_shm import gst
+from converter.node_sdk.srt_transport import socket_buffer_query
 
 
 HOST_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
@@ -24,7 +25,7 @@ def transport_address(address):
 
 
 class Worker(NodeWorker):
-    """Own a TS cursor, packet pacing and one Caller or Listener socket."""
+    """Own a TS cursor and one Caller or Listener socket."""
 
     async def validate_config(self, config):
         """Validate the SRT endpoint and the byte length of its optional Stream ID."""
@@ -70,7 +71,9 @@ class Worker(NodeWorker):
         address, port = transport_address(settings["address"]), settings["port"]
         host = f"[{address}]" if ":" in address else address
         uri = f"srt://:{port}?mode=listener" if self.listener else f"srt://{host}:{port}?mode=caller"
-        sink = make(self.Gst, "srtsink", uri=uri, latency=settings.get("latency_ms", 125),
+        latency = settings.get("latency_ms", 125)
+        uri += "&" + socket_buffer_query(latency, sending=True)
+        sink = make(self.Gst, "srtsink", uri=uri, latency=latency,
                     wait_for_connection=False, auto_reconnect=False, sync=False, **{"async": False})
         stream_id = settings.get("stream_id", "")
         if self.listener:
@@ -102,15 +105,14 @@ class Worker(NodeWorker):
                 self.metrics["srt_peer_disconnects"] += 1
 
     def build_pipeline(self):
-        """Group TS into SRT messages and pace them using the existing program clock."""
+        """Hand live TS blocks to srtsink for native SRT packetization."""
         Gst = self.Gst
         self.pipeline = Gst.Pipeline.new("srt-transport-output")
         caps = Gst.Caps.from_string("video/mpegts,systemstream=true,packetsize=188")
         app = make(Gst, "appsrc", caps=caps, is_live=True, format=Gst.Format.TIME,
                    do_timestamp=True, block=False, max_bytes=0, max_buffers=8)
         self.sink = self.make_sink()
-        link_chain(self.pipeline, app, make(Gst, "tsparse", alignment=7, set_timestamps=True),
-                   make(Gst, "clocksync", sync_to_first=True), self.sink)
+        link_chain(self.pipeline, app, self.sink)
         return app
 
     async def consume(self, endpoint):
@@ -146,6 +148,7 @@ class Worker(NodeWorker):
         while True:
             check_bus(Gst, self.pipeline)
             available = 8 - app.get_property("current-level-buffers")
+            pushed = False
             for _ in range(max(0, available)):
                 frame = self.reader.read(endpoint, newest=first)
                 if frame is None:
@@ -160,11 +163,12 @@ class Worker(NodeWorker):
                 if app.emit("push-buffer", buffer) != Gst.FlowReturn.OK:
                     check_bus(Gst, self.pipeline)
                     raise WorkerDiagnostic("pipeline_error", "SRT appsrc rejected a transport block.")
+                pushed = True
             now = loop.time()
             if now >= next_stats:
                 previous, last_progress = await self.report_progress(previous, last_progress, now)
                 next_stats = now + 0.25
-            await asyncio.sleep(0.002)
+            await asyncio.sleep(0 if pushed else 0.002)
 
     async def report_progress(self, previous, last_progress, now):
         """Expose transport progress without querying Listener socket stats on the media thread."""

@@ -16,6 +16,7 @@ from converter.node_sdk import media_input, mpegts_encoder, mpegts_mux, mpegts_v
 from converter.node_sdk.media import validate_contract
 from converter.node_sdk.runner import load_worker
 from converter.node_sdk.shm import DISCONT, RESERVED_RING_ABI, RESERVED_RING_VERSION, RING_ABI, RING_VERSION, MediaFrame
+from converter.node_sdk.srt_transport import socket_buffer_query
 from converter.node_sdk.worker import WorkerContext, WorkerDiagnostic
 from converter.runtime.protocol import MAX_FRAME, encode_frame
 from converter.runtime.supervisor import Supervisor, WorkerEntry
@@ -404,6 +405,26 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(any(issue["severity"] == "error" for issue in modules.validate_graph(nodes)))
                 nodes[NODE_ID]["type"] = "sdi-input"
                 self.assertTrue(any(issue["code"] == "invalid_connection" for issue in modules.validate_graph(nodes)))
+
+    def test_srt_ts_output_hands_full_blocks_to_the_srt_sink(self):
+        """Keep the packetizer in srtsink and size the socket for high-bitrate TS."""
+        worker_class = load_worker(ROOT, "srt-ts-output")
+        worker = worker_class(self.context)
+        worker.Gst = Mock()
+        worker.settings = {"mode": "caller", "address": "127.0.0.1", "port": 15008, "latency_ms": 500}
+        worker.listener = False
+        plugin = sys.modules[worker_class.__module__]
+        with patch.object(plugin, "make", side_effect=(Mock(), Mock())) as make, patch.object(plugin, "link_chain") as link:
+            app = worker.build_pipeline()
+
+        source, sink = make.call_args_list
+        self.assertEqual((source.args[1], sink.args[1]), ("appsrc", "srtsink"))
+        self.assertIn("payloadsize=1316", sink.kwargs["uri"])
+        self.assertFalse(sink.kwargs["sync"])
+        link.assert_called_once_with(worker.pipeline, app, worker.sink)
+        receive_options = dict(part.split("=") for part in socket_buffer_query(500, sending=False).split("&"))
+        self.assertGreaterEqual(int(receive_options["rcvbuf"]), 300_000_000 // 8 // 2)
+        self.assertGreaterEqual(int(receive_options["fc"]) * 1316, int(receive_options["rcvbuf"]))
 
     def test_udp_ts_output_packetizes_without_a_per_datagram_clock_wait(self):
         """Build UDP and RTP packetizers from the live SHM source timestamps."""

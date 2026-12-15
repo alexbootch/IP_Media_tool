@@ -7,6 +7,7 @@ import re
 from converter.node_sdk import ConfigError, WorkerDiagnostic
 from converter.node_sdk.gst_pipeline import check_bus, link_chain, make, play
 from converter.node_sdk.media_input import ContainerInputWorker
+from converter.node_sdk.srt_transport import socket_buffer_query
 
 
 RECONNECT_DELAY = 1
@@ -28,6 +29,7 @@ class Worker(ContainerInputWorker):
     """Own a reconnecting SRT socket and feed its payload to the decoder."""
 
     transport_end_reasons = frozenset({"srt_disconnected", "srt_transport_timeout"})
+    buffer_jpegxs_startup = True
 
     async def validate_config(self, config):
         """Validate addresses and the byte length of the SRT Stream ID."""
@@ -49,9 +51,12 @@ class Worker(ContainerInputWorker):
         listener = self.settings["mode"] == "listener"
         host = f"[{address}]" if ":" in address else address
         uri = f"srt://:{port}?mode=listener" if listener else f"srt://{host}:{port}?mode=caller"
+        latency = self.settings.get("latency_ms", 125)
+        if not self.matroska:
+            uri += "&" + socket_buffer_query(latency, sending=False)
         self.transport = Gst.Pipeline.new("srt-transport")
         self.source = make(Gst, "srtsrc", uri=uri, wait_for_connection=True,
-                           latency=self.settings.get("latency_ms", 125), poll_timeout=200,
+                           latency=latency, poll_timeout=200,
                            auto_reconnect=False, keep_listening=False)
         stream_id = self.settings.get("stream_id")
         if listener:
@@ -129,11 +134,15 @@ class Worker(ContainerInputWorker):
                 return "srt_program_changed" if reason == "program_changed" else reason
             available = TS_BUFFERS - self.app.get_property("current-level-buffers")
             forwarded = False
+            batch = Gst.BufferList.new_sized(available) if available > 0 and not self.matroska else None
             for _ in range(available):
                 sample = self.transport_sink.emit("try-pull-sample", 0)
                 if sample is None:
                     break
-                if self.app.emit("push-buffer", sample.get_buffer()) != Gst.FlowReturn.OK:
+                buffer = sample.get_buffer()
+                if batch is not None:
+                    batch.insert(-1, buffer)
+                elif self.app.emit("push-buffer", buffer) != Gst.FlowReturn.OK:
                     raise WorkerDiagnostic("pipeline_error", "The demuxer stopped accepting SRT payload buffers.")
                 forwarded = True
                 if first_packet is None and self.settings["mode"] == "listener":
@@ -142,6 +151,8 @@ class Worker(ContainerInputWorker):
                 last_packet = now
                 if self.generation_wait_since is None:
                     self.generation_wait_since = now
+            if batch is not None and forwarded and self.app.emit("push-buffer-list", batch) != Gst.FlowReturn.OK:
+                raise WorkerDiagnostic("pipeline_error", "The demuxer stopped accepting SRT payload buffers.")
             if available > 0 and last_packet is not None and now - last_packet > self.signal_timeout:
                 return "srt_transport_timeout"
             if reason := await self.drain_decoder(now, first_packet):
