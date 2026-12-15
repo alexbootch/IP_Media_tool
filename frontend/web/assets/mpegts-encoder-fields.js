@@ -20,7 +20,7 @@ const JPEGXS_PIXEL_FORMATS = [
   ["Y444", "4:4:4 · 8 біт"], ["Y444_10LE", "4:4:4 · 10 біт"], ["Y444_12LE", "4:4:4 · 12 біт"],
 ];
 const JPEGXS_PARAMETERS = [
-  { key: "bits_per_pixel", label: "Біт на піксель", min: 0.001, max: 100, step: "any", initial: 3 },
+  { key: "bits_per_pixel", label: "Біт на піксель", min: 0.001, max: 100, step: 0.1, initial: 3 },
   { key: "rate_control_mode", label: "Керування бітрейтом", initial: "cbr-precinct", choices: [
     ["cbr-precinct", "CBR · бюджет на прецинкт"], ["cbr-precinct-move-padding", "CBR · перерозподіл заповнення між прецинктами"],
     ["cbr-slice", "CBR · бюджет на слайс"],
@@ -58,31 +58,28 @@ function numberInput(min, max) {
   return input;
 }
 
-/** Provide whole-second arrows while accepting an exact fractional interval typed by the operator. */
-function gopField(container, readOnly) {
+/** Add custom arrows while accepting manually typed values across the full range. */
+function steppedNumberField(container, { label, min, max, initial, nextValue, readOnly, helpText }) {
   const row = document.createElement("div");
-  row.className = "node-mpegts-encoder__gop";
-  const input = appendField(row, "Інтервал ключових кадрів, с", numberInput(0.02, 60), { readOnly });
+  row.className = "node-mpegts-encoder__stepper";
+  const input = appendField(row, label, numberInput(min, max), { readOnly });
   input.step = "any";
   const buttons = document.createElement("div");
-  const help = document.createElement("small");
-  help.className = "field-help";
-  help.textContent = "Максимальний інтервал. Кількість кадрів розраховується за частотою виходу.";
 
-  /** Move to the next whole second in the requested direction, within the saved setting's bounds. */
+  /** Apply the field's increment while clamping the result to the configured bounds. */
   function adjust(direction) {
     const value = input.valueAsNumber;
-    const next = Number.isNaN(value) ? 1 : direction > 0 ? Math.floor(value) + 1 : Math.ceil(value) - 1;
-    const clamped = Math.min(Number(input.max), Math.max(Number(input.min), next));
+    const next = Number.isNaN(value) ? initial : nextValue(value, direction);
+    const clamped = Math.min(max, Math.max(min, next));
     if (value === clamped) return;
     input.valueAsNumber = clamped;
     input.dispatchEvent(new Event("input", { bubbles: true }));
   }
 
-  for (const [direction, icon, label] of [[1, "▴", "Збільшити інтервал"], [-1, "▾", "Зменшити інтервал"]]) {
+  for (const [direction, icon, action] of [[1, "▴", "Збільшити"], [-1, "▾", "Зменшити"]]) {
     const button = document.createElement("button");
     Object.assign(button, { type: "button", textContent: icon, disabled: readOnly });
-    button.setAttribute("aria-label", label);
+    button.setAttribute("aria-label", `${action} ${label}`);
     /** Move by the same increment as the input's keyboard arrows. */
     button.onclick = () => adjust(direction);
     buttons.append(button);
@@ -93,9 +90,26 @@ function gopField(container, readOnly) {
     event.preventDefault();
     adjust(event.key === "ArrowUp" ? 1 : -1);
   };
-  row.append(buttons, help);
+  row.append(buttons);
+  let help;
+  if (helpText) {
+    help = document.createElement("small");
+    help.className = "field-help";
+    help.textContent = helpText;
+    row.append(help);
+  }
   container.append(row);
   return { input, help };
+}
+
+/** Provide whole-second arrows while accepting an exact fractional GOP interval. */
+function gopField(container, readOnly) {
+  return steppedNumberField(container, {
+    label: "Інтервал ключових кадрів, с", min: 0.02, max: 60, initial: 1, readOnly,
+    helpText: "Максимальний інтервал. Кількість кадрів розраховується за частотою виходу.",
+    /** Step to the next whole second in the requested direction. */
+    nextValue(value, direction) { return direction > 0 ? Math.floor(value) + 1 : Math.ceil(value) - 1; },
+  });
 }
 
 /** Build a default row with a matching source pair and only the first PID enabled. */
@@ -199,8 +213,15 @@ export function mountEncoderSettings(container, { readOnly, request }, fixedCode
   const jpegxsFormat = appendField(jpegxs, "Піксельний формат", selectField(JPEGXS_PIXEL_FORMATS, "auto"), { readOnly });
   const jpegxsFields = {};
   for (const { key, label, min, max, step, initial, choices, help } of JPEGXS_PARAMETERS) {
+    if (step) {
+      jpegxsFields[key] = steppedNumberField(jpegxs, {
+        label, min, max, initial, readOnly, helpText: help,
+        /** Keep the exact decimal increment without accumulating floating-point artifacts. */
+        nextValue(value, direction) { return Number((value + direction * step).toFixed(12)); },
+      }).input;
+      continue;
+    }
     const control = choices ? selectField(choices, initial) : numberInput(min, max);
-    if (step) control.step = step;
     jpegxsFields[key] = appendField(jpegxs, label, control, { readOnly, help });
   }
   const mux = document.createElement("fieldset");

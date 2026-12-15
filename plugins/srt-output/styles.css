@@ -44,23 +44,23 @@
   gap: var(--node-field-gap);
 }
 
-[data-node-type="srt-output"] .node-mpegts-encoder__gop {
+[data-node-type="srt-output"] .node-mpegts-encoder__stepper {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   column-gap: 0.4rem;
   align-items: end;
 }
 
-[data-node-type="srt-output"] .node-mpegts-encoder__gop > div {
+[data-node-type="srt-output"] .node-mpegts-encoder__stepper > div {
   display: grid;
   margin-block-end: 8px;
 }
 
-[data-node-type="srt-output"] .node-mpegts-encoder__gop > small { grid-column: 1 / -1; }
-[data-node-type="srt-output"] .node-mpegts-encoder__gop input { appearance: textfield; }
-[data-node-type="srt-output"] .node-mpegts-encoder__gop input::-webkit-inner-spin-button { appearance: none; }
+[data-node-type="srt-output"] .node-mpegts-encoder__stepper > small { grid-column: 1 / -1; }
+[data-node-type="srt-output"] .node-mpegts-encoder__stepper input { appearance: textfield; }
+[data-node-type="srt-output"] .node-mpegts-encoder__stepper input::-webkit-inner-spin-button { appearance: none; }
 
-[data-node-type="srt-output"] .node-mpegts-encoder__gop button {
+[data-node-type="srt-output"] .node-mpegts-encoder__stepper button {
   min-width: 2rem;
   padding: 0 0.4rem;
   line-height: 1.25;
