@@ -20,6 +20,7 @@ MAX_META = 2048
 MAX_JPEG = 512 * 1024
 MAX_SOURCES = 4
 MAX_VIEWERS = 8
+VIEWER_TIMEOUT = 3
 
 
 @dataclass
@@ -46,6 +47,14 @@ class Preview:
         self.changed = asyncio.Event()
 
 
+@dataclass
+class PreviewViewer:
+    """An HTTP viewer with a renewable lifetime independent of socket cleanup."""
+
+    session: Preview
+    timeout: asyncio.TimerHandle | None = None
+
+
 class PreviewPool:
     """Share one temporary SHM reader and encoder per input across viewers."""
 
@@ -54,6 +63,7 @@ class PreviewPool:
         self.root = root
         self.runtime_socket = runtime_socket
         self.sessions = {}
+        self.viewers = {}
 
     async def acquire(self, node_id):
         """Admit a viewer without racing an encoder that is still shutting down."""
@@ -86,11 +96,30 @@ class PreviewPool:
             else:
                 session.task.cancel()
 
-    def levels(self, node_id):
-        """Read meters without starting an encoder or retaining a subscription."""
-        session = self.sessions.get(node_id)
-        if session is None or session.closing:
+    def renew(self, key, viewer):
+        """Expire the viewer if the browser stops polling levels."""
+        if viewer.timeout is not None:
+            viewer.timeout.cancel()
+        viewer.timeout = asyncio.get_running_loop().call_later(VIEWER_TIMEOUT, self.stop_viewer, key, viewer)
+
+    def stop_viewer(self, key, viewer=None):
+        """Stop one viewer once, whether signalled by HTTP, timeout or stream cleanup."""
+        current = self.viewers.get(key)
+        if current is None or (viewer is not None and current is not viewer):
+            return
+        del self.viewers[key]
+        current.timeout.cancel()
+        if current.session.viewers == 1:
+            current.session.changed.set()
+        self.release(key[0], current.session)
+
+    def levels(self, key):
+        """Read meters and keep the caller's already-open stream subscribed."""
+        viewer = self.viewers.get(key)
+        if viewer is None or viewer.session.closing:
             return {"state": "waiting", "peaks": []}
+        self.renew(key, viewer)
+        session = viewer.session
         return {"state": session.state, "peaks": session.peaks}
 
     async def _run(self, node_id, session):
@@ -135,21 +164,30 @@ class PreviewPool:
                         pass
                     await process.communicate()
 
-    async def stream(self, node_id, authorized):
+    async def stream(self, key, authorized):
         """Serve JPEG parts and discard intermediate frames for slow HTTP clients."""
+        node_id = key[0]
         try:
             session = await self.acquire(node_id)
         except ConfigError:
             yield f"--{BOUNDARY}--\r\n".encode("ascii")
             return
+        if key in self.viewers:
+            self.release(node_id, session)
+            yield f"--{BOUNDARY}--\r\n".encode("ascii")
+            return
+        viewer = self.viewers[key] = PreviewViewer(session)
+        self.renew(key, viewer)
         sequence = 0
         verify_at = 0
         loop = asyncio.get_running_loop()
         try:
-            while not session.closing:
+            while not session.closing and self.viewers.get(key) is viewer:
                 now = loop.time()
                 if now >= verify_at:
                     if not await authorized():
+                        break
+                    if self.viewers.get(key) is not viewer:
                         break
                     verify_at = now + 5
                 if session.image and session.sequence != sequence:
@@ -163,10 +201,12 @@ class PreviewPool:
                     except TimeoutError:
                         yield b"\r\n"
         finally:
-            self.release(node_id, session)
+            self.stop_viewer(key, viewer)
 
     async def close(self):
         """Stop all preview encoders when the web service shuts down."""
+        for key in tuple(self.viewers):
+            self.stop_viewer(key)
         tasks = []
         for session in self.sessions.values():
             if not session.closing:

@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from converter.config.modules import ModuleRegistry
 from converter.config.validation import ConfigError, SchemaRegistry
+from converter.control.preview import PreviewPool
 from converter.node_sdk import media_input, mpegts_encoder, mpegts_mux, mpegts_video
 from converter.node_sdk.capture_wakeup import CaptureWakeup
 from converter.node_sdk.gst_shm import BorrowedVideo, gst, to_gst_buffer, video_slot_wrapper
@@ -30,6 +31,39 @@ from converter.runtime.supervisor import Supervisor, WorkerEntry
 ROOT = Path(__file__).resolve().parents[1]
 NODE_ID = "10000000-0000-4000-8000-000000000001"
 INSTANCE_ID = "20000000-0000-4000-8000-000000000001"
+
+
+class PreviewLifecycleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_last_viewer_expires_while_mjpeg_iterator_is_suspended(self):
+        """Keep the shared encoder for the other viewer and release it even during a stalled send."""
+        pool = PreviewPool(ROOT, "unused.sock")
+        first_key = (NODE_ID, "viewer", "1" * 32)
+        last_key = (NODE_ID, "viewer", "2" * 32)
+
+        async def run_preview(node_id, session):
+            """Publish one thumbnail and stand in for the preview subprocess."""
+            session.update("running", [-10], b"jpeg")
+            await asyncio.Event().wait()
+
+        with patch.object(pool, "_run", side_effect=run_preview):
+            first = pool.stream(first_key, AsyncMock(return_value=True))
+            last = pool.stream(last_key, AsyncMock(return_value=True))
+            try:
+                self.assertIn(b"jpeg", await anext(first))
+                self.assertIn(b"jpeg", await anext(last))
+                session = pool.sessions[NODE_ID]
+                pool.stop_viewer(first_key)
+                self.assertEqual(session.viewers, 1)
+                self.assertFalse(session.task.done())
+                with patch("converter.control.preview.VIEWER_TIMEOUT", 0):
+                    self.assertEqual(pool.levels(last_key)["peaks"], [-10])
+                await asyncio.wait_for(asyncio.gather(session.task, return_exceptions=True), 1)
+                self.assertEqual(session.viewers, 0)
+                self.assertNotIn(NODE_ID, pool.sessions)
+            finally:
+                await first.aclose()
+                await last.aclose()
+                await pool.close()
 
 
 def node_config():

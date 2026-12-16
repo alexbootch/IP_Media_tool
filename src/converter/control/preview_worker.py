@@ -82,7 +82,7 @@ class CapturePreview:
             f"video/x-raw,format=I420,width={width},height={height},pixel-aspect-ratio=1/1")
         self.sink = make(Gst, "appsink", sync=False, max_buffers=1, drop=True, wait_on_eos=False,
                          enable_last_sample=False)
-        link_chain(self.pipeline, *chain, make(Gst, "videoconvert"), make(Gst, "videoscale"),
+        link_chain(self.pipeline, *chain, make(Gst, "videoconvertscale"),
                    make(Gst, "capsfilter", caps=frame_caps), make(Gst, "jpegenc", quality=78), self.sink)
         play(Gst, self.pipeline)
 

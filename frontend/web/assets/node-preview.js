@@ -67,31 +67,37 @@ export function mountPreview(container, { nodeId, request, viewState, imageAlt }
   }
 
   /** Poll only the currently expanded panel, with no overlapping meter requests. */
-  async function poll(controller) {
+  async function poll(viewer) {
     try {
-      const data = await request(`${base}/preview-levels`, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(1500)]) });
-      if (controller !== active) return;
+      const data = await request(`${base}/preview-levels?viewer=${viewer.id}`, {
+        signal: AbortSignal.any([viewer.controller.signal, AbortSignal.timeout(1500)]),
+      });
+      if (viewer !== active) return;
       const peaks = Array.isArray(data.peaks) ? data.peaks.filter(Number.isFinite) : [];
       paintMeters(peaks);
       paintStatus(data.state);
     } catch {
-      if (controller === active) {
+      if (viewer === active) {
         paintMeters([]);
         paintStatus("unavailable");
       }
     } finally {
-      if (controller === active) timer = setTimeout(() => { void poll(controller); }, 200);
+      if (viewer === active) timer = setTimeout(() => { void poll(viewer); }, 200);
     }
   }
 
-  /** Close the browser request and discard any pending meter result. */
+  /** Stop this subscription even if removing the image leaves its socket open. */
   function stop() {
     if (!active) return;
-    active.abort();
+    const viewer = active;
     active = null;
+    viewer.controller.abort();
     clearTimeout(timer);
     image.removeAttribute("src");
     paintMeters([]);
+    void request(`${base}/preview-stop?viewer=${viewer.id}`, {
+      method: "POST", redirect: false, signal: AbortSignal.timeout(1500),
+    }).catch(() => {});
   }
 
   /** Start a fresh MJPEG connection only when the panel is expanded and visible. */
@@ -99,10 +105,11 @@ export function mountPreview(container, { nodeId, request, viewState, imageAlt }
     if (!panel.open || !visible) {
       stop();
     } else if (!active) {
-      active = new AbortController();
+      const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+      active = { id, controller: new AbortController() };
       imageFailed = false;
       paintStatus("waiting");
-      image.src = `${base}/preview.mjpg`;
+      image.src = `${base}/preview.mjpg?viewer=${id}`;
       void poll(active);
     }
   }
@@ -116,6 +123,7 @@ export function mountPreview(container, { nodeId, request, viewState, imageAlt }
   /** A closed stream or an admission limit can be retried by reopening the panel. */
   function onImageError() {
     if (!active || !panel.open) return;
+    stop();
     imageFailed = true;
     paintStatus("unavailable");
   }

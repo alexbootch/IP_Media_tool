@@ -5,9 +5,9 @@ import asyncio
 import hmac
 import os
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -45,6 +45,7 @@ MODULES = None
 NODES = None
 RUNTIME = RuntimeClient(os.environ.get("IP_MEDIA_TOOL_RUNTIME_SOCKET", "/run/ip-media-tool/runtime.sock"), ROOT.name)
 PREVIEWS = PreviewPool(ROOT, RUNTIME.path)
+PreviewViewerId = Annotated[str, Query(pattern="^[0-9a-f]{32}$")]
 
 
 class PreviewResponse(StreamingResponse):
@@ -301,7 +302,7 @@ def worker_logs(node_id: str, actor=Depends(node_editor)):
 
 
 @app.get("/api/nodes/{node_id}/preview.mjpg")
-async def node_preview(node_id: str, request: Request, current=Depends(identity)):
+async def node_preview(node_id: str, request: Request, viewer: PreviewViewerId, current=Depends(identity)):
     """Stream an authenticated input preview as multipart in-memory JPEG frames."""
     config = await run_in_threadpool(NODES.get, node_id)
     if config["type"] not in PREVIEW_NODE_TYPES:
@@ -315,15 +316,21 @@ async def node_preview(node_id: str, request: Request, current=Depends(identity)
             return False
         return True
 
-    return PreviewResponse(PREVIEWS.stream(node_id, authorized),
+    return PreviewResponse(PREVIEWS.stream((node_id, current[0]["username"], viewer), authorized),
                            media_type=f"multipart/x-mixed-replace; boundary={BOUNDARY}",
                            headers={"X-Accel-Buffering": "no"})
 
 
 @app.get("/api/nodes/{node_id}/preview-levels")
-async def node_preview_levels(node_id: str, current=Depends(identity)):
-    """Return live peak values for an existing preview without subscribing to it."""
-    return PREVIEWS.levels(canonical_id(node_id))
+async def node_preview_levels(node_id: str, viewer: PreviewViewerId, current=Depends(identity)):
+    """Return live peak values and renew the caller's existing viewer."""
+    return PREVIEWS.levels((canonical_id(node_id), current[0]["username"], viewer))
+
+
+@app.post("/api/nodes/{node_id}/preview-stop", status_code=204)
+async def stop_node_preview(node_id: str, viewer: PreviewViewerId, current=Depends(identity)):
+    """Release the caller's preview independently of the browser's image socket."""
+    PREVIEWS.stop_viewer((canonical_id(node_id), current[0]["username"], viewer))
 
 
 @app.post("/api/nodes/{node_id}/start", status_code=202)
