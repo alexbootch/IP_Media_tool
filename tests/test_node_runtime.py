@@ -16,7 +16,9 @@ from converter.node_sdk import media_input, mpegts_encoder, mpegts_mux, mpegts_v
 from converter.node_sdk.capture_wakeup import CaptureWakeup
 from converter.node_sdk.media import validate_contract
 from converter.node_sdk.runner import load_worker
-from converter.node_sdk.shm import DISCONT, RESERVED_RING_ABI, RESERVED_RING_VERSION, RING_ABI, RING_VERSION, MediaFrame
+from converter.node_sdk.shm import (
+    DISCONT, RESERVED_RING_ABI, RESERVED_RING_VERSION, RING_ABI, RING_VERSION, MediaFrame, PlanarRows,
+)
 from converter.node_sdk.srt_transport import socket_buffer_query
 from converter.node_sdk.worker import WorkerContext, WorkerDiagnostic
 from converter.runtime.protocol import MAX_FRAME, encode_frame
@@ -161,7 +163,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             worker.pipeline.set_state(Gst.State.NULL)
 
     def test_srt_input_preserves_native_planar_video_with_padded_strides(self):
-        """Copy the native luma and chroma planes into a canonical SHM sample."""
+        """Write native planes in canonical order through both SHM copy paths."""
         from converter.node_sdk.gst_shm import gst
 
         worker = load_worker(ROOT, "srt-input")(self.context)
@@ -172,19 +174,22 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         from gi.repository import GstVideo
 
         worker.GstVideo = GstVideo
-        for fmt, planes in (("NV12", (4, 4)), ("I420", (4, 2, 2)), ("P010_10LE", (8, 8))):
+        frame = MediaFrame(b"", 0, 20_000_000)
+        for fmt, planes, chroma_height in (
+            ("NV12", (4, 4), 2), ("I420", (4, 2, 2), 2), ("P010_10LE", (8, 8), 2),
+            ("I422_10LE", (8, 4, 4), 4),
+        ):
             with self.subTest(format=fmt):
                 caps = Gst.Caps.from_string(f"video/x-raw,format={fmt},width=4,height=4,framerate=50/1")
                 info = worker.video_info = GstVideo.VideoInfo.new_from_caps(caps)
-                packed = Gst.Buffer.new_allocate(None, info.size, None)
-                self.assertIs(worker.canonical_video_buffer(packed), packed)
+                worker.video_layout = worker.describe_video_layout()
 
-                offsets = [4, 96, 143, 0]
-                strides = [16, 16, 16, 0]
-                padded = bytearray([255] * 192)
+                offsets = [4, 96, 176, 0]
+                strides = [16, info.stride[1], 16, 0]
+                padded = bytearray([255] * 240)
                 expected = bytearray(info.size)
                 for plane, width in enumerate(planes):
-                    for row in range(4 if plane == 0 else 2):
+                    for row in range(4 if plane == 0 else chroma_height):
                         data = bytes(range(32 * plane + width * row, 32 * plane + width * (row + 1)))
                         source = offsets[plane] + row * strides[plane]
                         target = info.offset[plane] + row * info.stride[plane]
@@ -195,8 +200,31 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 meta = GstVideo.buffer_add_video_meta_full(
                     buffer, GstVideo.VideoFrameFlags.NONE, info.finfo.format, 4, 4, len(planes), offsets, strides)
                 self.assertIsNotNone(meta)
-                canonical = worker.canonical_video_buffer(buffer)
-                self.assertEqual(canonical.extract_dup(0, canonical.get_size()), bytes(expected))
+                sample = Gst.Sample.new(buffer, caps, None, None)
+                result = bytearray([255] * info.size)
+
+                def write_direct(endpoint, written_frame, payload):
+                    """Copy borrowed planes before the GStreamer mapping closes."""
+                    self.assertIsInstance(payload, PlanarRows)
+                    payload.copy_into(result, 0)
+
+                with (
+                    patch.object(worker, "commit_frame", side_effect=write_direct) as commit,
+                    patch.object(worker, "canonical_video_buffer", wraps=worker.canonical_video_buffer) as repack,
+                ):
+                    worker.write("video", frame, sample)
+                    commit.assert_called_once()
+                    repack.assert_not_called()
+                self.assertEqual(result, expected)
+
+                def write_repacked(endpoint, written_frame, payload):
+                    """Compare the fallback bytes while the repacked buffer is mapped."""
+                    self.assertEqual(bytes(payload), bytes(expected))
+
+                worker.video_layout = ()
+                with patch.object(worker, "commit_frame", side_effect=write_repacked) as commit:
+                    worker.write("video", frame, sample)
+                    commit.assert_called_once()
 
     def test_srt_output_mpegts_budget_includes_enabled_pairs_and_headroom(self):
         """Allow legacy variable TS and validate automatic and manual TS bitrate budgets."""

@@ -7,7 +7,7 @@ from converter.node_sdk import DISCONT, NodeWorker, WorkerDiagnostic
 from converter.node_sdk.capture_wakeup import AUDIO_SAMPLES, VIDEO_SAMPLES, CaptureWakeup
 from converter.node_sdk.gst_pipeline import check_bus, link_chain, make, play
 from converter.node_sdk.gst_shm import describe_caps, from_gst_buffer, gst, validate_caps, video_flag_map
-from converter.node_sdk.shm import HEADER, MAX_BYTES, SLOT, ring_size
+from converter.node_sdk.shm import HEADER, MAX_BYTES, SLOT, PackedRows, PlanarRows, ring_size
 
 
 VIDEO_CODECS = {
@@ -24,6 +24,26 @@ AUDIO_RING = (16, 256 * 1024)
 MAX_AUDIO_TRACKS = 16
 DECODE_QUEUE_BUFFERS = 32
 DECODE_QUEUE_NS = 500_000_000
+
+# Per plane: pixels wide and high per sample group, followed by bytes per group.
+PLANAR_420 = ((1, 1, 1), (2, 2, 1), (2, 2, 1))
+PLANAR_420_16 = ((1, 1, 2), (2, 2, 2), (2, 2, 2))
+PLANAR_422_16 = ((1, 1, 2), (2, 1, 2), (2, 1, 2))
+PLANAR_444_16 = ((1, 1, 2),) * 3
+LINEAR_VIDEO_PLANES = {
+    "NV12": ((1, 1, 1), (2, 2, 2)),
+    "P010_10LE": ((1, 1, 2), (2, 2, 4)),
+    "I420": PLANAR_420,
+    "YV12": PLANAR_420,
+    "I420_10LE": PLANAR_420_16,
+    "I420_12LE": PLANAR_420_16,
+    "Y42B": ((1, 1, 1), (2, 1, 1), (2, 1, 1)),
+    "I422_10LE": PLANAR_422_16,
+    "I422_12LE": PLANAR_422_16,
+    "Y444": ((1, 1, 1),) * 3,
+    "Y444_10LE": PLANAR_444_16,
+    "Y444_12LE": PLANAR_444_16,
+}
 
 
 class ContainerInputWorker(NodeWorker):
@@ -59,6 +79,7 @@ class ContainerInputWorker(NodeWorker):
         self.discontinuous = set()
         self.program_ready = self.program_changed = False
         self.pad_error = self.video_info = self.generation_wait_since = self.decoder = None
+        self.video_layout = ()
         self.startup_video_queue = None
         self.encoded_depth = 0
         self.encoded_chroma = None
@@ -406,6 +427,7 @@ class ContainerInputWorker(NodeWorker):
                 self.video_info = self.GstVideo.VideoInfo.new_from_caps(caps)
                 if self.video_info is None:
                     raise WorkerDiagnostic("unsupported_format", "Invalid decoded video layout.")
+                self.video_layout = self.describe_video_layout()
         description = self.streams[endpoint][1]
         duration = None
         if buffer.duration in {0, Gst.CLOCK_TIME_NONE}:
@@ -445,11 +467,35 @@ class ContainerInputWorker(NodeWorker):
             self.write(endpoint, frame, video_sample)
         return True
 
-    def canonical_video_buffer(self, buffer):
+    def describe_video_layout(self):
+        """Cache the active row geometry of recognized linear video planes."""
+        info = self.video_info
+        plane_formats = LINEAR_VIDEO_PLANES.get(info.finfo.name, ())
+        modes = self.GstVideo.VideoInterlaceMode
+        if len(plane_formats) != info.finfo.n_planes or info.interlace_mode not in {modes.PROGRESSIVE, modes.INTERLEAVED}:
+            return ()
+        return tuple(sorted(
+            (info.offset[plane], plane, info.stride[plane],
+             ((info.width + x - 1) // x) * group_bytes, (info.height + y - 1) // y)
+            for plane, (x, y, group_bytes) in enumerate(plane_formats)
+        ))
+
+    def direct_video_payload(self, meta, data):
+        """Borrow linear planes for the SHM writer when their bounds are valid."""
+        try:
+            planes = tuple(
+                (offset, PackedRows(data, meta.offset[plane], meta.stride[plane],
+                                    stride, row_bytes, height, stride * height))
+                for offset, plane, stride, row_bytes, height in self.video_layout
+            )
+            return PlanarRows(planes, self.video_info.size)
+        except ValueError:
+            return None
+
+    def canonical_video_buffer(self, buffer, meta):
         """Repack decoder-specific plane offsets and strides without changing pixels."""
         Gst = self.Gst
         info = self.video_info
-        meta = self.GstVideo.buffer_get_video_meta(buffer)
         size = buffer.get_size()
         if meta is None:
             if size == info.size:
@@ -517,7 +563,22 @@ class ContainerInputWorker(NodeWorker):
         if video_sample is None:
             self.commit_frame(endpoint, frame, frame.data)
             return
-        buffer = self.canonical_video_buffer(video_sample.get_buffer())
+        buffer = video_sample.get_buffer()
+        info = self.video_info
+        meta = self.GstVideo.buffer_get_video_meta(buffer)
+        planes = info.finfo.n_planes
+        if (self.video_layout and meta is not None and buffer.n_memory() == 1
+                and meta.n_planes == planes and meta.format == info.finfo.format
+                and meta.width == info.width and meta.height == info.height
+                and all(stride > 0 for stride in meta.stride[:planes])
+                and (meta.offset[:planes] != info.offset[:planes]
+                     or meta.stride[:planes] != info.stride[:planes])):
+            with buffer.map(self.Gst.MapFlags.READ) as mapping:
+                payload = self.direct_video_payload(meta, mapping.data)
+                if payload is not None:
+                    self.commit_frame(endpoint, frame, payload)
+                    return
+        buffer = self.canonical_video_buffer(buffer, meta)
         with buffer.map(self.Gst.MapFlags.READ) as mapping:
             self.commit_frame(endpoint, frame, mapping.data)
 

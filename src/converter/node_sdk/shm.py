@@ -75,6 +75,12 @@ class PackedRows:
 
     def copy_into(self, mapping, start):
         """Copy rows into a locked slot and clear padding from earlier writes."""
+        if self.source_stride == self.target_stride == self.row_bytes:
+            count = self.row_bytes * self.height
+            mapping[start:start + count] = self.data[self.offset:self.offset + count]
+            if count < self.size:
+                mapping[start + count:start + self.size] = bytes(self.size - count)
+            return
         padding = bytes(self.target_stride - self.row_bytes)
         for index in range(self.height):
             end = start + self.row_bytes
@@ -88,10 +94,41 @@ class PackedRows:
 
 
 @dataclass(frozen=True, slots=True)
+class PlanarRows:
+    """Borrow mapped planes in ascending order of their canonical offsets."""
+
+    planes: tuple[tuple[int, PackedRows], ...]
+    size: int
+
+    def __post_init__(self):
+        """Reject overlapping or out-of-bounds destination planes before writing."""
+        end = 0
+        for offset, rows in self.planes:
+            if offset < end or offset + len(rows) > self.size:
+                raise ValueError("Invalid canonical video plane offsets")
+            end = offset + len(rows)
+
+    def __len__(self):
+        """Report the full size of the canonical frame, including gaps."""
+        return self.size
+
+    def copy_into(self, mapping, start):
+        """Write each plane and clear any gaps or trailing padding in the slot."""
+        end = 0
+        for offset, rows in self.planes:
+            if offset > end:
+                mapping[start + end:start + offset] = bytes(offset - end)
+            rows.copy_into(mapping, start + offset)
+            end = offset + len(rows)
+        if end < self.size:
+            mapping[start + end:start + self.size] = bytes(self.size - end)
+
+
+@dataclass(frozen=True, slots=True)
 class MediaFrame:
     """A raw sample with producer running-time timestamps (ns)."""
 
-    data: bytes | memoryview | PackedRows
+    data: bytes | memoryview | PackedRows | PlanarRows
     pts: int
     duration: int
     dts: int = -1
@@ -231,7 +268,7 @@ class Ring:
         try:
             start = offset + SLOT.size
             flags = frame.flags | (DISCONT if self.dropped else 0)
-            if isinstance(data, PackedRows):
+            if isinstance(data, (PackedRows, PlanarRows)):
                 data.copy_into(self.mapping, start)
             else:
                 self.mapping[start:start + size] = data
