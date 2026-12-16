@@ -36,7 +36,7 @@ SESSION_COUNTERS = (
     "video_frames", "video_buffers", "audio_buffers", "shm_drops", "shm_skipped", "shm_borrowed_video",
     "startup_drops", "late_drops", "capture_discontinuities", "signal_losses",
     "timestamp_drops", "format_drops", "srt_reconnects", "decoder_fallbacks",
-    "srt_backpressure_drops", "srt_video_backpressure_drops", "srt_audio_backpressure_drops",
+    "encoder_backpressure_drops", "encoder_video_backpressure_drops", "encoder_audio_backpressure_drops",
     "srt_socket_errors", "srt_peer_disconnects",
 )
 SRT_OUTPUT_EVENTS = {
@@ -708,7 +708,7 @@ class Supervisor:
                 listener = status["metrics"].get("srt_listener_stage")
                 if isinstance(listener, str) and listener != previous_listener and listener in SRT_LISTENER_MESSAGES:
                     self._log(entry, "srt.listener", message=SRT_LISTENER_MESSAGES[listener])
-            if status["node_type"] in {"srt-output", "srt-ts-output"}:
+            if status["node_type"] == "srt-ts-output":
                 for key, description in SRT_OUTPUT_EVENTS.items():
                     count = status["metrics"].get(key)
                     previous_count = previous_metrics.get(key, 0)

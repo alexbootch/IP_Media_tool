@@ -6,6 +6,7 @@ import json
 import logging
 import math
 from pathlib import Path
+from select import select
 import sys
 import time
 from types import SimpleNamespace
@@ -16,11 +17,13 @@ from converter.node_sdk.gst_pipeline import check_bus, link_chain, make, play, s
 from converter.node_sdk.gst_shm import gst, to_gst_buffer, video_flag_map
 from converter.node_sdk.media import GenerationRetired, ShmReader
 from converter.node_sdk.shm import GAP
+from converter.node_sdk.shm_wakeup import ShmCommitEvents
 from converter.runtime.client import RuntimeClient
 
 
 PREVIEW_PERIOD = 0.2
 CONTRACT_PERIOD = 0.4
+PCM_SAMPLE_TYPES = {"S16LE": "h", "S32LE": "i", "F32LE": "f"}
 
 
 def preview_size(video):
@@ -40,6 +43,7 @@ class CapturePreview:
         """Build the thumbnail pipeline and open only read-only SHM descriptors."""
         self.Gst = Gst
         self.pipeline = None
+        self.audio_events = None
         self.contract = contract = snapshot["contract"]
         self.video, self.audio = contract["video"], contract["audio"]
         self.flags = video_flag_map()
@@ -54,6 +58,10 @@ class CapturePreview:
         self.reader = ShmReader(SimpleNamespace(schemas=schemas, media_root=snapshot["media_root"]), contract)
         try:
             self._setup()
+            rings = [self.reader.rings[track["endpoint_id"]]
+                     for track in self.audio[:len(self.pending_peaks)] if track["format"] in PCM_SAMPLE_TYPES]
+            if rings:
+                self.audio_events = ShmCommitEvents(rings)
         except BaseException:
             self.close()
             raise
@@ -88,7 +96,7 @@ class CapturePreview:
     def drain_audio(self):
         """Accumulate each PCM channel's peak between thumbnail intervals."""
         for track, peaks in zip(self.audio, self.pending_peaks):
-            sample_type = {"S16LE": "h", "S32LE": "i", "F32LE": "f"}.get(track["format"])
+            sample_type = PCM_SAMPLE_TYPES.get(track["format"])
             if sample_type is None:
                 continue
             for _ in range(16):
@@ -143,6 +151,8 @@ class CapturePreview:
     def close(self):
         """Release the preview pipeline and all ring mappings without touching the producer."""
         try:
+            if self.audio_events is not None:
+                self.audio_events.close()
             if self.pipeline is not None:
                 self.pipeline.set_state(self.Gst.State.NULL)
         finally:
@@ -166,6 +176,16 @@ def next_tick(now, previous):
     return previous + PREVIEW_PERIOD
 
 
+def wait_for_audio(events, deadline):
+    """Wait for an audio commit or the next thumbnail or contract deadline."""
+    timeout = max(0, deadline - time.monotonic())
+    if events is None:
+        time.sleep(timeout)
+        return False
+    ready, _, _ = select((events.fd,), (), (), timeout)
+    return bool(ready) and events.drain()
+
+
 def run(node_id, runtime_socket):
     """Follow SHM generation changes and produce up to five thumbnails per second."""
     root = Path(__file__).resolve().parents[3]
@@ -176,6 +196,7 @@ def run(node_id, runtime_socket):
     next_contract = next_frame = 0
     failed_generation = None
     state = "waiting"
+    audio_ready = False
     # The pool terminates this read-only process directly. The OS releases its SHM
     # mappings and pipe even if a GStreamer operation or runtime request is in flight.
     try:
@@ -199,6 +220,7 @@ def run(node_id, runtime_socket):
                         try:
                             Gst = Gst if Gst is not None else gst()
                             active = CapturePreview(Gst, schemas, snapshot)
+                            audio_ready = active.audio_events is not None
                             state = "waiting"
                             failed_generation = None
                         except GenerationRetired:
@@ -206,15 +228,19 @@ def run(node_id, runtime_socket):
                         except (ConfigError, OSError, ValueError) as error:
                             logging.warning("Input preview setup failed for %s: %s", node_id, error)
                             failed_generation = generation
+                now = time.monotonic()
             if active:
                 try:
-                    active.drain_audio()
+                    if audio_ready:
+                        active.drain_audio()
                     if now >= next_frame:
                         next_frame = next_tick(now, next_frame)
                         image = active.encode()
                         send("running" if image or state == "running" else "waiting", active.meter_levels(), image)
                         if image:
                             state = "running"
+                    audio_ready = wait_for_audio(active.audio_events, min(next_frame, next_contract))
+                    continue
                 except (ConfigError, OSError, ValueError) as error:
                     logging.warning("Input preview failed for %s: %s", node_id, error)
                     failed_generation = active.contract["transport_generation"]
@@ -225,7 +251,7 @@ def run(node_id, runtime_socket):
             elif now >= next_frame:
                 next_frame = next_tick(now, next_frame)
                 send(state)
-            time.sleep(max(0, min(0.01, next_frame - time.monotonic())))
+            wait_for_audio(None, min(next_frame, next_contract))
     finally:
         if active:
             active.close()

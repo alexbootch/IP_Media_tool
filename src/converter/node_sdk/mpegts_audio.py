@@ -76,7 +76,7 @@ def add_audio(worker, tracks, mux):
                 worker.link_mux_branch(mux, 257 + index, [*branch, *tail])
             sources[endpoint].append((app, PCM_BYTES[original], track["channels"], tuple(slots)))
         active += 1
-    worker.metrics.update(srt_audio_pairs=active, srt_silent_channels=silence)
+    worker.metrics.update(mpegts_audio_pairs=active, mpegts_silent_channels=silence)
     return sources
 
 

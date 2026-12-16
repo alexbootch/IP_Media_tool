@@ -23,7 +23,7 @@ const SESSION_COUNTER_LABELS = {
   timestamp_drops: "Відкинуто через часові мітки",
   format_drops: "Відкинуто під час зміни формату",
   srt_reconnects: "Повторні спроби підключення SRT",
-  srt_backpressure_drops: "Відкинуто через заповнену чергу перед енкодером",
+  encoder_backpressure_drops: "Відкинуто через заповнену чергу перед енкодером",
   srt_socket_errors: "Помилки сокета SRT Caller",
   srt_peer_disconnects: "Відключення приймачів від SRT Listener",
   decoder_fallbacks: "Переходи на програмне декодування",
@@ -661,11 +661,11 @@ export function initializeGraph({ request, role, notify }) {
       if (Number.isInteger(detail.last_exit_code)) rows.push(["Останній код завершення", detail.last_exit_code]);
       for (const [key, label] of Object.entries(SESSION_COUNTER_LABELS)) {
         const value = session.counters[key];
-        const resumedOutput = key === "srt_reconnects" && ["srt-output", "srt-ts-output"].includes(detail.status?.node_type);
+        const resumedOutput = key === "srt_reconnects" && detail.status?.node_type === "srt-ts-output";
         if (!Number.isFinite(value)) continue;
         let formatted = sessionNumber.format(value);
-        if (key === "srt_backpressure_drops") {
-          const { srt_video_backpressure_drops: video, srt_audio_backpressure_drops: audio } = session.counters;
+        if (key === "encoder_backpressure_drops") {
+          const { encoder_video_backpressure_drops: video, encoder_audio_backpressure_drops: audio } = session.counters;
           if (Number.isFinite(video) && Number.isFinite(audio)) {
             formatted += ` · відео ${sessionNumber.format(video)} · аудіо ${sessionNumber.format(audio)}`;
           }
@@ -683,8 +683,8 @@ export function initializeGraph({ request, role, notify }) {
         if (metrics?.video_shm_format) rows.push(["Формат у SHM", metrics.video_shm_format]);
         if (reason) rows.push(["Причина переходу на CPU", reason]);
       }
-      if (["srt-output", "srt-ts-output", "x264-encoder", "jpegxs-encoder", "nvh264-encoder", "nvh265-encoder"].includes(detail.status?.node_type)) {
-        const { srt_audio_pairs: pairs, srt_silent_channels: silence, srt_bytes_sent: sent,
+      if (["srt-ts-output", "x264-encoder", "jpegxs-encoder", "nvh264-encoder", "nvh265-encoder"].includes(detail.status?.node_type)) {
+        const { mpegts_audio_pairs: pairs, mpegts_silent_channels: silence, srt_bytes_sent: sent,
           ts_bytes: published, video_codec: codec, mpegts_bitrate_kbps: muxRate, mpegts_minimum_kbps: muxMinimum } = detail.status.metrics;
         if (codec) rows.push(["Відеокодек", codec]);
         if (Number.isInteger(pairs)) rows.push(["Аудіопари в MPEG-TS", sessionNumber.format(pairs)]);

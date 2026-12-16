@@ -12,13 +12,11 @@ from converter.node_sdk.worker import WorkerDiagnostic
 IN_MODIFY = 0x00000002
 
 
-class ShmWakeup:
-    """Watch the existing ring inodes without changing the media contract."""
+class ShmCommitEvents:
+    """Expose Linux notifications for commits to a set of SHM rings."""
 
-    def __init__(self, rings, notify):
+    def __init__(self, rings):
         """Register one inotify descriptor for the active generation's endpoints."""
-        self.loop = asyncio.get_running_loop()
-        self.notify = notify
         libc = ctypes.CDLL(None, use_errno=True)
         add_watch = libc.inotify_add_watch
         add_watch.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32)
@@ -32,25 +30,48 @@ class ShmWakeup:
                 if add_watch(self.fd, os.fsencode(f"/proc/self/fd/{ring.fd}"), IN_MODIFY) < 0:
                     error = ctypes.get_errno()
                     raise OSError(error, os.strerror(error))
-            self.loop.add_reader(self.fd, self.on_ready)
         except BaseException:
+            self.close()
+            raise
+
+    def drain(self):
+        """Consume a batch of notifications before rechecking the ring cursors."""
+        try:
+            return bool(os.read(self.fd, 16 * 1024))
+        except BlockingIOError:
+            return False
+
+    def close(self):
+        """Release the descriptor and its kernel watches."""
+        if self.fd is not None:
             os.close(self.fd)
+            self.fd = None
+
+
+class ShmWakeup:
+    """Forward SHM commit notifications to an asyncio worker."""
+
+    def __init__(self, rings, notify):
+        """Register the commit descriptor with the current event loop."""
+        self.loop = asyncio.get_running_loop()
+        self.notify = notify
+        self.events = ShmCommitEvents(rings)
+        try:
+            self.loop.add_reader(self.events.fd, self.on_ready)
+        except BaseException:
+            self.events.close()
             raise
 
     def on_ready(self):
         """Drain notifications before waking the worker to recheck its cursors."""
-        try:
-            if os.read(self.fd, 16 * 1024):
-                self.notify()
-        except BlockingIOError:
-            pass
+        if self.events.drain():
+            self.notify()
 
     def close(self):
-        """Remove all kernel and event-loop watches before closing the reader."""
-        if self.fd is not None:
-            self.loop.remove_reader(self.fd)
-            os.close(self.fd)
-            self.fd = None
+        """Remove the loop registration before releasing the commit descriptor."""
+        if self.events.fd is not None:
+            self.loop.remove_reader(self.events.fd)
+            self.events.close()
 
 
 @contextmanager

@@ -24,9 +24,11 @@ TS_PACKET_SIZE = 188
 TS_ENDPOINT = "ts"
 
 
-class RawAvPump:
-    """Schedule producer video and audio on a shared encoder running-time origin."""
+class MpegTsEncoderWorker(NodeWorker):
+    """Schedule raw SHM streams, encode A/V and publish MPEG-TS."""
 
+    video_codec = None
+    hardware_codec = None
     wrap_video_slot = None
 
     def read_video(self, endpoint, *, newest=False):
@@ -48,7 +50,7 @@ class RawAvPump:
         if pad is None or chain[-1].get_static_pad("src").link(pad) != self.Gst.PadLinkReturn.OK:
             raise WorkerDiagnostic("unsupported_format", f"Cannot attach MPEG-TS PID {pid} to the muxer.")
 
-    async def resolve_field_order(self, video, *, account_history=True, wakeup=None):
+    async def resolve_field_order(self, video, *, wakeup, account_history=True):
         """Use the first interlaced SHM buffer's field flags if caps omit the order."""
         if video["interlace_mode"] != "interleaved" or video["field_order"] is not None:
             return video, None
@@ -58,10 +60,7 @@ class RawAvPump:
         while (frame := self.reader.read(video["endpoint_id"], newest=True)) is None:
             if loop.time() >= deadline:
                 raise WorkerDiagnostic("timeout", "The encoder did not receive the first video frame from SHM.")
-            if wakeup is None:
-                await asyncio.sleep(0.01)
-            else:
-                await wakeup.wait(deadline)
+            await wakeup.wait(deadline)
         if frame.flags & INTERLACED:
             order = "top-field-first" if frame.flags & TOP_FIELD_FIRST else "bottom-field-first"
             caps = self.Gst.Caps.from_string(video["caps"])
@@ -71,7 +70,7 @@ class RawAvPump:
             self.metrics["shm_skipped"] += frame.skipped
         return video, frame
 
-    async def feed(self, video_endpoint, video_app, audio, first_frame, *, wakeup=None):
+    async def feed(self, video_endpoint, video_app, audio, first_frame, *, wakeup):
         """Pace independent SHM streams using one timestamp offset for picture and sound."""
         Gst = self.Gst
         loop = asyncio.get_running_loop()
@@ -120,8 +119,7 @@ class RawAvPump:
                 for endpoint, frame in list(pending.items()):
                     scheduled = anchor + frame.pts - origin
                     if scheduled > now + PUSH_AHEAD_NS:
-                        if wakeup is not None:
-                            next_feed_at = min(next_feed_at, wall_time + (scheduled - now - PUSH_AHEAD_NS) / Gst.SECOND)
+                        next_feed_at = min(next_feed_at, wall_time + (scheduled - now - PUSH_AHEAD_NS) / Gst.SECOND)
                         continue
                     is_video = endpoint == video_endpoint
                     if frame.pts < origin or frame.pts <= last_pts.get(endpoint, -1):
@@ -137,15 +135,14 @@ class RawAvPump:
                     if full and scheduled > now:
                         # Retry within the existing push-ahead interval without delaying playout.
                         waiting_for_queue.add(endpoint)
-                        if wakeup is not None:
-                            next_feed_at = min(next_feed_at, wall_time + (scheduled - now) / Gst.SECOND)
+                        next_feed_at = min(next_feed_at, wall_time + (scheduled - now) / Gst.SECOND)
                         continue
                     del pending[endpoint]
                     refill = True
                     if late or full:
                         if full or endpoint in waiting_for_queue:
-                            self.metrics["srt_backpressure_drops"] += 1
-                            counter = "srt_video_backpressure_drops" if is_video else "srt_audio_backpressure_drops"
+                            self.metrics["encoder_backpressure_drops"] += 1
+                            counter = "encoder_video_backpressure_drops" if is_video else "encoder_audio_backpressure_drops"
                             self.metrics[counter] += 1
                         else:
                             self.metrics["late_drops"] += 1
@@ -163,12 +160,9 @@ class RawAvPump:
                 raise WorkerDiagnostic("timeout", "Timed input media from SHM stopped.")
             frame = None
             mux_backlog = await self.drain_mux()
-            if wakeup is None:
-                await asyncio.sleep(0.002)
-            else:
-                if refill or mux_backlog:
-                    wakeup.ready.set()
-                await wakeup.wait(min(next_feed_at, input_deadline, self.last_output + MEDIA_TIMEOUT))
+            if refill or mux_backlog:
+                wakeup.ready.set()
+            await wakeup.wait(min(next_feed_at, input_deadline, self.last_output + MEDIA_TIMEOUT))
 
     def push(self, destinations, frame, origin, anchor, *, video):
         """Copy each selected pair while preserving the original A/V timestamp relationship."""
@@ -188,13 +182,6 @@ class RawAvPump:
             self.metrics["video_buffers" if video else "audio_buffers"] += 1
             if video and "shm_borrowed_video" in self.metrics and isinstance(sample.data, BorrowedVideo):
                 self.metrics["shm_borrowed_video"] += 1
-
-
-class MpegTsEncoderWorker(RawAvPump, NodeWorker):
-    """Own the raw SHM cursor, A/V encoder pipeline and published TS ring."""
-
-    video_codec = None
-    hardware_codec = None
 
     def codec_settings(self, config):
         """Apply the module's immutable codec to the stored tuning settings."""
@@ -221,8 +208,8 @@ class MpegTsEncoderWorker(RawAvPump, NodeWorker):
         self.wrap_video_slot = video_slot_wrapper() if self.hardware_codec else None
         self.flags = video_flag_map()
         self.metrics = dict.fromkeys(("video_buffers", "audio_buffers", "shm_skipped", "startup_drops",
-                                      "late_drops", "timestamp_drops", "srt_backpressure_drops",
-                                      "srt_video_backpressure_drops", "srt_audio_backpressure_drops",
+                                      "late_drops", "timestamp_drops", "encoder_backpressure_drops",
+                                      "encoder_video_backpressure_drops", "encoder_audio_backpressure_drops",
                                       "ts_bytes", "shm_drops"), 0)
         self.metrics["video_codec"] = {"jpegxs": "JPEG XS", "h264": "H.264", "hevc": "H.265 / HEVC"}[self.video_codec]
         if self.nvenc_factory:

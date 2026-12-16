@@ -7,6 +7,7 @@ from pathlib import Path
 import struct
 import sys
 from tempfile import TemporaryDirectory
+from time import monotonic
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, call, patch
@@ -14,6 +15,7 @@ from unittest.mock import AsyncMock, Mock, call, patch
 from converter.config.modules import ModuleRegistry
 from converter.config.validation import ConfigError, SchemaRegistry
 from converter.control.preview import PreviewPool
+from converter.control.preview_worker import wait_for_audio
 from converter.node_sdk import media_input, mpegts_encoder, mpegts_mux, mpegts_video
 from converter.node_sdk.capture_wakeup import CaptureWakeup
 from converter.node_sdk.gst_shm import BorrowedVideo, gst, to_gst_buffer, video_slot_wrapper
@@ -22,7 +24,7 @@ from converter.node_sdk.runner import load_worker
 from converter.node_sdk.shm import (
     DISCONT, RESERVED_RING_ABI, RESERVED_RING_VERSION, RING_ABI, RING_VERSION, MediaFrame, PlanarRows, Ring,
 )
-from converter.node_sdk.shm_wakeup import ShmWakeup
+from converter.node_sdk.shm_wakeup import ShmCommitEvents, ShmWakeup
 from converter.node_sdk.srt_transport import socket_buffer_query
 from converter.node_sdk.worker import WorkerContext, WorkerDiagnostic
 from converter.runtime.protocol import MAX_FRAME, encode_frame
@@ -68,6 +70,26 @@ class PreviewLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ShmWakeupTests(unittest.IsolatedAsyncioTestCase):
+    def test_preview_waits_only_for_audio_commits_or_its_deadline(self):
+        """Keep video publications from waking the preview between thumbnails."""
+        from contextlib import closing
+
+        with TemporaryDirectory() as directory:
+            audio_path = Path(directory) / "audio.ring"
+            video_path = Path(directory) / "video.ring"
+            with (
+                closing(Ring(audio_path, 2, 16, create=True)) as audio,
+                closing(Ring(audio_path, 2, 16)) as reader,
+                closing(Ring(video_path, 2, 16, create=True)) as video,
+                closing(ShmCommitEvents((reader,))) as events,
+            ):
+                self.assertTrue(video.write(MediaFrame(b"picture", 100, 20)))
+                self.assertFalse(wait_for_audio(events, monotonic()))
+                self.assertTrue(audio.write(MediaFrame(b"pcm", 100, 20)))
+                self.assertTrue(wait_for_audio(events, monotonic() + 1))
+                self.assertEqual(reader.read().data, b"pcm")
+                self.assertFalse(wait_for_audio(events, monotonic()))
+
     async def test_shm_commit_wakes_the_reader_of_both_ring_types(self):
         """Wake on a single publication, then read it without another write or a retry."""
         from contextlib import closing
@@ -410,7 +432,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 current = to_gst_buffer(Gst, resumed)
                 self.assertEqual(current.extract_dup(0, current.get_size()), b"third")
 
-    def test_srt_output_mpegts_budget_includes_enabled_pairs_and_headroom(self):
+    def test_mpegts_budget_includes_enabled_pairs_and_headroom(self):
         """Allow legacy variable TS and validate automatic and manual TS bitrate budgets."""
         mux_bitrate = mpegts_mux.mux_bitrate
         settings = {"bitrate_kbps": 6000, "rate_control": "cbr", "audio_pairs": [
@@ -573,7 +595,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(caps.get_fraction("framerate"), (True, *expected_rate))
                 self.assertEqual(configure.call_args.args[2], expected_rate)
 
-    def test_srt_output_jpegxs_interlaced_signals_field_height_to_mux(self):
+    def test_jpegxs_encoder_interlaced_signals_field_height_to_mux(self):
         """Use the full raster at the encoder input and the codestream field height at the mux."""
         from converter.node_sdk.gst_shm import gst
 
@@ -593,7 +615,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         chain = video.build_video(Gst, description, settings)
         self.assertEqual([element.get_factory().get_name() for element in chain], ["svtjpegxsenc", "capsfilter"])
 
-    def test_srt_output_h264_cbr_sets_vbv_and_hrd(self):
+    def test_x264_encoder_cbr_sets_vbv_and_hrd(self):
         """Apply the H.264 CBR configuration to the interlaced encoder as well."""
         video = mpegts_video
         encoder = Mock()
@@ -605,22 +627,16 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         set_enum.assert_any_call(encoder, "pass", "cbr")
         set_enum.assert_any_call(encoder, "nal-hrd", "cbr")
 
-    def test_srt_output_codec_and_transport_formats(self):
-        """Reject unsupported encoder configurations without selecting a replacement."""
-        schema, uri, store = self.schemas.plugin_schema(ROOT / "plugins" / "srt-output")
-        settings = {"mode": "caller", "address": "127.0.0.1", "port": 9000, "video_mode": "source",
-                    "video_codec": "h264", "audio_pairs": [
-                        {"enabled": True, "source_pair": 1, "codec": "aac-mpeg4", "mode": "stereo"}]}
+    def test_jpegxs_encoder_validates_pixel_format(self):
+        """Accept 12-bit 4:2:2 but reject 4:2:0 in the JPEG XS encoder settings."""
+        schema, uri, store = self.schemas.plugin_schema(ROOT / "plugins" / "jpegxs-encoder")
+        settings = {"video_mode": "source", "pixel_format": "I422_12LE", "jpegxs": {"bits_per_pixel": 3.75},
+                    "audio_pairs": [{"enabled": True, "source_pair": 1, "codec": "aac-mpeg4", "mode": "stereo"}]}
         self.schemas.validate_schema(schema, uri, store, settings)
-        jpegxs = dict(settings, video_codec="jpegxs", pixel_format="I422_12LE", jpegxs={"bits_per_pixel": 3.75})
-        self.schemas.validate_schema(schema, uri, store, jpegxs)
         with self.assertRaises(ConfigError):
-            self.schemas.validate_schema(schema, uri, store, dict(jpegxs, pixel_format="I420"))
-        with self.assertRaises(ConfigError) as failure:
-            self.schemas.validate_schema(schema, uri, store, dict(settings, video_codec="h265"))
-        self.assertTrue(any(issue["path"] == "/video_codec" for issue in failure.exception.issues))
+            self.schemas.validate_schema(schema, uri, store, dict(settings, pixel_format="I420"))
 
-    def test_srt_output_jpegxs_mux_uses_frame_rate_and_source_caps(self):
+    def test_jpegxs_mux_uses_frame_rate_and_source_caps(self):
         """Budget two interlaced fields as one frame and defer source-mode validation until caps arrive."""
         mux_bitrate = mpegts_mux.mux_bitrate
         settings = {"video_codec": "jpegxs", "video_mode": "1080i50", "mux_rate_mode": "auto",
@@ -632,40 +648,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(WorkerDiagnostic, "171300"):
             mux_bitrate(settings, video)
 
-    async def test_srt_output_jpegxs_paces_ts_with_or_without_a_listener_peer(self):
-        """Keep PCR pacing active while JPEG XS peers disconnect and reconnect."""
-        worker_class = load_worker(ROOT, "srt-output")
-        plugin = sys.modules[worker_class.__module__]
-        for codec in ("h264", "jpegxs"):
-            with self.subTest(codec=codec):
-                worker = worker_class(self.context)
-                worker.Gst = Mock()
-                worker.settings = {"mode": "listener", "address": "127.0.0.1", "port": 15008, "video_codec": codec}
-                worker.metrics = {}
-                worker.link_mux_branch = Mock()
-                names = ("srtsink", "mpegtsmux", "queue", "tsparse", "clocksync", "appsrc")
-                elements = {name: Mock(name=name) for name in names}
-
-                def make_element(_gst, name, **properties):
-                    """Record the factory call and return the corresponding inert element."""
-                    return elements[name]
-
-                with (patch.object(plugin, "make", side_effect=make_element) as make,
-                      patch.object(plugin, "build_video", return_value=[]), patch.object(plugin, "queue"),
-                      patch.object(plugin, "add_audio"), patch.object(plugin, "link_chain") as link):
-                    worker.build_pipeline({"caps": "video/x-raw"}, [])
-
-                options = {call.args[1]: call.kwargs for call in make.call_args_list}
-                jpegxs = codec == "jpegxs"
-                self.assertEqual(options["srtsink"]["wait_for_connection"], not jpegxs)
-                self.assertEqual(options["tsparse"]["set_timestamps"], jpegxs)
-                if jpegxs:
-                    self.assertTrue(options["clocksync"]["sync_to_first"])
-                    self.assertEqual(link.call_args.args[-3:], (elements["tsparse"], elements["clocksync"], elements["srtsink"]))
-                else:
-                    self.assertNotIn("clocksync", options)
-
-    def test_srt_output_keyframe_seconds_follow_output_frame_rate(self):
+    def test_encoder_keyframe_seconds_follow_output_frame_rate(self):
         """Use frame rate rather than field rate and keep existing frame-count settings."""
         video = mpegts_video
         for mode, expected in (("1080p50", 50), ("1080i50", 25), ("1080i5994", 30), ("1080p2398", 24)):
@@ -718,15 +701,15 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         wakeup.wait.assert_awaited_once()
         check_bus.assert_called_once_with(worker.Gst, worker.pipeline)
 
-    async def test_srt_output_retries_full_appsrc_until_the_frame_expires(self):
+    async def test_encoder_retries_full_appsrc_until_the_frame_expires(self):
         """Send after transient queue pressure and count a drop only after the deadline."""
-        worker_class = load_worker(ROOT, "srt-output")
+        worker_class = load_worker(ROOT, "x264-encoder")
         first_frame = MediaFrame(b"video", pts=0, duration=20_000_000)
         cases = ((420_000_000, 0, False), (500_000_000, 4, True), (810_000_000, 4, True))
         for now, queue_level, expires in cases:
             with self.subTest(now=now):
                 worker = worker_class(self.context)
-                worker.Gst = SimpleNamespace(CLOCK_TIME_NONE=-1)
+                worker.Gst = SimpleNamespace(CLOCK_TIME_NONE=-1, SECOND=1_000_000_000)
                 clock = Mock()
                 clock.get_time.side_effect = [400_000_001, now + 1, EOFError]
                 worker.pipeline = Mock()
@@ -734,22 +717,23 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 worker.pipeline.get_base_time.return_value = 1
                 worker.reader = Mock()
                 worker.reader.read.return_value = None
-                worker.send_progress = Mock(return_value=(0, False))
-                worker.update_send_status = AsyncMock(return_value=None)
+                worker.last_output = asyncio.get_running_loop().time()
+                worker.drain_mux = AsyncMock(return_value=False)
+                wakeup = SimpleNamespace(ready=Mock(), wait=AsyncMock())
                 worker.push = Mock(side_effect=EOFError)
-                worker.metrics = dict.fromkeys(("late_drops", "srt_backpressure_drops",
-                                                "srt_video_backpressure_drops"), 0)
+                worker.metrics = dict.fromkeys(("late_drops", "encoder_backpressure_drops",
+                                                "encoder_video_backpressure_drops"), 0)
                 app = Mock()
                 app.get_property.side_effect = (4, 4, queue_level, 4)
                 with patch.object(mpegts_encoder, "check_bus"), self.assertRaises(EOFError):
-                    await worker.feed("video", app, {}, first_frame)
+                    await worker.feed("video", app, {}, first_frame, wakeup=wakeup)
                 if expires:
                     worker.push.assert_not_called()
                 else:
                     worker.push.assert_called_once_with(
                         [(app,)], MediaFrame(b"video", 0, 20_000_000, flags=DISCONT), 0, 500_000_000, video=True)
-                self.assertEqual(worker.metrics["srt_backpressure_drops"], int(expires))
-                self.assertEqual(worker.metrics["srt_video_backpressure_drops"], int(expires))
+                self.assertEqual(worker.metrics["encoder_backpressure_drops"], int(expires))
+                self.assertEqual(worker.metrics["encoder_video_backpressure_drops"], int(expires))
                 self.assertEqual(worker.metrics["late_drops"], 0)
 
     def test_srt_ts_output_requires_an_encoder_edge(self):
