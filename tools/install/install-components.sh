@@ -297,13 +297,14 @@ try:
     Gst.init(None)
     print("OK GStreamer:", Gst.version_string(), flush=True)
 
-    stage = "load GstWebRTC 1.0 typelib"
+    stage = "load GstSdp and GstWebRTC 1.0 typelibs"
+    gi.require_version("GstSdp", "1.0")
     gi.require_version("GstWebRTC", "1.0")
-    from gi.repository import GstWebRTC
+    from gi.repository import GstSdp, GstWebRTC
 
     stage = "resolve GstWebRTC session description type"
-    GstWebRTC.WebRTCSessionDescription
-    print("OK Python GI / Gst / GstWebRTC", flush=True)
+    assert GstSdp.SDPMessage and GstWebRTC.WebRTCSessionDescription
+    print("OK Python GI / Gst / GstSdp / GstWebRTC", flush=True)
 except Exception:
     print("FAILED stage:", stage, file=sys.stderr, flush=True)
     traceback.print_exc()

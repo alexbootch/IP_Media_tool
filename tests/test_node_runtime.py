@@ -109,6 +109,42 @@ class ShmWakeupTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(reader.read().data, b"picture")
 
 
+class WebRtcOutputTests(unittest.IsolatedAsyncioTestCase):
+    async def test_viewer_lease_is_scoped_to_the_authenticated_session(self):
+        """A separate login cannot renew or close an existing viewer transport."""
+        worker = load_worker(ROOT, "webrtc-output")(Mock())
+        worker.context.status_snapshot.return_value = {"state": "running"}
+        worker.pipeline = Mock()
+        peer = SimpleNamespace(owner="first-session", closed=False, close=Mock())
+        worker.peers = {"peer": peer}
+        worker.renew_peer = Mock()
+        request = {"peer_id": "peer", "owner": "another-session"}
+        for operation in ("answer", "keepalive", "close"):
+            result = await worker.signal({**request, "operation": operation})
+            self.assertEqual(result["status"], 404)
+        worker.renew_peer.assert_not_called()
+        peer.close.assert_not_called()
+        request["owner"] = peer.owner
+        self.assertEqual((await worker.signal({**request, "operation": "keepalive"}))["status"], 200)
+        worker.renew_peer.assert_called_once_with("peer", peer)
+        self.assertEqual((await worker.signal({**request, "operation": "close"}))["status"], 200)
+        peer.close.assert_called_once()
+        self.assertFalse(worker.peers)
+
+    def test_webrtc_output_registers_as_shm_consumer_without_a_configured_port(self):
+        """Require a raw A/V connection and reject a manually specified TCP or UDP port."""
+        schemas = SchemaRegistry(ROOT / "schemas" / "v1")
+        modules = ModuleRegistry(ROOT / "plugins", schemas)
+        modules.scan()
+        module = modules.get("webrtc-output")
+        self.assertEqual(module["ports"]["in"]["contract_type"], "raw_av")
+        self.assertTrue(module["ports"]["in"]["required"])
+        schema, uri, store = (module[name] for name in ("schema", "uri", "store"))
+        schemas.validate_schema(schema, uri, store, {"video_bitrate_kbps": 4000, "max_viewers": 8})
+        with self.assertRaises(ConfigError):
+            schemas.validate_schema(schema, uri, store, {"port": 8081})
+
+
 def node_config():
     """Return inert config data; this fixture is never registered as a real plugin."""
     return {"schema_version": 1, "id": NODE_ID, "type": "fixture-input", "revision": 1, "settings_version": 1, "name": "Fixture", "enabled": True, "position": {"x": 0, "y": 0}, "settings": {}, "connections": {}, "secret_refs": {}}

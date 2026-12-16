@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Трансляція WebRTC · IP Media Tool</title>
+  <link rel="stylesheet" href="/assets/styles.css">
+  <link rel="stylesheet" href="/assets/webrtc-player.css">
+  <script type="module" src="/assets/webrtc-player.js"></script>
+</head>
+<body>
+  <main class="webrtc-player">
+    <header>
+      <a class="brand" href="/app"><span class="brand-mark" aria-hidden="true">↗</span><span>IP MEDIA<span class="brand-light"> TOOL</span></span></a>
+      <h1 id="stream-name">Трансляція WebRTC</h1>
+      <p id="connection-status" class="muted" role="status">Підключення…</p>
+    </header>
+    <video id="stream" controls autoplay playsinline muted aria-label="Відеопотік WebRTC"></video>
+  </main>
+</body>
+</html>

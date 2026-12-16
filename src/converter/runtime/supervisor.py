@@ -22,7 +22,7 @@ from converter.node_sdk.worker import TRANSITIONS, utc_now
 from converter.node_sdk.media import validate_contract
 from converter.runtime.diagnostics import exception_details
 from converter.runtime.node_logs import FORMATTER, NodeLogs, node_log_record, preview_line
-from converter.runtime.protocol import MAX_STATUS, PREVIEW_NODE_TYPES, encode_frame, envelope, read_frame, write_frame
+from converter.runtime.protocol import MAX_STATUS, PREVIEW_NODE_TYPES, encode_frame, envelope, read_frame, webrtc_socket, write_frame
 
 
 RETRY_LIMIT = 3
@@ -281,6 +281,12 @@ class Supervisor:
             return {"workers": workers, "next_offset": offset + 16 if offset + 16 < len(keys) else None, "application_revision": self.root.name, "autostart": False}
         if operation == "status":
             return self.snapshot(arguments["node_id"], include_session=True)
+        if operation == "webrtc_source":
+            entry = self.entries.get(canonical_id(arguments["node_id"]))
+            if (entry is None or entry.config["type"] != "webrtc-output" or not entry.desired_running
+                    or entry.status["state"] != "running"):
+                return {"socket": None}
+            return {"socket": str(webrtc_socket(self.media_root, entry.instance_id))}
         if operation == "preview_source":
             node_id = canonical_id(arguments["node_id"])
             entry = self.entries.get(node_id)

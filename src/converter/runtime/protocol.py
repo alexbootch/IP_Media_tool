@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from pathlib import Path
 import socket
 import struct
 
@@ -12,6 +13,11 @@ MAX_FRAME = 65536
 MAX_STATUS = 48 * 1024
 IO_TIMEOUT = 5
 PREVIEW_NODE_TYPES = frozenset({"sdi-input", "ndi-input", "srt-input", "udp-ts-input"})
+
+
+def webrtc_socket(media_root, instance_id):
+    """Address the private signalling socket within the worker's runtime directory."""
+    return Path(media_root) / instance_id / "webrtc.sock"
 
 
 def encode_frame(value):

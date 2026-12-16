@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "WebRTC Output settings v1",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "video_bitrate_kbps": { "type": "integer", "minimum": 250, "maximum": 25000, "default": 4000 },
+    "max_viewers": { "type": "integer", "minimum": 1, "maximum": 16, "default": 8 }
+  }
+}

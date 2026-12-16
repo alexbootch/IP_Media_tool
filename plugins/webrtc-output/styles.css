@@ -1,0 +1,14 @@
+[data-node-type="webrtc-output"] .node-webrtc-output__fields,
+[data-node-type="webrtc-output"] .node-webrtc-output__watch {
+  display: grid;
+  gap: 0.5rem;
+}
+
+[data-node-type="webrtc-output"] .node-webrtc-output__watch {
+  padding: 0.5rem 0.75rem;
+}
+
+[data-node-type="webrtc-output"] .node-webrtc-output__watch input {
+  min-width: 0;
+  width: 100%;
+}

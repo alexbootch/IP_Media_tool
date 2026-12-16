@@ -61,9 +61,9 @@ import sys
 
 import gi
 
-for namespace in ("Gst", "GstVideo", "GstWebRTC"):
+for namespace in ("Gst", "GstVideo", "GstSdp", "GstWebRTC"):
     gi.require_version(namespace, "1.0")
-from gi.repository import Gst, GstVideo, GstWebRTC
+from gi.repository import Gst, GstSdp, GstVideo, GstWebRTC
 from gi.overrides import Gst as overrides
 from gi.overrides import _gi_gst as bindings
 
@@ -71,7 +71,7 @@ Gst.init(None)
 assert Gst.version_string() == f"GStreamer {sys.argv[2]}"
 assert Path(overrides.__file__).resolve().is_relative_to(sys.argv[1])
 assert Path(bindings.__file__).resolve().is_relative_to(sys.argv[1])
-assert GstVideo.VideoInfo and GstWebRTC.WebRTCSessionDescription
+assert GstVideo.VideoInfo and GstSdp.SDPMessage and GstWebRTC.WebRTCSessionDescription
 print(f"Python GI: {Gst.version_string()} ({overrides.__file__})")
 PY
     fi

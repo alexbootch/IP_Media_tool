@@ -42,7 +42,7 @@ def play(Gst, pipeline):
         raise WorkerDiagnostic("pipeline_error", "GStreamer could not switch the media pipeline to PLAYING.")
 
 
-def check_bus(Gst, pipeline, *, allow_eos=False):
+def check_bus(Gst, pipeline, *, allow_eos=False, handle_error=None):
     """Handle latency and errors, optionally returning true at EOS for a reconnecting source."""
     mask = Gst.MessageType.ERROR | Gst.MessageType.EOS | Gst.MessageType.LATENCY
     bus = pipeline.get_bus()
@@ -50,6 +50,8 @@ def check_bus(Gst, pipeline, *, allow_eos=False):
         if message.type == Gst.MessageType.LATENCY:
             pipeline.recalculate_latency()
         elif message.type == Gst.MessageType.ERROR:
+            if handle_error is not None and handle_error(message.src):
+                continue
             error, debug = message.parse_error()
             source = message.src
             factory = source.get_factory() if isinstance(source, Gst.Element) else None

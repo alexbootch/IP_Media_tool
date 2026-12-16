@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "type": "webrtc-output",
+  "version": "1.0.0",
+  "sdk_version": 1,
+  "settings_version": 1,
+  "name": "WebRTC Output",
+  "kind": "output",
+  "worker": { "path": "worker.py", "class_name": "Worker" },
+  "ui": { "path": "ui.js", "stylesheet": "styles.css" },
+  "config_schema": "config.schema.json",
+  "ports": [
+    { "id": "in", "name": "Джерело A/V", "direction": "input", "contract_type": "raw_av", "required": true }
+  ],
+  "requirements": {
+    "gstreamer_factories": [
+      "appsrc", "videoconvert", "deinterlace", "capsfilter", "x264enc", "h264parse",
+      "audioconvert", "audioresample", "opusenc", "tee", "queue",
+      "rtph264pay", "rtpopuspay", "webrtcbin", "nicesrc", "nicesink"
+    ],
+    "capabilities": []
+  }
+}

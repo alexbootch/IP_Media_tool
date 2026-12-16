@@ -2,6 +2,7 @@
 
 from contextlib import asynccontextmanager
 import asyncio
+import hashlib
 import hmac
 import os
 from pathlib import Path
@@ -22,7 +23,7 @@ from converter.config.modules import ModuleRegistry
 from converter.config.store import NodeConfigStore
 from converter.ndi.discovery import discover_sources
 from converter.runtime.client import RuntimeClient
-from converter.runtime.protocol import PREVIEW_NODE_TYPES
+from converter.runtime.protocol import PREVIEW_NODE_TYPES, read_frame, write_frame
 from converter.control.preview import BOUNDARY, PreviewPool
 from converter.control.update import UpdateError, request_update, update_status
 
@@ -301,6 +302,39 @@ def worker_logs(node_id: str, actor=Depends(node_editor)):
     return RUNTIME.call("logs", node_id=node_id)
 
 
+class WebRtcRequest(BaseModel):
+    """Describe one bounded operation on an authenticated player session."""
+
+    operation: Literal["offer", "answer", "keepalive", "close"]
+    peer_id: str | None = Field(default=None, pattern="^[0-9a-f]{32}$")
+    sdp: str | None = Field(default=None, min_length=1, max_length=12000)
+
+
+@app.post("/api/nodes/{node_id}/webrtc")
+async def webrtc_signalling(node_id: str, body: WebRtcRequest, current=Depends(identity)):
+    """Exchange SDP and renew a viewer lease over the existing authenticated web port."""
+    canonical_id(node_id)
+    if (body.operation != "offer" and body.peer_id is None) or (body.operation == "answer") != (body.sdp is not None):
+        raise HTTPException(400, "Некоректний запит WebRTC.")
+    route = await run_in_threadpool(RUNTIME.call, "webrtc_source", node_id=node_id)
+    if route["socket"] is None:
+        raise HTTPException(409, "Нода WebRTC очікує сигнал або зупинена.")
+    try:
+        async with asyncio.timeout(12):
+            reader, writer = await asyncio.open_unix_connection(route["socket"])
+            try:
+                await write_frame(writer, {**body.dict(), "owner": hashlib.sha256(current[1].encode()).hexdigest()})
+                result = await read_frame(reader, timeout=10)
+            finally:
+                writer.close()
+    except (OSError, EOFError, TimeoutError):
+        raise HTTPException(503, "Сигналізація WebRTC тимчасово недоступна.") from None
+    status = result.get("status", 500)
+    if status != 200:
+        raise HTTPException(status, result.get("detail", "Не вдалося встановити WebRTC-з’єднання."))
+    return result
+
+
 @app.get("/api/nodes/{node_id}/preview.mjpg")
 async def node_preview(node_id: str, request: Request, viewer: PreviewViewerId, current=Depends(identity)):
     """Stream an authenticated input preview as multipart in-memory JPEG frames."""
@@ -463,6 +497,19 @@ def workspace(request: Request):
     except AccessError:
         return RedirectResponse("/login", status_code=303)
     return FileResponse(WEB / "app.html")
+
+
+@app.get("/watch/{node_id}")
+def webrtc_player(node_id: str, request: Request):
+    """Serve the stable player link only for a configured WebRTC output."""
+    canonical_id(node_id)
+    try:
+        STORE.identity(request.cookies.get(COOKIE))
+    except AccessError:
+        return RedirectResponse(f"/login?next=/watch/{node_id}", status_code=303)
+    if NODES.get(node_id)["type"] != "webrtc-output":
+        raise HTTPException(404, "Ноду WebRTC не знайдено.")
+    return FileResponse(WEB / "watch.html")
 
 
 app.mount("/assets", StaticFiles(directory=WEB / "assets"), name="assets")
