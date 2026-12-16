@@ -1,14 +1,17 @@
 """Play one raw A/V contract as SDI picture and embedded PCM on DeckLink."""
 
 import asyncio
+from contextlib import ExitStack
 from dataclasses import replace
 from fractions import Fraction
 import re
 
 from converter.node_sdk import DISCONT, NodeWorker, WorkerDiagnostic
+from converter.node_sdk.capture_wakeup import CaptureWakeup
 from converter.node_sdk.gst_pipeline import check_bus, decklink_id, link_chain, make, play, set_enum
 from converter.node_sdk.gst_shm import describe_caps, gst, to_gst_buffer, video_flag_map
 from converter.node_sdk.pcm import PCM_BYTES, pad_pcm
+from converter.node_sdk.shm_wakeup import ShmWakeup
 
 
 PIXEL_FORMATS = {"UYVY": "8bit-yuv", "v210": "10bit-yuv"}
@@ -240,8 +243,6 @@ class Worker(NodeWorker):
         self.metrics.update(audio_input_channels=input_channels, audio_output_channels=capacity)
         self.sink_pads = tuple(sink.get_static_pad("sink") for sink in (video_sink, audio_sink))
         self.sink_caps_dirty = True
-        for pad in self.sink_pads:
-            pad.connect("notify::caps", self.on_sink_caps)
         # The sink opens this port in READY and provides the clock shared by its video and audio outputs.
         if self.pipeline.set_state(Gst.State.READY) == Gst.StateChangeReturn.FAILURE:
             check_bus(Gst, self.pipeline)
@@ -253,9 +254,15 @@ class Worker(NodeWorker):
         play(Gst, self.pipeline)
         return sources
 
-    def on_sink_caps(self, _pad, _property):
+    def on_sink_caps(self, _pad, _property, wakeup):
         """Tell the playout loop to refresh cached caps after the pad changes."""
         self.sink_caps_dirty = True
+        wakeup.notify()
+
+    def on_source_buffer(self, _pad, _info, wakeup):
+        """Wake playout when appsrc dequeues a buffer and frees space."""
+        wakeup.notify()
+        return self.Gst.PadProbeReturn.OK
 
     def running_time(self):
         """Read running time, including the zero base time of a stopped DeckLink clock."""
@@ -269,9 +276,28 @@ class Worker(NodeWorker):
         return max(0, now - base)
 
     async def consume(self, contract):
-        """Read all endpoints fairly with one play-out epoch for their relative PTS."""
-        Gst = self.Gst
+        """Manage the wakeup sources for one SDI output generation."""
         sources = self.build_pipeline(contract)
+        wakeup = CaptureWakeup(self.Gst)
+        with ExitStack() as cleanup:
+            try:
+                shm_wakeup = ShmWakeup(self.reader.rings.values(), wakeup.ready.set)
+            except OSError as error:
+                raise WorkerDiagnostic("transport_error", f"Cannot watch SDI input rings for commits: {error.strerror}.") from error
+            cleanup.callback(shm_wakeup.close)
+            wakeup.watch_bus(self.pipeline)
+            cleanup.callback(wakeup.unwatch_bus, self.pipeline)
+            for pad in self.sink_pads:
+                cleanup.callback(pad.disconnect, pad.connect("notify::caps", self.on_sink_caps, wakeup))
+            for _, app, _ in sources.values():
+                pad = app.get_static_pad("src")
+                probe = pad.add_probe(self.Gst.PadProbeType.BUFFER, self.on_source_buffer, wakeup)
+                cleanup.callback(pad.remove_probe, probe)
+            await self.playout(sources, wakeup)
+
+    async def playout(self, sources, wakeup):
+        """Read all endpoints fairly using one epoch, with wakeups at the next useful deadlines."""
+        Gst = self.Gst
         pending, last_pts, submitted = {}, {}, {}
         discontinuous = set(sources)
         origin = anchor = None
@@ -279,12 +305,17 @@ class Worker(NodeWorker):
         loop = asyncio.get_running_loop()
         anchored_at = loop.time()
         deadline = anchored_at + 5
+        clock_check_at = None
+        picture_period = float(1 / mode_rate(self.settings["mode"]))
+        feed_ahead = self.preroll + 75 * Gst.MSECOND
         video_caps = audio_caps = None
         announced = False
         while True:
             check_bus(Gst, self.pipeline)
             now = self.running_time()
             wall_time = loop.time()
+            next_frame = None
+            refill = False
             for kind, (endpoint, app, maximum) in sources.items():
                 if kind not in pending and app.get_property("current-level-buffers") < maximum:
                     frame = self.reader.read(endpoint, newest=kind not in submitted)
@@ -298,6 +329,7 @@ class Worker(NodeWorker):
                 if max(frame.pts for frame in pending.values()) - minimum > MAX_START_SKEW:
                     pending.pop(first)
                     self.metrics["startup_drops"] += 1
+                    refill = True
                 else:
                     origin, anchor = minimum, now + self.preroll
                     anchored_at = wall_time
@@ -309,9 +341,13 @@ class Worker(NodeWorker):
                 for kind, frame in list(pending.items()):
                     # Pull history at line rate once caught up, without queuing far-future frames.
                     scheduled = anchor + frame.pts - origin
-                    if scheduled > feed_time + self.preroll + 75 * Gst.MSECOND:
+                    due_in = scheduled - feed_time - feed_ahead
+                    if due_in > 0:
+                        due = wall_time + due_in / Gst.SECOND
+                        next_frame = due if next_frame is None else min(next_frame, due)
                         continue
                     pending.pop(kind)
+                    refill = True
                     if frame.pts < origin or frame.pts <= last_pts.get(kind, -1):
                         self.metrics["timestamp_drops"] += 1
                         discontinuous.add(kind)
@@ -333,16 +369,30 @@ class Worker(NodeWorker):
                 self.sink_caps_dirty = False
                 video_caps, audio_caps = (pad.get_current_caps() for pad in self.sink_pads)
             ready = clock_started and len(submitted) == len(sources) and video_caps is not None and audio_caps is not None
-            if ready and (caps_changed or not announced):
-                self.metrics.update(video_caps=video_caps.to_string(), audio_caps=audio_caps.to_string())
-                if not announced:
-                    await self.context.set_state("running")
-                    announced = True
-            elif not ready and loop.time() > deadline:
-                raise WorkerDiagnostic("timeout", "SDI playback did not start its clock and negotiate audio and video.")
-            elif ready and loop.time() - min(submitted.values()) > 2:
-                raise WorkerDiagnostic("timeout", "SDI playback could not maintain its shared A/V timeline.")
-            await asyncio.sleep(0.002)
+            if ready:
+                if caps_changed or not announced:
+                    self.metrics.update(video_caps=video_caps.to_string(), audio_caps=audio_caps.to_string())
+                    if not announced:
+                        await self.context.set_state("running")
+                        announced = True
+                watchdog = min(submitted.values()) + 2
+                if loop.time() >= watchdog:
+                    raise WorkerDiagnostic("timeout", "SDI playback could not maintain its shared A/V timeline.")
+            else:
+                watchdog = deadline
+                if loop.time() >= watchdog:
+                    raise WorkerDiagnostic("timeout", "SDI playback did not start its clock and negotiate audio and video.")
+            deadlines = [watchdog]
+            if next_frame is not None:
+                deadlines.append(next_frame)
+            if submitted and not clock_started:
+                # The hardware clock can start after appsrc has already signalled its dequeue.
+                if clock_check_at is None or clock_check_at <= wall_time:
+                    clock_check_at = wall_time + picture_period
+                deadlines.append(clock_check_at)
+            if refill:
+                wakeup.ready.set()
+            await wakeup.wait(min(deadlines))
 
     def push(self, kind, app, frame, origin, anchor):
         """Pad PCM when needed and submit the sample on the shared A/V timeline."""

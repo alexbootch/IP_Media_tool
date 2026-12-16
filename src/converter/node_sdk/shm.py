@@ -313,14 +313,14 @@ class Ring:
                 entry = SEQUENCE.pack((sequence << SLOT_INDEX_BITS) | self.slot_map[logical])
                 if os.pwrite(self.fd, entry, self._index_offset(logical)) != SEQUENCE.size:
                     raise ConfigError("transport_error", "Incomplete SHM index commit.")
-            # Readers fetch the committed sequence with pread, independently of slot copies.
-            if os.pwrite(self.fd, SEQUENCE.pack(sequence), SEQUENCE_OFFSET) != SEQUENCE.size:
-                raise ConfigError("transport_error", "Incomplete SHM sequence commit.")
-            self.cursor = sequence
-            self.dropped = 0
-            return True
         finally:
             self._lock_slot(offset, fcntl.F_UNLCK)
+        # Publish after unlocking so a reader woken by the header write can take the slot.
+        if os.pwrite(self.fd, SEQUENCE.pack(sequence), SEQUENCE_OFFSET) != SEQUENCE.size:
+            raise ConfigError("transport_error", "Incomplete SHM sequence commit.")
+        self.cursor = sequence
+        self.dropped = 0
+        return True
 
     def read(self, *, newest=False, wrap=None):
         """Return the next retained sample, lending reserved slots when requested."""

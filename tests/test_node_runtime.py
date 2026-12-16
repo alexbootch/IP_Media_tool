@@ -22,6 +22,7 @@ from converter.node_sdk.runner import load_worker
 from converter.node_sdk.shm import (
     DISCONT, RESERVED_RING_ABI, RESERVED_RING_VERSION, RING_ABI, RING_VERSION, MediaFrame, PlanarRows, Ring,
 )
+from converter.node_sdk.shm_wakeup import ShmWakeup
 from converter.node_sdk.srt_transport import socket_buffer_query
 from converter.node_sdk.worker import WorkerContext, WorkerDiagnostic
 from converter.runtime.protocol import MAX_FRAME, encode_frame
@@ -64,6 +65,26 @@ class PreviewLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 await first.aclose()
                 await last.aclose()
                 await pool.close()
+
+
+class ShmWakeupTests(unittest.IsolatedAsyncioTestCase):
+    async def test_shm_commit_wakes_the_reader_of_both_ring_types(self):
+        """Wake on a single publication, then read it without another write or a retry."""
+        from contextlib import closing
+
+        for reserved in (False, True):
+            with self.subTest(reserved=reserved), TemporaryDirectory() as directory:
+                path = Path(directory) / "video.ring"
+                with (
+                    closing(Ring(path, 2, 16, create=True, reserved=reserved)) as writer,
+                    closing(Ring(path, 2, 16, reserved=reserved)) as reader,
+                ):
+                    ready = asyncio.Event()
+                    with closing(ShmWakeup((reader,), ready.set)):
+                        self.assertIsNone(reader.read())
+                        self.assertTrue(await asyncio.to_thread(writer.write, MediaFrame(b"picture", 100, 20)))
+                        await asyncio.wait_for(ready.wait(), 1)
+                        self.assertEqual(reader.read().data, b"picture")
 
 
 def node_config():
@@ -141,6 +162,35 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         await self.context.set_state("starting")
         with self.assertRaises(ConfigError):
             await self.context.set_state("running")
+
+    async def test_sdi_output_waits_for_the_next_frame_feed_deadline(self):
+        """Keep an early frame pending and arm its existing play-ahead threshold."""
+        worker = load_worker(ROOT, "sdi-output")(SimpleNamespace(set_state=AsyncMock()))
+        worker.Gst = SimpleNamespace(SECOND=1_000_000_000, MSECOND=1_000_000)
+        worker.settings = {"mode": "1080p50"}
+        worker.preroll = 40_000_000
+        worker.metrics = {"startup_drops": 0, "shm_skipped": 0}
+        worker.pipeline = Mock()
+        worker.sink_pads = [Mock(), Mock()]
+        worker.sink_caps_dirty = True
+        worker.running_time = Mock(side_effect=[0, 10_000_000])
+        worker.push = Mock()
+        worker.reader = Mock()
+        worker.reader.read.side_effect = [MediaFrame(b"a", 0, 20_000_000),
+                                          MediaFrame(b"b", 200_000_000, 20_000_000)]
+        wakeup = SimpleNamespace(ready=Mock(), wait=AsyncMock(side_effect=[None, asyncio.CancelledError()]))
+        app = Mock()
+        app.get_property.return_value = 0
+        loop = asyncio.get_running_loop()
+        before = loop.time()
+        plugin = sys.modules[type(worker).__module__]
+        with patch.object(plugin, "check_bus"), self.assertRaises(asyncio.CancelledError):
+            await worker.playout({"video": ("video", app, 8)}, wakeup)
+        worker.push.assert_called_once()
+        self.assertEqual(worker.push.call_args.args[4], worker.preroll)
+        feed_at = wakeup.wait.await_args.args[0]
+        self.assertGreaterEqual(feed_at, before + 0.115)
+        self.assertLessEqual(feed_at, loop.time() + 0.115)
 
     def test_sdi_output_selects_smallest_supported_pcm_bank(self):
         """Choose the smallest hardware bank for a single or grouped PCM stream."""
