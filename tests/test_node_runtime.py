@@ -675,6 +675,37 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(video.key_interval_frames({"gop_seconds": 0.02}, 25, 1), 1)
         self.assertEqual(video.key_interval_frames({"gop_frames": 50}, 25, 1), 50)
 
+    async def test_nvenc_waits_for_queue_space_and_the_next_frame_deadline(self):
+        """Wait on a full queue without spinning and preserve the existing push-ahead window."""
+        for node_type in ("nvh264-encoder", "nvh265-encoder"):
+            with self.subTest(node_type=node_type):
+                worker = load_worker(ROOT, node_type)(self.context)
+                worker.Gst = SimpleNamespace(SECOND=1_000_000_000, CLOCK_TIME_NONE=-1)
+                worker.pipeline = Mock()
+                worker.pipeline.get_base_time.return_value = 1
+                worker.pipeline.get_clock.return_value.get_time.side_effect = [400_000_001, 420_000_001, 430_000_001]
+                worker.reader = Mock()
+                worker.reader.read.return_value = MediaFrame(b"next", 200_000_000, 20_000_000)
+                worker.metrics = {"shm_skipped": 0}
+                worker.push = Mock()
+                worker.drain_mux = AsyncMock(return_value=False)
+                app = Mock()
+                app.get_property.side_effect = [4, 4, 0, 4]
+                wakeup = SimpleNamespace(ready=Mock(), wait=AsyncMock(side_effect=[None, None, asyncio.CancelledError()]))
+                first_frame = MediaFrame(b"first", 0, 20_000_000)
+                loop = asyncio.get_running_loop()
+                before = worker.last_output = loop.time()
+                with patch.object(mpegts_encoder, "check_bus"), self.assertRaises(asyncio.CancelledError):
+                    await worker.feed("video", app, {}, first_frame, wakeup=wakeup)
+                after = loop.time()
+                worker.push.assert_called_once()
+                wakeup.ready.set.assert_called_once()
+                retry_at, _, feed_at = (item.args[0] for item in wakeup.wait.await_args_list)
+                self.assertGreaterEqual(retry_at, before + 0.1)
+                self.assertLessEqual(retry_at, after + 0.1)
+                self.assertGreaterEqual(feed_at, before + 0.17)
+                self.assertLessEqual(feed_at, after + 0.17)
+
     async def test_srt_output_retries_full_appsrc_until_the_frame_expires(self):
         """Send after transient queue pressure and count a drop only after the deadline."""
         worker_class = load_worker(ROOT, "srt-output")

@@ -1,11 +1,13 @@
 """Encode raw A/V into a packet-aligned MPEG-TS SHM generation."""
 
 import asyncio
+from contextlib import ExitStack
 from dataclasses import replace
 from fractions import Fraction
 from time import monotonic_ns
 
 from converter.node_sdk import DISCONT, NodeWorker, WorkerDiagnostic
+from converter.node_sdk.capture_wakeup import CaptureWakeup
 from converter.node_sdk.gst_pipeline import check_bus, link_chain, make, play
 from converter.node_sdk.gst_shm import BorrowedVideo, gst, to_gst_buffer, video_flag_map, video_slot_wrapper
 from converter.node_sdk.mpegts_audio import add_audio, queue, select_pcm
@@ -13,6 +15,7 @@ from converter.node_sdk.mpegts_mux import mux_bitrate
 from converter.node_sdk.mpegts_video import JPEGXS_DEFAULT_BPP, build_video, output_dimensions, validate_jpegxs
 from converter.node_sdk.nvenc_video import device_factory
 from converter.node_sdk.shm import INTERLACED, TOP_FIELD_FIRST, MediaFrame
+from converter.node_sdk.shm_wakeup import ShmWakeup
 
 PUSH_AHEAD_NS = 100_000_000
 MAX_LATE_NS = 300_000_000
@@ -45,7 +48,7 @@ class RawAvPump:
         if pad is None or chain[-1].get_static_pad("src").link(pad) != self.Gst.PadLinkReturn.OK:
             raise WorkerDiagnostic("unsupported_format", f"Cannot attach MPEG-TS PID {pid} to the muxer.")
 
-    async def resolve_field_order(self, video, *, account_history=True):
+    async def resolve_field_order(self, video, *, account_history=True, wakeup=None):
         """Use the first interlaced SHM buffer's field flags if caps omit the order."""
         if video["interlace_mode"] != "interleaved" or video["field_order"] is not None:
             return video, None
@@ -55,7 +58,10 @@ class RawAvPump:
         while (frame := self.reader.read(video["endpoint_id"], newest=True)) is None:
             if loop.time() >= deadline:
                 raise WorkerDiagnostic("timeout", "The encoder did not receive the first video frame from SHM.")
-            await asyncio.sleep(0.01)
+            if wakeup is None:
+                await asyncio.sleep(0.01)
+            else:
+                await wakeup.wait(deadline)
         if frame.flags & INTERLACED:
             order = "top-field-first" if frame.flags & TOP_FIELD_FIRST else "bottom-field-first"
             caps = self.Gst.Caps.from_string(video["caps"])
@@ -65,7 +71,7 @@ class RawAvPump:
             self.metrics["shm_skipped"] += frame.skipped
         return video, frame
 
-    async def feed(self, video_endpoint, video_app, audio, first_frame):
+    async def feed(self, video_endpoint, video_app, audio, first_frame, *, wakeup=None):
         """Pace independent SHM streams using one timestamp offset for picture and sound."""
         Gst = self.Gst
         loop = asyncio.get_running_loop()
@@ -82,6 +88,9 @@ class RawAvPump:
             check_bus(Gst, self.pipeline)
             clock, base = self.pipeline.get_clock(), self.pipeline.get_base_time()
             now = max(0, clock.get_time() - base) if clock is not None and base not in (0, Gst.CLOCK_TIME_NONE) else None
+            wall_time = loop.time()
+            next_feed_at = float("inf")
+            refill = False
             for endpoint in sources:
                 if endpoint in pending:
                     continue
@@ -104,16 +113,20 @@ class RawAvPump:
                 if max(frame.pts for frame in pending.values()) - first_pts > MAX_LATE_NS:
                     del pending[earliest]
                     self.metrics["startup_drops"] += 1
+                    refill = True
                 else:
                     origin, anchor = first_pts, now + PUSH_AHEAD_NS
             if origin is not None and now is not None:
                 for endpoint, frame in list(pending.items()):
                     scheduled = anchor + frame.pts - origin
                     if scheduled > now + PUSH_AHEAD_NS:
+                        if wakeup is not None:
+                            next_feed_at = min(next_feed_at, wall_time + (scheduled - now - PUSH_AHEAD_NS) / Gst.SECOND)
                         continue
                     is_video = endpoint == video_endpoint
                     if frame.pts < origin or frame.pts <= last_pts.get(endpoint, -1):
                         del pending[endpoint]
+                        refill = True
                         waiting_for_queue.discard(endpoint)
                         self.metrics["timestamp_drops"] += 1
                         discontinuous.add(endpoint)
@@ -124,8 +137,11 @@ class RawAvPump:
                     if full and scheduled > now:
                         # Retry within the existing push-ahead interval without delaying playout.
                         waiting_for_queue.add(endpoint)
+                        if wakeup is not None:
+                            next_feed_at = min(next_feed_at, wall_time + (scheduled - now) / Gst.SECOND)
                         continue
                     del pending[endpoint]
+                    refill = True
                     if late or full:
                         if full or endpoint in waiting_for_queue:
                             self.metrics["srt_backpressure_drops"] += 1
@@ -142,12 +158,17 @@ class RawAvPump:
                     self.push(sources[endpoint], frame, origin, anchor, video=is_video)
                     last_pts[endpoint] = frame.pts
                     discontinuous.discard(endpoint)
-            stamp = loop.time()
-            if stamp - min(submitted.values()) > MEDIA_TIMEOUT:
+            input_deadline = min(submitted.values()) + MEDIA_TIMEOUT
+            if loop.time() >= input_deadline:
                 raise WorkerDiagnostic("timeout", "Timed input media from SHM stopped.")
             frame = None
-            await self.drain_mux()
-            await asyncio.sleep(0.002)
+            mux_backlog = await self.drain_mux()
+            if wakeup is None:
+                await asyncio.sleep(0.002)
+            else:
+                if refill or mux_backlog:
+                    wakeup.ready.set()
+                await wakeup.wait(min(next_feed_at, input_deadline, self.last_output + MEDIA_TIMEOUT))
 
     def push(self, destinations, frame, origin, anchor, *, video):
         """Copy each selected pair while preserving the original A/V timestamp relationship."""
@@ -232,9 +253,17 @@ class MpegTsEncoderWorker(RawAvPump, NodeWorker):
             raise WorkerDiagnostic("unsupported_format", "MPEG-TS encoding needs fixed-rate raw video.")
         Gst = self.Gst
         await self.context.set_state("waiting_signal")
+        cleanup = ExitStack()
         try:
+            wakeup = CaptureWakeup(Gst) if self.nvenc_factory else None
+            if wakeup is not None:
+                try:
+                    shm_wakeup = ShmWakeup(self.reader.rings.values(), wakeup.ready.set)
+                except OSError as error:
+                    raise WorkerDiagnostic("transport_error", f"Cannot watch NVENC input rings for commits: {error.strerror}.") from error
+                cleanup.callback(shm_wakeup.close)
             jpegxs = self.video_codec == "jpegxs"
-            video, first_frame = await self.resolve_field_order(contract["video"], account_history=not jpegxs)
+            video, first_frame = await self.resolve_field_order(contract["video"], account_history=not jpegxs, wakeup=wakeup)
             encoded = build_video(Gst, video, self.settings, nvenc_factory=self.nvenc_factory)
             target, minimum = mux_bitrate(self.settings, video)
             self.pipeline = Gst.Pipeline.new("mpegts-encoder")
@@ -244,11 +273,20 @@ class MpegTsEncoderWorker(RawAvPump, NodeWorker):
             mux = make(Gst, "mpegtsmux", alignment=alignment, bitrate=target * 1000)
             self.metrics.update(mpegts_bitrate_kbps=target, mpegts_minimum_kbps=minimum)
             self.sink = make(Gst, "appsink", sync=False, **{"async": False},
-                             max_buffers=32, wait_on_eos=False, enable_last_sample=False)
+                             max_buffers=32, wait_on_eos=False, enable_last_sample=False, emit_signals=wakeup is not None)
             link_chain(self.pipeline, mux, self.sink)
             app = self.make_source(Gst.Caps.from_string(video["caps"]), 4)
             self.link_mux_branch(mux, 256, [app, *encoded, queue(Gst)])
             tracks = add_audio(self, contract["audio"], mux)
+            if wakeup is not None:
+                wakeup.watch_bus(self.pipeline)
+                cleanup.callback(wakeup.unwatch_bus, self.pipeline)
+                cleanup.callback(self.sink.disconnect, self.sink.connect("new-sample", wakeup.on_sample))
+                audio_sources = [branch[0] for branches in tracks.values() for branch in branches]
+                for source in (app, *audio_sources):
+                    pad = source.get_static_pad("src")
+                    probe = pad.add_probe(Gst.PadProbeType.BUFFER, self.on_source_buffer, wakeup)
+                    cleanup.callback(pad.remove_probe, probe)
             self.last_output = asyncio.get_running_loop().time()
             play(Gst, self.pipeline)
             if jpegxs:
@@ -257,9 +295,17 @@ class MpegTsEncoderWorker(RawAvPump, NodeWorker):
                 # A field-order sample read before initialization is older than the live start.
                 first_frame = None
                 self.last_output = asyncio.get_running_loop().time()
-            await self.feed(video["endpoint_id"], app, tracks, first_frame)
+            await self.feed(video["endpoint_id"], app, tracks, first_frame, wakeup=wakeup)
         finally:
-            await self.release_pipeline()
+            try:
+                cleanup.close()
+            finally:
+                await self.release_pipeline()
+
+    def on_source_buffer(self, _pad, _info, wakeup):
+        """Wake the feeder when a video or audio appsrc dequeues a buffer."""
+        wakeup.notify()
+        return self.Gst.PadProbeReturn.OK
 
     async def wait_encoder_caps(self, sink):
         """Let SVT finish its synchronous CAPS initialization before submitting live frames."""
@@ -272,7 +318,7 @@ class MpegTsEncoderWorker(RawAvPump, NodeWorker):
             await asyncio.sleep(0.005)
 
     async def drain_mux(self):
-        """Publish complete TS blocks without waiting for the network or any reader."""
+        """Publish complete TS blocks and report when the drain budget was exhausted."""
         for _ in range(32):
             sample = self.sink.emit("try-pull-sample", 0)
             if sample is None:
@@ -297,8 +343,9 @@ class MpegTsEncoderWorker(RawAvPump, NodeWorker):
             if not self.generation.published:
                 await self.generation.publish()
                 await self.context.set_state("running")
-        if asyncio.get_running_loop().time() - self.last_output > MEDIA_TIMEOUT:
+        if asyncio.get_running_loop().time() >= self.last_output + MEDIA_TIMEOUT:
             raise WorkerDiagnostic("timeout", "The MPEG-TS muxer stopped producing packets.")
+        return sample is not None
 
     async def release_pipeline(self):
         """Withdraw TS before releasing the encoder pipeline."""
