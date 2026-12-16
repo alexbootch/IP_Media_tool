@@ -1,6 +1,7 @@
 """Publish one SHM A/V generation as an independently configured NDI source."""
 
 import asyncio
+from contextlib import ExitStack
 from dataclasses import replace
 import json
 import os
@@ -9,9 +10,11 @@ import tempfile
 
 from converter.ndi.discovery import send_config
 from converter.node_sdk import ConfigError, DISCONT, NodeWorker, WorkerDiagnostic
+from converter.node_sdk.capture_wakeup import CaptureWakeup
 from converter.node_sdk.gst_pipeline import check_bus, link_chain, make, play, set_enum
 from converter.node_sdk.gst_shm import BorrowedVideo, gst, to_gst_buffer, video_flag_map, video_slot_wrapper
 from converter.node_sdk.pcm import PCM_BYTES, pad_pcm
+from converter.node_sdk.shm_wakeup import ShmWakeup
 
 
 MAX_START_SKEW_NS = 250_000_000
@@ -180,10 +183,34 @@ class Worker(NodeWorker):
         if pad is None or chain[-1].get_static_pad("src").link(pad) != self.Gst.PadLinkReturn.OK:
             raise WorkerDiagnostic("unsupported_format", f"Cannot link the NDI {kind} branch to the sender.")
 
+    def on_source_buffer(self, _pad, _info, wakeup):
+        """Wake playout when appsrc dequeues a buffer and frees space."""
+        wakeup.notify()
+        return self.Gst.PadProbeReturn.OK
+
     async def consume(self, contract):
-        """Pace both streams on one output clock without waiting on a busy appsrc."""
-        Gst = self.Gst
+        """Watch SHM commits, bus messages and appsrc capacity for this generation."""
         sources = self.build_pipeline(contract)
+        rate = contract["video"]["framerate"]
+        picture_period = rate["fps_den"] / rate["fps_num"]
+        wakeup = CaptureWakeup(self.Gst)
+        with ExitStack() as cleanup:
+            try:
+                shm_wakeup = ShmWakeup(self.reader.rings.values(), wakeup.ready.set)
+            except OSError as error:
+                raise WorkerDiagnostic("transport_error", f"Cannot watch NDI input rings for commits: {error.strerror}.") from error
+            cleanup.callback(shm_wakeup.close)
+            wakeup.watch_bus(self.pipeline)
+            cleanup.callback(wakeup.unwatch_bus, self.pipeline)
+            for _, app, _ in sources.values():
+                pad = app.get_static_pad("src")
+                probe = pad.add_probe(self.Gst.PadProbeType.BUFFER, self.on_source_buffer, wakeup)
+                cleanup.callback(pad.remove_probe, probe)
+            await self.playout(sources, wakeup, picture_period)
+
+    async def playout(self, sources, wakeup, picture_period):
+        """Pace both streams on one output clock and wait until another frame can be fed."""
+        Gst = self.Gst
         loop = asyncio.get_running_loop()
         started = loop.time()
         submitted = dict.fromkeys(sources, started)
@@ -191,10 +218,14 @@ class Worker(NodeWorker):
         discontinuous = set(sources)
         origin = anchor = None
         ready = False
+        render_check_at = None
         while True:
             check_bus(Gst, self.pipeline)
             clock, base = self.pipeline.get_clock(), self.pipeline.get_base_time()
             now = max(0, clock.get_time() - base) if clock is not None and base not in (0, Gst.CLOCK_TIME_NONE) else None
+            wall_time = loop.time()
+            next_frame = None
+            refill = False
             for kind, (endpoint, app, maximum) in sources.items():
                 if kind not in pending and app.get_property("current-level-buffers") < maximum:
                     frame = self.reader.read(endpoint, newest=kind not in last_pts, wrap_video=self.wrap_video_slot)
@@ -209,14 +240,19 @@ class Worker(NodeWorker):
                 if max(frame.pts for frame in pending.values()) - earliest > MAX_START_SKEW_NS:
                     pending.pop(first)
                     self.metrics["startup_drops"] += 1
+                    refill = True
                 else:
                     origin, anchor = earliest, now + PUSH_AHEAD_NS
             if origin is not None and now is not None:
                 for kind, frame in list(pending.items()):
                     scheduled = anchor + frame.pts - origin
-                    if scheduled > now + PUSH_AHEAD_NS:
+                    due_in = scheduled - now - PUSH_AHEAD_NS
+                    if due_in > 0:
+                        due = wall_time + due_in / Gst.SECOND
+                        next_frame = due if next_frame is None else min(next_frame, due)
                         continue
                     del pending[kind]
+                    refill = True
                     if frame.pts < origin or frame.pts <= last_pts.get(kind, -1):
                         self.metrics["timestamp_drops"] += 1
                         discontinuous.add(kind)
@@ -228,6 +264,8 @@ class Worker(NodeWorker):
                     if kind in discontinuous:
                         frame = replace(frame, flags=frame.flags | DISCONT)
                     self.push(kind, sources[kind][1], frame, origin, anchor)
+                    if kind == "video" and not ready and render_check_at is None:
+                        render_check_at = wall_time + max(0, scheduled - now) / Gst.SECOND
                     last_pts[kind] = frame.pts
                     discontinuous.discard(kind)
                     submitted[kind] = loop.time()
@@ -237,12 +275,26 @@ class Worker(NodeWorker):
                     self.metrics["video_caps"] = caps.to_string()
                     await self.context.set_state("running")
                     ready = True
-                elif loop.time() - started > MEDIA_TIMEOUT:
+            if ready:
+                watchdog = min(submitted.values()) + MEDIA_TIMEOUT
+                if loop.time() >= watchdog:
+                    raise WorkerDiagnostic("timeout", "NDI sender stopped receiving timed media from SHM.")
+            else:
+                watchdog = started + MEDIA_TIMEOUT
+                if loop.time() >= watchdog:
                     raise WorkerDiagnostic("timeout", "NDI sender did not render the first A/V buffers.")
-            elif loop.time() - min(submitted.values()) > MEDIA_TIMEOUT:
-                raise WorkerDiagnostic("timeout", "NDI sender stopped receiving timed media from SHM.")
+            deadlines = [watchdog]
+            if next_frame is not None:
+                deadlines.append(next_frame)
+            if not ready and render_check_at is not None:
+                # The sender only reports its first render after the scheduled frame reaches the sink.
+                if render_check_at <= wall_time:
+                    render_check_at = wall_time + picture_period
+                deadlines.append(render_check_at)
+            if refill:
+                wakeup.ready.set()
             frame = None  # Only pending frames and GStreamer should retain borrowed slots across waits.
-            await asyncio.sleep(0.002)
+            await wakeup.wait(min(deadlines))
 
     def push(self, kind, app, frame, origin, anchor):
         """Translate timestamps by the shared A/V offset and preserve video field flags."""

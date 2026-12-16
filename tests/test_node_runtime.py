@@ -197,6 +197,38 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(feed_at, before + 0.115)
         self.assertLessEqual(feed_at, loop.time() + 0.115)
 
+    async def test_ndi_output_waits_for_first_render_and_future_frame(self):
+        """Check the first render at its scheduled time and hold an early frame until it can be fed."""
+        worker = load_worker(ROOT, "ndi-output")(SimpleNamespace(set_state=AsyncMock()))
+        worker.Gst = SimpleNamespace(SECOND=1_000_000_000, CLOCK_TIME_NONE=-1)
+        worker.metrics = {"shm_skipped": 0}
+        worker.pipeline = Mock()
+        worker.pipeline.get_base_time.return_value = 1
+        worker.pipeline.get_clock.return_value.get_time.side_effect = [1, 10_000_001]
+        worker.sink = Mock()
+        worker.sink.get_property.return_value.get_value.side_effect = [0, 1]
+        worker.wrap_video_slot = None
+        worker.push = Mock()
+        worker.reader = Mock()
+        worker.reader.read.side_effect = [MediaFrame(b"a", 0, 20_000_000),
+                                          MediaFrame(b"b", 200_000_000, 20_000_000)]
+        wakeup = SimpleNamespace(ready=Mock(), wait=AsyncMock(side_effect=[None, asyncio.CancelledError()]))
+        app = Mock()
+        app.get_property.return_value = 0
+        loop = asyncio.get_running_loop()
+        before = loop.time()
+        plugin = sys.modules[type(worker).__module__]
+        with patch.object(plugin, "check_bus"), self.assertRaises(asyncio.CancelledError):
+            await worker.playout({"video": ("video", app, 4)}, wakeup, 0.02)
+        after = loop.time()
+        worker.push.assert_called_once()
+        worker.context.set_state.assert_awaited_once_with("running")
+        render_at, feed_at = (item.args[0] for item in wakeup.wait.await_args_list)
+        self.assertGreaterEqual(render_at, before + 0.04)
+        self.assertLessEqual(render_at, after + 0.04)
+        self.assertGreaterEqual(feed_at, before + 0.19)
+        self.assertLessEqual(feed_at, after + 0.19)
+
     def test_sdi_and_ndi_outputs_count_only_submitted_borrowed_video(self):
         """Send borrowed and copied frames through the same timestamps while keeping PCM on its own path."""
         for node_type in ("sdi-output", "ndi-output"):
