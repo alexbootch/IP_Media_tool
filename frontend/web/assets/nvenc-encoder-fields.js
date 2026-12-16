@@ -73,7 +73,7 @@ export function mountNvencSettings(container, { codec, readOnly, modeChoices, nu
     showChoices(format, formats.map(({ format: name }) => [name, FORMATS[name] ?? name]), draft.pixel_format, "NV12");
     const modes = formats.find((item) => item.format === format.value)?.modes ?? [];
     showChoices(mode, modeChoices.filter(([key]) => modes.includes(key)).map(([key, label]) =>
-      [key, key === "source" ? "Як у джерела · прогресивне відео" : label]), draft.video_mode, "source");
+      [key, key === "source" ? "Як у джерела · з деінтерлейсом за потреби" : label]), draft.video_mode, "source");
     showChoices(rate, (options.rate_control ?? []).map((key) => [key, RATES[key]]), draft.rate_control, "cbr");
     for (const [key, field] of Object.entries(enums)) {
       const [, labels, preferred] = TUNING[key];

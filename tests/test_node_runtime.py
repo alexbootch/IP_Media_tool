@@ -421,6 +421,48 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(worker.build_pipeline.call_count, 2)
                 self.assertEqual(worker.reset.await_args_list[0].args, ("jpegxs_decode_error",))
 
+    def test_nvenc_deinterlaces_source_before_converting_to_encoder_format(self):
+        """Build a progressive branch at field cadence or the configured output rate."""
+        from converter.node_sdk.gst_shm import gst
+
+        Gst = gst()
+        make_element = mpegts_video.make
+
+        def make_encoder_or_filter(Gst, factory, **properties):
+            """Use an identity in place of the hardware encoder for this branch check."""
+            return make_element(Gst, "identity" if factory == "nvenc-test" else factory, **properties)
+
+        for codec, source_format, target_format, source_rate, mode, expected_rate in (
+            ("h264", "v210", "NV12", (25, 1), "source", (50, 1)),
+            ("hevc", "v210", "P010_10LE", (30000, 1001), "source", (60000, 1001)),
+            ("hevc", "P010_10LE", "P010_10LE", (25, 1), "1080p25", (25, 1)),
+        ):
+            with self.subTest(codec=codec, source_format=source_format, mode=mode):
+                n, d = source_rate
+                description = {"width": 1920, "height": 1080, "format": source_format,
+                               "framerate": {"fps_num": n, "fps_den": d}, "interlace_mode": "interleaved",
+                               "field_order": "top-field-first",
+                               "caps": f"video/x-raw,format={source_format},width=1920,height=1080,framerate={n}/{d},"
+                                       "interlace-mode=interleaved,field-order=top-field-first"}
+                settings = {"video_codec": codec, "hardware_codec": codec, "video_mode": mode,
+                            "pixel_format": target_format, "video_profile": "main"}
+                with (
+                    patch.object(mpegts_video, "make", side_effect=make_encoder_or_filter),
+                    patch.object(mpegts_video, "profile_sink_caps", return_value=Gst.Caps.from_string(
+                        f"video/x-raw,format={target_format},interlace-mode=progressive")),
+                    patch.object(mpegts_video, "configure_nvenc") as configure,
+                ):
+                    elements = mpegts_video.build_video(Gst, description, settings, nvenc_factory="nvenc-test")
+                names = [element.get_factory().get_name() for element in elements]
+                position = names.index("identity")
+                self.assertEqual(names[:4], ["videoconvert", "capsfilter", "deinterlace", "videoconvert"])
+                self.assertEqual("videorate" in names[:position], mode == "1080p25")
+                caps = elements[position - 1].get_property("caps").get_structure(0)
+                self.assertEqual(caps.get_string("format"), target_format)
+                self.assertEqual(caps.get_string("interlace-mode"), "progressive")
+                self.assertEqual(caps.get_fraction("framerate"), (True, *expected_rate))
+                self.assertEqual(configure.call_args.args[2], expected_rate)
+
     def test_srt_output_jpegxs_interlaced_signals_field_height_to_mux(self):
         """Use the full raster at the encoder input and the codestream field height at the mux."""
         from converter.node_sdk.gst_shm import gst

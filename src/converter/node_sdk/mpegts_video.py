@@ -28,6 +28,11 @@ PROFILE_FORMATS = {
 BASELINE = {"baseline", "constrained-baseline"}
 JPEGXS_FORMATS = ("Y42B", "I422_10LE", "I422_12LE", "Y444", "Y444_10LE", "Y444_12LE")
 JPEGXS_DEFAULT_BPP = 3
+# Repack formats outside the linear deinterlacer's processing caps at their native depth.
+DEINTERLACE_FORMAT = {
+    "v210": "I422_10LE", "P210_10LE": "I422_10LE", "NV16": "Y42B", "NV61": "Y42B",
+    "P010_10LE": "I420_10LE", "P012_LE": "I420_12LE",
+}
 
 
 def output_dimensions(description, mode):
@@ -145,18 +150,51 @@ def key_interval_frames(settings, fps_num, fps_den):
     return max(1, round(seconds * Fraction(fps_num, fps_den)))
 
 
+def linear_deinterlacer(Gst, *, alternate=False):
+    """Convert both fields to full progressive frames at their original cadence."""
+    element = make(Gst, "deinterlace")
+    set_enum(element, "mode", "auto-strict" if alternate else "interlaced")
+    set_enum(element, "fields", "all")
+    set_enum(element, "method", "linear")
+    return element
+
+
+def nvenc_progressive_input(Gst, raw, description, source, target, pixel_format):
+    """Deinterlace at native depth before converting to the selected NVENC input format."""
+    fmt = description["format"]
+    intermediate = DEINTERLACE_FORMAT.get(fmt, fmt)
+    chain = []
+    if intermediate != fmt:
+        field_caps = raw.copy()
+        field_caps.set_value("format", intermediate)
+        chain.extend((make(Gst, "videoconvert"), make(Gst, "capsfilter", caps=field_caps)))
+    chain.append(linear_deinterlacer(Gst, alternate=description["interlace_mode"] == "alternate"))
+    if intermediate != pixel_format or source[:2] != target[:2]:
+        converter = "videoconvertscale" if source[:2] != target[:2] else "videoconvert"
+        chain.append(make(Gst, converter))
+    if target[2] * source[3] != 2 * source[2] * target[3]:
+        chain.append(make(Gst, "videorate"))
+    return [*chain, make(Gst, "capsfilter", caps=input_caps(Gst, pixel_format, target))]
+
+
 def build_video(Gst, description, settings, *, nvenc_factory=None):
     """Return a selective raw conversion branch followed by the selected encoder."""
     jpegxs = settings["video_codec"] == "jpegxs"
     rate = description["framerate"]
     scan = description["interlace_mode"]
-    if rate is None or scan not in {None, "progressive", "interleaved"}:
+    supported_scan = {None, "progressive", "interleaved"}
+    if nvenc_factory:
+        supported_scan.add("alternate")
+    if rate is None or scan not in supported_scan:
         raise WorkerDiagnostic("unsupported_format", "SRT encoding needs fixed-rate progressive or interleaved video.")
     mode = settings["video_mode"]
     source = output_dimensions(description, "source")
     width, height, n, d = output_dimensions(description, mode)
-    source_fields = scan == "interleaved"
-    target_fields = source_fields if mode == "source" else "i" in mode
+    source_fields = scan in {"interleaved", "alternate"}
+    target_fields = source_fields and not nvenc_factory if mode == "source" else "i" in mode
+    if nvenc_factory and mode == "source" and source_fields:
+        fps = Fraction(2 * n, d)
+        n, d = fps.numerator, fps.denominator
     if nvenc_factory and target_fields:
         raise WorkerDiagnostic("unsupported_format",
                                "NVENC in the primary runtime requires progressive output. Select a progressive video mode.")
@@ -182,6 +220,8 @@ def build_video(Gst, description, settings, *, nvenc_factory=None):
         parser = {"h264": "h264parse", "hevc": "h265parse"}[codec]
         encoded = [encoder, make(Gst, "capsfilter", caps=output_caps(Gst, codec, profile)),
                    make(Gst, parser, config_interval=-1), make(Gst, "capsfilter", caps=output_caps(Gst, codec))]
+        if deinterlace:
+            return [*nvenc_progressive_input(Gst, raw, description, source, (width, height, n, d), pixel_format), *encoded]
     elif jpegxs:
         if (d not in {1, 1001} or (d == 1001 and n % 1000) or n > 65535 * (1000 if d == 1001 else 1)):
             raise WorkerDiagnostic("unsupported_format", "JPEG XS in MPEG-TS requires an integer frame rate or N×1000/1001.")
@@ -210,11 +250,7 @@ def build_video(Gst, description, settings, *, nvenc_factory=None):
 
     chain = []
     if deinterlace:
-        element = make(Gst, "deinterlace")
-        set_enum(element, "mode", "interlaced")
-        set_enum(element, "fields", "all")
-        set_enum(element, "method", "linear")
-        chain.append(element)
+        chain.append(linear_deinterlacer(Gst))
     if resize:
         chain.append(make(Gst, "videoscale"))
     if rate_change or deinterlace or interlace:
