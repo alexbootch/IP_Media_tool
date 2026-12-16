@@ -15,6 +15,7 @@ const SESSION_COUNTER_LABELS = {
   audio_buffers: "Аудіобуфери",
   shm_drops: "Відкинуто при записі в SHM",
   shm_skipped: "Пропущено під час читання SHM",
+  shm_borrowed_video: "Кадри з SHM без копіювання",
   startup_drops: "Пропущено при старті відтворення",
   late_drops: "Відкинуто через запізнення",
   capture_discontinuities: "Розриви під час захоплення",

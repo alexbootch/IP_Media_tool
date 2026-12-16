@@ -53,7 +53,9 @@ def validate_contract(schemas, root, contract, *, inspect_rings=False):
     for item in endpoints:
         descriptor = item["descriptor"]
         version = item["descriptor_version"]
-        reserved = version == RESERVED_RING_VERSION and ts is not None
+        reserved = version == RESERVED_RING_VERSION and (
+            ts is not None or contract["video"] is not None and item["endpoint_id"] == contract["video"]["endpoint_id"]
+        )
         supported_abi = RESERVED_RING_ABI if reserved else RING_ABI
         if (not reserved and version != RING_VERSION) or descriptor.keys() != {"abi", "slots", "slot_bytes"} or descriptor["abi"] != supported_abi:
             raise ConfigError("unsupported_format", "Unsupported SHM descriptor.")
@@ -80,14 +82,27 @@ class ShmGeneration:
         self.rings = {}
         self.closed = False
         self.published = False
-        reserved = mpeg_ts is not None
-        version, abi = (RESERVED_RING_VERSION, RESERVED_RING_ABI) if reserved else (RING_VERSION, RING_ABI)
+        reserved = {mpeg_ts["endpoint_id"]} if mpeg_ts is not None else set()
+        if video is not None:
+            endpoint = video["endpoint_id"]
+            others = sum(ring_size(*values) for key, values in buffers.items() if key != endpoint)
+            try:
+                if ring_size(*buffers[endpoint], reserved=True) + others <= MAX_BYTES:
+                    reserved.add(endpoint)
+            except ConfigError:
+                # A large raw frame can still use the original ring and copied reads.
+                pass
+        endpoints = []
+        for key, (slots, slot_bytes) in buffers.items():
+            version, abi = ((RESERVED_RING_VERSION, RESERVED_RING_ABI) if key in reserved
+                            else (RING_VERSION, RING_ABI))
+            endpoints.append({"endpoint_id": key, "transport": "shm", "descriptor_version": version,
+                              "descriptor": {"abi": abi, "slots": slots, "slot_bytes": slot_bytes}})
         self._contract = {
             "schema_version": 1, "source_node_id": context.node_id, "source_port_id": source_port_id,
             "instance_id": context.instance_id, "contract_revision": 1, "transport_generation": self.generation,
             "state": "ready", "video": copy.deepcopy(video), "audio": copy.deepcopy(audio),
-            "endpoints": [{"endpoint_id": key, "transport": "shm", "descriptor_version": version,
-                           "descriptor": {"abi": abi, "slots": values[0], "slot_bytes": values[1]}} for key, values in buffers.items()],
+            "endpoints": endpoints,
             "timing": {"model_version": 1, "clock_domain_id": self.generation, "timestamp_unit": "ns"},
         }
         if mpeg_ts is not None:
@@ -95,7 +110,7 @@ class ShmGeneration:
         validate_contract(context.schemas, context.media_root, self._contract)
         self.layouts = media_layouts(self._contract)
         total = sum(ring.size for item in context.generations.values() for ring in item.rings.values())
-        total += sum(ring_size(*dimensions, reserved=reserved) for dimensions in buffers.values())
+        total += sum(ring_size(*dimensions, reserved=key in reserved) for key, dimensions in buffers.items())
         if total > 2 * MAX_BYTES:
             raise ConfigError("unsupported_format", "Worker SHM allocation exceeds 256 MiB.")
         self.directory.mkdir(mode=0o700)
@@ -104,7 +119,7 @@ class ShmGeneration:
                 if slot_bytes < self.layouts[key][1]:
                     raise ConfigError("unsupported_format", "SHM slot is smaller than one canonical media frame.")
                 path = ring_path(context.media_root, context.instance_id, self.generation, key)
-                self.rings[key] = Ring(path, slots, slot_bytes, create=True, reserved=reserved)
+                self.rings[key] = Ring(path, slots, slot_bytes, create=True, reserved=key in reserved)
         except BaseException:
             self._close()
             raise
@@ -146,6 +161,7 @@ class ShmReader:
         """Open each ring and roll back all opened descriptors on partial failure."""
         validate_contract(context.schemas, context.media_root, contract)
         self.layouts = media_layouts(contract)
+        self.video_endpoint = contract["video"]["endpoint_id"] if contract["video"] else None
         self.rings = {}
         with ExitStack() as pending:
             for item in contract["endpoints"]:
@@ -161,9 +177,10 @@ class ShmReader:
                 self.rings[endpoint] = ring
             self.files = pending.pop_all()
 
-    def read(self, endpoint_id, *, newest=False):
-        """Copy one sample, optionally skipping history when joining a live feed."""
-        frame = self.rings[endpoint_id].read(newest=newest)
+    def read(self, endpoint_id, *, newest=False, wrap_video=None):
+        """Read one sample and optionally lend video bytes to a native buffer owner."""
+        wrap = wrap_video if endpoint_id == self.video_endpoint else None
+        frame = self.rings[endpoint_id].read(newest=newest, wrap=wrap)
         if frame is not None:
             validate_sample(self.layouts[endpoint_id], frame)
         return frame

@@ -1,5 +1,7 @@
 """Local mmap rings. Each reader has its own cursor; no reader can block a write."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 import errno
 import fcntl
@@ -9,8 +11,12 @@ from pathlib import Path
 import re
 import stat
 import struct
+from typing import TYPE_CHECKING
 
 from converter.config.validation import ConfigError, canonical_id
+
+if TYPE_CHECKING:
+    from converter.node_sdk.gst_shm import BorrowedVideo
 
 
 HEADER = struct.Struct("<8sIIQ")
@@ -26,6 +32,7 @@ RESERVED_RING_VERSION = 3
 RESERVED_RING_ABI = "mmap_ring_v3"
 RESERVED_MAGIC = b"IPMSHM03"
 RESERVE_SLOTS = 8
+VIDEO_LEASES_PER_WORKER = 2
 # One aligned word publishes a logical sequence and its physical slot together.
 SLOT_INDEX_BITS = 8
 SLOT_INDEX_MASK = (1 << SLOT_INDEX_BITS) - 1
@@ -128,7 +135,7 @@ class PlanarRows:
 class MediaFrame:
     """A raw sample with producer running-time timestamps (ns)."""
 
-    data: bytes | memoryview | PackedRows | PlanarRows
+    data: bytes | memoryview | PackedRows | PlanarRows | BorrowedVideo
     pts: int
     duration: int
     dts: int = -1
@@ -235,16 +242,45 @@ class Ring:
             raise ConfigError("transport_error", "Invalid SHM slot index.")
         return self._physical_offset(physical)
 
-    def _lock_slot(self, offset, kind):
-        """Lock one slot via this open file description, even inside one process."""
-        request = FILE_LOCK.pack(kind, os.SEEK_SET, offset, SLOT.size + self.slot_bytes, 0)
+    def _lock(self, fd, offset, length, kind):
+        """Acquire an OFD byte-range lock without waiting for another worker."""
+        request = FILE_LOCK.pack(kind, os.SEEK_SET, offset, length, 0)
         try:
-            fcntl.fcntl(self.fd, fcntl.F_OFD_SETLK, request)
+            fcntl.fcntl(fd, fcntl.F_OFD_SETLK, request)
         except OSError as error:
             if kind != fcntl.F_UNLCK and error.errno in {errno.EACCES, errno.EAGAIN}:
                 return False
             raise
         return True
+
+    def _lock_slot(self, offset, kind):
+        """Lock one slot on the cursor or producer's file description."""
+        return self._lock(self.fd, offset, SLOT.size + self.slot_bytes, kind)
+
+    def _borrow(self, offset, length, wrap):
+        """Transfer a separate slot lock to the consumer's buffer, subject to both quotas."""
+        try:
+            # Reopen the validated inode, including after unlink, with an independent OFD.
+            fd = os.open(f"/proc/self/fd/{self.fd}", os.O_RDWR | os.O_CLOEXEC)
+        except OSError:
+            return None
+        try:
+            acquire = fcntl.F_WRLCK
+            # Locks beyond EOF consume no ring storage and vanish with the buffer's fd.
+            worker_base = self.size + RESERVE_SLOTS + os.getpid() * VIDEO_LEASES_PER_WORKER
+            if not any(self._lock(fd, worker_base + i, 1, acquire)
+                       for i in range(VIDEO_LEASES_PER_WORKER)):
+                return None
+            if not any(self._lock(fd, self.size + i, 1, acquire) for i in range(RESERVE_SLOTS)):
+                return None
+            # The cursor already holds a shared lock, so the verified frame is still here.
+            if not self._lock(fd, offset, SLOT.size + self.slot_bytes, fcntl.F_RDLCK):
+                return None
+            owned_fd, fd = fd, None
+            return wrap(owned_fd, offset + SLOT.size, length)
+        finally:
+            if fd is not None:
+                os.close(fd)
 
     def write(self, frame):
         """Commit one sample without waiting for readers of any slot."""
@@ -286,8 +322,8 @@ class Ring:
         finally:
             self._lock_slot(offset, fcntl.F_UNLCK)
 
-    def read(self, *, newest=False):
-        """Copy the next retained sample or start at the newest committed slot."""
+    def read(self, *, newest=False, wrap=None):
+        """Return the next retained sample, lending reserved slots when requested."""
         if self.writable or self.mapping is None:
             raise ValueError("SHM reader is closed or writable")
         committed = os.pread(self.fd, SEQUENCE.size, SEQUENCE_OFFSET)
@@ -309,7 +345,10 @@ class Ring:
                 raise ConfigError("transport_error", "Corrupted SHM frame header.")
             start = offset + SLOT.size
             skipped = sequence - self.cursor - 1
-            result = MediaFrame(self.mapping[start:start + length], pts, duration, dts, flags | (DISCONT if skipped or not self.cursor else 0), sequence, skipped)
+            payload = self._borrow(offset, length, wrap) if wrap is not None and self.reserved else None
+            if payload is None:
+                payload = self.mapping[start:start + length]
+            result = MediaFrame(payload, pts, duration, dts, flags | (DISCONT if skipped or not self.cursor else 0), sequence, skipped)
             self.cursor = sequence
             return result
         finally:

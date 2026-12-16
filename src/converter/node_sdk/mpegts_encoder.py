@@ -7,7 +7,7 @@ from time import monotonic_ns
 
 from converter.node_sdk import DISCONT, NodeWorker, WorkerDiagnostic
 from converter.node_sdk.gst_pipeline import check_bus, link_chain, make, play
-from converter.node_sdk.gst_shm import gst, to_gst_buffer, video_flag_map
+from converter.node_sdk.gst_shm import BorrowedVideo, gst, to_gst_buffer, video_flag_map, video_slot_wrapper
 from converter.node_sdk.mpegts_audio import add_audio, queue, select_pcm
 from converter.node_sdk.mpegts_mux import mux_bitrate
 from converter.node_sdk.mpegts_video import JPEGXS_DEFAULT_BPP, build_video, output_dimensions, validate_jpegxs
@@ -23,6 +23,14 @@ TS_ENDPOINT = "ts"
 
 class RawAvPump:
     """Schedule producer video and audio on a shared encoder running-time origin."""
+
+    wrap_video_slot = None
+
+    def read_video(self, endpoint, *, newest=False):
+        """Borrow video when enabled, keeping the copied path for other consumers."""
+        if self.wrap_video_slot is not None:
+            return self.reader.read(endpoint, newest=newest, wrap_video=self.wrap_video_slot)
+        return self.reader.read(endpoint, newest=newest)
 
     def make_source(self, caps, maximum):
         """Provide live TIME buffers while keeping the software encoder's backlog bounded."""
@@ -43,6 +51,7 @@ class RawAvPump:
             return video, None
         loop = asyncio.get_running_loop()
         deadline = loop.time() + MEDIA_TIMEOUT
+        # This startup frame can be retained while the pipeline and all audio tracks initialize.
         while (frame := self.reader.read(video["endpoint_id"], newest=True)) is None:
             if loop.time() >= deadline:
                 raise WorkerDiagnostic("timeout", "The encoder did not receive the first video frame from SHM.")
@@ -76,7 +85,11 @@ class RawAvPump:
             for endpoint in sources:
                 if endpoint in pending:
                     continue
-                frame = self.reader.read(endpoint, newest=endpoint not in last_pts and origin is None)
+                newest = endpoint not in last_pts and origin is None
+                if endpoint == video_endpoint:
+                    frame = self.read_video(endpoint, newest=newest)
+                else:
+                    frame = self.reader.read(endpoint, newest=newest)
                 if frame is not None:
                     pending[endpoint] = frame
                     submitted[endpoint] = loop.time()
@@ -132,6 +145,7 @@ class RawAvPump:
             stamp = loop.time()
             if stamp - min(submitted.values()) > MEDIA_TIMEOUT:
                 raise WorkerDiagnostic("timeout", "Timed input media from SHM stopped.")
+            frame = None
             await self.drain_mux()
             await asyncio.sleep(0.002)
 
@@ -151,6 +165,8 @@ class RawAvPump:
                 check_bus(Gst, self.pipeline)
                 raise WorkerDiagnostic("pipeline_error", f"Encoder appsrc push-buffer returned {result.value_nick}.")
             self.metrics["video_buffers" if video else "audio_buffers"] += 1
+            if video and "shm_borrowed_video" in self.metrics and isinstance(sample.data, BorrowedVideo):
+                self.metrics["shm_borrowed_video"] += 1
 
 
 class MpegTsEncoderWorker(RawAvPump, NodeWorker):
@@ -181,6 +197,7 @@ class MpegTsEncoderWorker(RawAvPump, NodeWorker):
         self.Gst = gst()
         self.nvenc_factory = (device_factory(self.Gst, self.hardware_codec, self.settings["gpu_id"])
                               if self.hardware_codec else None)
+        self.wrap_video_slot = video_slot_wrapper() if self.hardware_codec else None
         self.flags = video_flag_map()
         self.metrics = dict.fromkeys(("video_buffers", "audio_buffers", "shm_skipped", "startup_drops",
                                       "late_drops", "timestamp_drops", "srt_backpressure_drops",
@@ -189,6 +206,7 @@ class MpegTsEncoderWorker(RawAvPump, NodeWorker):
         self.metrics["video_codec"] = {"jpegxs": "JPEG XS", "h264": "H.264", "hevc": "H.265 / HEVC"}[self.video_codec]
         if self.nvenc_factory:
             self.metrics["video_codec"] += f" · NVENC ({self.nvenc_factory})"
+            self.metrics["shm_borrowed_video"] = 0
         await self.context.set_state("waiting_source")
 
     async def on_contract(self, local_port_id, contract):

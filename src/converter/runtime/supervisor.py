@@ -33,7 +33,7 @@ EXIT_GRACE = 2
 LOG_NODE_LIMIT = 128
 LOG_EVENT_LIMIT = 24
 SESSION_COUNTERS = (
-    "video_frames", "video_buffers", "audio_buffers", "shm_drops", "shm_skipped",
+    "video_frames", "video_buffers", "audio_buffers", "shm_drops", "shm_skipped", "shm_borrowed_video",
     "startup_drops", "late_drops", "capture_discontinuities", "signal_losses",
     "timestamp_drops", "format_drops", "srt_reconnects", "decoder_fallbacks",
     "srt_backpressure_drops", "srt_video_backpressure_drops", "srt_audio_backpressure_drops",

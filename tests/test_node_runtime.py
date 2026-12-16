@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import struct
 import sys
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
@@ -14,10 +15,11 @@ from converter.config.modules import ModuleRegistry
 from converter.config.validation import ConfigError, SchemaRegistry
 from converter.node_sdk import media_input, mpegts_encoder, mpegts_mux, mpegts_video
 from converter.node_sdk.capture_wakeup import CaptureWakeup
+from converter.node_sdk.gst_shm import BorrowedVideo, gst, to_gst_buffer, video_slot_wrapper
 from converter.node_sdk.media import validate_contract
 from converter.node_sdk.runner import load_worker
 from converter.node_sdk.shm import (
-    DISCONT, RESERVED_RING_ABI, RESERVED_RING_VERSION, RING_ABI, RING_VERSION, MediaFrame, PlanarRows,
+    DISCONT, RESERVED_RING_ABI, RESERVED_RING_VERSION, RING_ABI, RING_VERSION, MediaFrame, PlanarRows, Ring,
 )
 from converter.node_sdk.srt_transport import socket_buffer_query
 from converter.node_sdk.worker import WorkerContext, WorkerDiagnostic
@@ -225,6 +227,44 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 with patch.object(worker, "commit_frame", side_effect=write_repacked) as commit:
                     worker.write("video", frame, sample)
                     commit.assert_called_once()
+
+    def test_nvenc_readers_borrow_one_slot_without_blocking_the_writer(self):
+        """Hold one frame in two GstBuffers while SHM advances and a reader closes."""
+        from contextlib import closing
+
+        Gst = gst()
+        wrap = video_slot_wrapper()
+        self.assertIsNotNone(wrap, "GstAllocators GI is required for the SHM borrowing check")
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "video.ring"
+            with (
+                closing(Ring(path, 2, 16, create=True, reserved=True)) as writer,
+                closing(Ring(path, 2, 16, reserved=True)) as first,
+                closing(Ring(path, 2, 16, reserved=True)) as second,
+            ):
+                self.assertTrue(writer.write(MediaFrame(b"original", 100, 20)))
+                samples = first.read(wrap=wrap), second.read(wrap=wrap)
+                for sample in samples:
+                    self.assertIsInstance(sample.data, BorrowedVideo)
+                del sample
+                self.assertEqual(samples[0].data.memory.offset, samples[1].data.memory.offset)
+                a, b = (to_gst_buffer(Gst, sample) for sample in samples)
+                del samples
+
+                self.assertTrue(writer.write(MediaFrame(b"second", 120, 20)))
+                limit_sample = first.read(wrap=wrap)
+                self.assertEqual(limit_sample.data, b"second")
+                self.assertTrue(writer.write(MediaFrame(b"third", 140, 20)))
+                first.close()
+                self.assertEqual(a.extract_dup(0, a.get_size()), b"original")
+                del a
+                self.assertEqual(b.extract_dup(0, b.get_size()), b"original")
+                del b
+
+                resumed = second.read(newest=True, wrap=wrap)
+                self.assertIsInstance(resumed.data, BorrowedVideo)
+                current = to_gst_buffer(Gst, resumed)
+                self.assertEqual(current.extract_dup(0, current.get_size()), b"third")
 
     def test_srt_output_mpegts_budget_includes_enabled_pairs_and_headroom(self):
         """Allow legacy variable TS and validate automatic and manual TS bitrate budgets."""

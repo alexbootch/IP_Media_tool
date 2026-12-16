@@ -1,5 +1,7 @@
 """GStreamer boundary for canonical raw buffers and normalized TIME segments."""
 
+from dataclasses import dataclass
+import os
 import re
 
 from converter.config.validation import ConfigError
@@ -17,6 +19,46 @@ def gst():
 
     Gst.init(None)
     return Gst
+
+
+@dataclass(frozen=True, slots=True)
+class BorrowedVideo:
+    """Read-only GstMemory whose file descriptor owns the SHM slot lock."""
+
+    memory: object
+    size: int
+
+    def __len__(self):
+        """Report the video payload size for the existing SHM layout check."""
+        return self.size
+
+
+def video_slot_wrapper():
+    """Return a native fd-backed wrapper, or use copied reads if GI lacks it."""
+    import gi
+
+    try:
+        gi.require_version("GstAllocators", "1.0")
+        from gi.repository import GstAllocators
+    except (ImportError, ValueError):
+        return None
+    allocator = GstAllocators.FdAllocator.new()
+
+    def wrap(fd, offset, length):
+        """Take ownership of the slot fd and expose only its read-only payload."""
+        memory = None
+        try:
+            memory = GstAllocators.FdAllocator.alloc(
+                allocator, fd, offset + length, GstAllocators.FdMemoryFlags.KEEP_MAPPED)
+            if memory is None:
+                return None
+            payload = memory.share(offset, length)
+            return BorrowedVideo(payload, length) if payload is not None else None
+        finally:
+            if memory is None:
+                os.close(fd)
+
+    return wrap
 
 
 def describe_caps(caps, endpoint_id, *, video):
@@ -145,7 +187,11 @@ def to_gst_buffer(Gst, frame, *, base=0, video_flags=0):
     """Rebase onto a consumer timeline using the same origin for every stream."""
     if frame.pts < base:
         raise ValueError("Frame predates the consumer timeline origin")
-    buffer = Gst.Buffer.new_wrapped(frame.data)
+    if isinstance(frame.data, BorrowedVideo):
+        buffer = Gst.Buffer.new()
+        buffer.append_memory(frame.data.memory)
+    else:
+        buffer = Gst.Buffer.new_wrapped(frame.data)
     buffer.pts = frame.pts - base
     buffer.dts = frame.dts - base if frame.dts >= base else Gst.CLOCK_TIME_NONE
     buffer.duration = frame.duration
