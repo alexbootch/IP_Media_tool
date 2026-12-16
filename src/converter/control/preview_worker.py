@@ -6,7 +6,6 @@ import json
 import logging
 import math
 from pathlib import Path
-import signal
 import sys
 import time
 from types import SimpleNamespace
@@ -177,16 +176,10 @@ def run(node_id, runtime_socket):
     next_contract = next_frame = 0
     failed_generation = None
     state = "waiting"
-    stopping = False
-
-    def request_stop(_signum, _frame):
-        """Exit through normal pipeline and SHM cleanup when the last viewer leaves."""
-        nonlocal stopping
-        stopping = True
-
-    signal.signal(signal.SIGTERM, request_stop)
+    # The pool terminates this read-only process directly. The OS releases its SHM
+    # mappings and pipe even if a GStreamer operation or runtime request is in flight.
     try:
-        while not stopping:
+        while True:
             now = time.monotonic()
             if now >= next_contract:
                 next_contract = now + CONTRACT_PERIOD

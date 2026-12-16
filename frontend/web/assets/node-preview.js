@@ -96,7 +96,7 @@ export function mountPreview(container, { nodeId, request, viewState, imageAlt }
     image.removeAttribute("src");
     paintMeters([]);
     void request(`${base}/preview-stop?viewer=${viewer.id}`, {
-      method: "POST", redirect: false, signal: AbortSignal.timeout(1500),
+      method: "POST", redirect: false, keepalive: true,
     }).catch(() => {});
   }
 
