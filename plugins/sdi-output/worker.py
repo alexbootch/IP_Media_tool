@@ -9,7 +9,7 @@ import re
 from converter.node_sdk import DISCONT, NodeWorker, WorkerDiagnostic
 from converter.node_sdk.capture_wakeup import CaptureWakeup
 from converter.node_sdk.gst_pipeline import check_bus, decklink_id, link_chain, make, play, set_enum
-from converter.node_sdk.gst_shm import describe_caps, gst, to_gst_buffer, video_flag_map
+from converter.node_sdk.gst_shm import BorrowedVideo, describe_caps, gst, to_gst_buffer, video_flag_map, video_slot_wrapper
 from converter.node_sdk.pcm import PCM_BYTES, pad_pcm
 from converter.node_sdk.shm_wakeup import ShmWakeup
 
@@ -57,13 +57,14 @@ class Worker(NodeWorker):
         """Hold the reserved device identity and wait for the configured input contract."""
         self.pipeline = self.reader = self.task = None
         self.Gst = gst()
+        self.wrap_video_slot = video_slot_wrapper()
         self.flags = video_flag_map()
         self.persistent_id = decklink_id(self.context, "output")
         self.settings = self.context.config["settings"]
         playout_delay_ms = self.settings.get("playout_delay_ms", 0)
         self.preroll = playout_delay_ms * self.Gst.MSECOND
-        self.metrics = {"video_buffers": 0, "audio_buffers": 0, "late_drops": 0, "timestamp_drops": 0,
-                        "shm_skipped": 0, "startup_drops": 0, "playout_delay_ms": playout_delay_ms}
+        self.metrics = {"video_buffers": 0, "audio_buffers": 0, "shm_borrowed_video": 0, "late_drops": 0,
+                        "timestamp_drops": 0, "shm_skipped": 0, "startup_drops": 0, "playout_delay_ms": playout_delay_ms}
         await self.context.set_state("waiting_source")
 
     async def on_contract(self, local_port_id, contract):
@@ -318,7 +319,7 @@ class Worker(NodeWorker):
             refill = False
             for kind, (endpoint, app, maximum) in sources.items():
                 if kind not in pending and app.get_property("current-level-buffers") < maximum:
-                    frame = self.reader.read(endpoint, newest=kind not in submitted)
+                    frame = self.reader.read(endpoint, newest=kind not in submitted, wrap_video=self.wrap_video_slot)
                     if frame is not None:
                         counter = "shm_skipped" if kind in submitted else "startup_drops"
                         self.metrics[counter] += frame.skipped
@@ -392,6 +393,7 @@ class Worker(NodeWorker):
                 deadlines.append(clock_check_at)
             if refill:
                 wakeup.ready.set()
+            frame = None  # Only pending frames and GStreamer should retain borrowed slots across waits.
             await wakeup.wait(min(deadlines))
 
     def push(self, kind, app, frame, origin, anchor):
@@ -409,6 +411,8 @@ class Worker(NodeWorker):
             check_bus(Gst, self.pipeline)
             raise WorkerDiagnostic("pipeline_error", f"GStreamer {app.get_name()} push-buffer returned {result.value_nick}.")
         self.metrics["video_buffers" if kind == "video" else "audio_buffers"] += 1
+        if kind == "video" and isinstance(frame.data, BorrowedVideo):
+            self.metrics["shm_borrowed_video"] += 1
 
     async def get_status(self):
         """Report negotiated playback settings and loss counters through the SDK heartbeat."""

@@ -10,7 +10,7 @@ import tempfile
 from converter.ndi.discovery import send_config
 from converter.node_sdk import ConfigError, DISCONT, NodeWorker, WorkerDiagnostic
 from converter.node_sdk.gst_pipeline import check_bus, link_chain, make, play, set_enum
-from converter.node_sdk.gst_shm import gst, to_gst_buffer, video_flag_map
+from converter.node_sdk.gst_shm import BorrowedVideo, gst, to_gst_buffer, video_flag_map, video_slot_wrapper
 from converter.node_sdk.pcm import PCM_BYTES, pad_pcm
 
 
@@ -39,7 +39,7 @@ class Worker(NodeWorker):
         """Install private SDK settings before initializing this process's GStreamer."""
         self.task = self.pipeline = self.reader = self.ndi_config = None
         self.settings = self.context.config["settings"]
-        self.metrics = dict.fromkeys(("video_buffers", "audio_buffers", "shm_skipped", "startup_drops",
+        self.metrics = dict.fromkeys(("video_buffers", "audio_buffers", "shm_borrowed_video", "shm_skipped", "startup_drops",
                                       "late_drops", "timestamp_drops"), 0)
         self.previous_config_dir = os.environ.get("NDI_CONFIG_DIR")
         self.ndi_config = tempfile.TemporaryDirectory(prefix="ip-media-ndi-output-")
@@ -48,6 +48,7 @@ class Worker(NodeWorker):
                                                  encoding="utf-8")
         os.environ["NDI_CONFIG_DIR"] = str(path)
         self.Gst = gst()
+        self.wrap_video_slot = video_slot_wrapper()
         self.flags = video_flag_map()
         await self.context.set_state("waiting_source")
 
@@ -196,7 +197,7 @@ class Worker(NodeWorker):
             now = max(0, clock.get_time() - base) if clock is not None and base not in (0, Gst.CLOCK_TIME_NONE) else None
             for kind, (endpoint, app, maximum) in sources.items():
                 if kind not in pending and app.get_property("current-level-buffers") < maximum:
-                    frame = self.reader.read(endpoint, newest=kind not in last_pts)
+                    frame = self.reader.read(endpoint, newest=kind not in last_pts, wrap_video=self.wrap_video_slot)
                     if frame is not None:
                         pending[kind] = frame
                         self.metrics["shm_skipped"] += frame.skipped
@@ -240,6 +241,7 @@ class Worker(NodeWorker):
                     raise WorkerDiagnostic("timeout", "NDI sender did not render the first A/V buffers.")
             elif loop.time() - min(submitted.values()) > MEDIA_TIMEOUT:
                 raise WorkerDiagnostic("timeout", "NDI sender stopped receiving timed media from SHM.")
+            frame = None  # Only pending frames and GStreamer should retain borrowed slots across waits.
             await asyncio.sleep(0.002)
 
     def push(self, kind, app, frame, origin, anchor):
@@ -257,6 +259,8 @@ class Worker(NodeWorker):
             check_bus(Gst, self.pipeline)
             raise WorkerDiagnostic("pipeline_error", f"NDI {kind} appsrc push-buffer returned {result.value_nick}.")
         self.metrics["video_buffers" if kind == "video" else "audio_buffers"] += 1
+        if kind == "video" and isinstance(frame.data, BorrowedVideo):
+            self.metrics["shm_borrowed_video"] += 1
 
     async def get_status(self):
         """Report sending counters and forward a fatal media task error to the runtime."""

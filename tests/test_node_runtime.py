@@ -9,7 +9,7 @@ import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 
 from converter.config.modules import ModuleRegistry
 from converter.config.validation import ConfigError, SchemaRegistry
@@ -169,6 +169,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         worker.Gst = SimpleNamespace(SECOND=1_000_000_000, MSECOND=1_000_000)
         worker.settings = {"mode": "1080p50"}
         worker.preroll = 40_000_000
+        worker.wrap_video_slot = Mock()
         worker.metrics = {"startup_drops": 0, "shm_skipped": 0}
         worker.pipeline = Mock()
         worker.sink_pads = [Mock(), Mock()]
@@ -188,9 +189,36 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             await worker.playout({"video": ("video", app, 8)}, wakeup)
         worker.push.assert_called_once()
         self.assertEqual(worker.push.call_args.args[4], worker.preroll)
+        self.assertEqual(worker.reader.read.call_args_list, [
+            call("video", newest=True, wrap_video=worker.wrap_video_slot),
+            call("video", newest=False, wrap_video=worker.wrap_video_slot),
+        ])
         feed_at = wakeup.wait.await_args.args[0]
         self.assertGreaterEqual(feed_at, before + 0.115)
         self.assertLessEqual(feed_at, loop.time() + 0.115)
+
+    def test_sdi_and_ndi_outputs_count_only_submitted_borrowed_video(self):
+        """Send borrowed and copied frames through the same timestamps while keeping PCM on its own path."""
+        for node_type in ("sdi-output", "ndi-output"):
+            with self.subTest(node_type=node_type):
+                worker = load_worker(ROOT, node_type)(self.context)
+                worker.Gst = SimpleNamespace(FlowReturn=SimpleNamespace(OK=0), CLOCK_TIME_NONE=-1)
+                worker.audio_padding = {}
+                worker.flags = ()
+                worker.metrics = dict.fromkeys(("video_buffers", "audio_buffers", "shm_borrowed_video"), 0)
+                app = Mock()
+                app.emit.return_value = worker.Gst.FlowReturn.OK
+                borrowed = MediaFrame(BorrowedVideo(object(), 8), 110, 20)
+                copied = MediaFrame(b"abcdefgh", 120, 20)
+                buffer = SimpleNamespace(pts=10, dts=worker.Gst.CLOCK_TIME_NONE)
+                plugin = sys.modules[type(worker).__module__]
+                with patch.object(plugin, "to_gst_buffer", return_value=buffer) as wrap:
+                    worker.push("video", app, borrowed, 100, 1000)
+                    wrap.assert_called_once_with(worker.Gst, borrowed, base=100, video_flags=0)
+                    self.assertEqual(buffer.pts, 1010)
+                    worker.push("video", app, copied, 100, 1000)
+                    worker.push("audio", app, copied, 100, 1000)
+                self.assertEqual(worker.metrics, {"video_buffers": 2, "audio_buffers": 1, "shm_borrowed_video": 1})
 
     def test_sdi_output_selects_smallest_supported_pcm_bank(self):
         """Choose the smallest hardware bank for a single or grouped PCM stream."""
