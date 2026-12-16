@@ -73,9 +73,9 @@ class CaptureWakeup:
                 pass
         self.ready.clear()
 
-    async def drain(self, sinks, ingest, now):
-        """Drain video and PCM fairly, yielding when their respective budgets are reached."""
-        active = list(sinks.items())
+    async def drain(self, sink_items, ingest, now):
+        """Drain a snapshot of (endpoint, sink) pairs within the video and PCM budgets."""
+        active = sink_items
         for index in range(1, AUDIO_SAMPLES + 1):
             remaining = []
             for endpoint, sink in active:
