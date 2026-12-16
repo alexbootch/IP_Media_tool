@@ -255,13 +255,12 @@ class MpegTsEncoderWorker(RawAvPump, NodeWorker):
         await self.context.set_state("waiting_signal")
         cleanup = ExitStack()
         try:
-            wakeup = CaptureWakeup(Gst) if self.nvenc_factory else None
-            if wakeup is not None:
-                try:
-                    shm_wakeup = ShmWakeup(self.reader.rings.values(), wakeup.ready.set)
-                except OSError as error:
-                    raise WorkerDiagnostic("transport_error", f"Cannot watch NVENC input rings for commits: {error.strerror}.") from error
-                cleanup.callback(shm_wakeup.close)
+            wakeup = CaptureWakeup(Gst)
+            try:
+                shm_wakeup = ShmWakeup(self.reader.rings.values(), wakeup.ready.set)
+            except OSError as error:
+                raise WorkerDiagnostic("transport_error", f"Cannot watch encoder input rings for commits: {error.strerror}.") from error
+            cleanup.callback(shm_wakeup.close)
             jpegxs = self.video_codec == "jpegxs"
             video, first_frame = await self.resolve_field_order(contract["video"], account_history=not jpegxs, wakeup=wakeup)
             encoded = build_video(Gst, video, self.settings, nvenc_factory=self.nvenc_factory)
@@ -273,25 +272,27 @@ class MpegTsEncoderWorker(RawAvPump, NodeWorker):
             mux = make(Gst, "mpegtsmux", alignment=alignment, bitrate=target * 1000)
             self.metrics.update(mpegts_bitrate_kbps=target, mpegts_minimum_kbps=minimum)
             self.sink = make(Gst, "appsink", sync=False, **{"async": False},
-                             max_buffers=32, wait_on_eos=False, enable_last_sample=False, emit_signals=wakeup is not None)
+                             max_buffers=32, wait_on_eos=False, enable_last_sample=False, emit_signals=True)
             link_chain(self.pipeline, mux, self.sink)
             app = self.make_source(Gst.Caps.from_string(video["caps"]), 4)
             self.link_mux_branch(mux, 256, [app, *encoded, queue(Gst)])
             tracks = add_audio(self, contract["audio"], mux)
-            if wakeup is not None:
-                wakeup.watch_bus(self.pipeline)
-                cleanup.callback(wakeup.unwatch_bus, self.pipeline)
-                cleanup.callback(self.sink.disconnect, self.sink.connect("new-sample", wakeup.on_sample))
-                audio_sources = [branch[0] for branches in tracks.values() for branch in branches]
-                for source in (app, *audio_sources):
-                    pad = source.get_static_pad("src")
-                    probe = pad.add_probe(Gst.PadProbeType.BUFFER, self.on_source_buffer, wakeup)
-                    cleanup.callback(pad.remove_probe, probe)
+            wakeup.watch_bus(self.pipeline)
+            cleanup.callback(wakeup.unwatch_bus, self.pipeline)
+            cleanup.callback(self.sink.disconnect, self.sink.connect("new-sample", wakeup.on_sample))
+            audio_sources = [branch[0] for branches in tracks.values() for branch in branches]
+            for source in (app, *audio_sources):
+                pad = source.get_static_pad("src")
+                probe = pad.add_probe(Gst.PadProbeType.BUFFER, self.on_source_buffer, wakeup)
+                cleanup.callback(pad.remove_probe, probe)
+            if jpegxs:
+                encoder = next(element for element in encoded if element.get_factory().get_name() == "svtjpegxsenc")
+                encoder_sink = encoder.get_static_pad("sink")
+                cleanup.callback(encoder_sink.disconnect, encoder_sink.connect("notify::caps", wakeup.notify))
             self.last_output = asyncio.get_running_loop().time()
             play(Gst, self.pipeline)
             if jpegxs:
-                encoder = next(element for element in encoded if element.get_factory().get_name() == "svtjpegxsenc")
-                await self.wait_encoder_caps(encoder.get_static_pad("sink"))
+                await self.wait_encoder_caps(encoder_sink, wakeup)
                 # A field-order sample read before initialization is older than the live start.
                 first_frame = None
                 self.last_output = asyncio.get_running_loop().time()
@@ -307,7 +308,7 @@ class MpegTsEncoderWorker(RawAvPump, NodeWorker):
         wakeup.notify()
         return self.Gst.PadProbeReturn.OK
 
-    async def wait_encoder_caps(self, sink):
+    async def wait_encoder_caps(self, sink, wakeup):
         """Let SVT finish its synchronous CAPS initialization before submitting live frames."""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + MEDIA_TIMEOUT
@@ -315,7 +316,7 @@ class MpegTsEncoderWorker(RawAvPump, NodeWorker):
             check_bus(self.Gst, self.pipeline)
             if loop.time() >= deadline:
                 raise WorkerDiagnostic("timeout", "JPEG XS encoder did not finish initializing its input format.")
-            await asyncio.sleep(0.005)
+            await wakeup.wait(deadline)
 
     async def drain_mux(self):
         """Publish complete TS blocks and report when the drain budget was exhausted."""

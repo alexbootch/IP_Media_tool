@@ -675,9 +675,9 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(video.key_interval_frames({"gop_seconds": 0.02}, 25, 1), 1)
         self.assertEqual(video.key_interval_frames({"gop_frames": 50}, 25, 1), 50)
 
-    async def test_nvenc_waits_for_queue_space_and_the_next_frame_deadline(self):
+    async def test_encoders_wait_for_queue_space_and_the_next_frame_deadline(self):
         """Wait on a full queue without spinning and preserve the existing push-ahead window."""
-        for node_type in ("nvh264-encoder", "nvh265-encoder"):
+        for node_type in ("nvh264-encoder", "nvh265-encoder", "x264-encoder", "jpegxs-encoder"):
             with self.subTest(node_type=node_type):
                 worker = load_worker(ROOT, node_type)(self.context)
                 worker.Gst = SimpleNamespace(SECOND=1_000_000_000, CLOCK_TIME_NONE=-1)
@@ -705,6 +705,18 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 self.assertLessEqual(retry_at, after + 0.1)
                 self.assertGreaterEqual(feed_at, before + 0.17)
                 self.assertLessEqual(feed_at, after + 0.17)
+
+    async def test_jpegxs_startup_waits_for_caps_notification(self):
+        """Wait on the encoder wakeup until the JPEG XS input caps become current."""
+        worker = load_worker(ROOT, "jpegxs-encoder")(self.context)
+        worker.Gst, worker.pipeline = Mock(), Mock()
+        sink = Mock()
+        sink.get_current_caps.side_effect = [None, Mock()]
+        wakeup = SimpleNamespace(wait=AsyncMock())
+        with patch.object(mpegts_encoder, "check_bus") as check_bus:
+            await worker.wait_encoder_caps(sink, wakeup)
+        wakeup.wait.assert_awaited_once()
+        check_bus.assert_called_once_with(worker.Gst, worker.pipeline)
 
     async def test_srt_output_retries_full_appsrc_until_the_frame_expires(self):
         """Send after transient queue pressure and count a drop only after the deadline."""
@@ -832,7 +844,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         app.emit.return_value = worker.Gst.FlowReturn.OK
 
         with patch.object(sys.modules[worker_class.__module__], "check_bus"), self.assertRaises(EOFError):
-            await worker.feed("ts", app)
+            await worker.feed("ts", app, SimpleNamespace(ready=Mock(), wait=AsyncMock()))
 
         self.assertEqual([call.args for call in app.emit.call_args_list], [("push-buffer", buf) for buf in buffers])
         buffers[0].set_flags.assert_not_called()
@@ -840,6 +852,47 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         buffers[2].set_flags.assert_called_once_with(worker.Gst.BufferFlags.DISCONT)
         buffers[3].set_flags.assert_not_called()
         self.assertEqual(worker.metrics["shm_skipped"], 4)
+
+    async def test_ts_outputs_wait_for_capacity_without_polling(self):
+        """Wait at a full queue and send the first block when a capacity event arrives."""
+        for node_type in ("srt-ts-output", "udp-ts-output"):
+            with self.subTest(node_type=node_type):
+                worker_class = load_worker(ROOT, node_type)
+                worker = worker_class(self.context)
+                worker.Gst, worker.pipeline = Mock(), Mock()
+                worker.reader = Mock()
+                worker.report_progress = AsyncMock(return_value=(0, 0))
+                frame = MediaFrame(b"\x47" * 188, pts=0, duration=1)
+                worker.reader.read.side_effect = (frame, None) if node_type == "srt-ts-output" else (None,)
+                if node_type == "udp-ts-output":
+                    worker.read_start = Mock(return_value=frame)
+                app = Mock()
+                app.get_property.side_effect = (8, 0)
+                app.emit.return_value = worker.Gst.FlowReturn.OK
+                ready = Mock()
+                deadlines = []
+
+                async def wait(deadline):
+                    """Simulate the first capacity event and stop after the next block is submitted."""
+                    deadlines.append(deadline)
+                    if len(deadlines) == 1:
+                        worker.reader.read.assert_not_called()
+                        ready.set.assert_not_called()
+                        return
+                    raise asyncio.CancelledError
+
+                wakeup = SimpleNamespace(ready=ready, wait=wait)
+                loop = asyncio.get_running_loop()
+                before = loop.time()
+                with patch.object(sys.modules[worker_class.__module__], "check_bus"), self.assertRaises(asyncio.CancelledError):
+                    if node_type == "srt-ts-output":
+                        await worker.feed("ts", app, wakeup)
+                    else:
+                        await worker.feed("ts", worker.pipeline, app, Mock(), wakeup)
+                self.assertGreaterEqual(deadlines[0], before + 0.25)
+                self.assertLessEqual(deadlines[0], loop.time() + 0.25)
+                app.emit.assert_called_once()
+                ready.set.assert_called_once()
 
     def test_mpegts_contract_has_one_packet_endpoint(self):
         """Accept an opaque TS endpoint and reject a declaration mixing raw A/V and TS."""

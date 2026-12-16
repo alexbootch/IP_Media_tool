@@ -7,6 +7,7 @@ from time import monotonic_ns
 from converter.node_sdk import DISCONT, NodeWorker, WorkerDiagnostic
 from converter.node_sdk.gst_pipeline import check_bus, link_chain, make, play
 from converter.node_sdk.gst_shm import gst
+from converter.node_sdk.shm_wakeup import watch_ts_output
 
 
 TS_PACKETS_PER_DATAGRAM = 7
@@ -72,12 +73,13 @@ class Worker(NodeWorker):
         pipeline = Gst.Pipeline.new("udp-transport-output")
         try:
             app, sink = self.build_pipeline(pipeline)
-            play(Gst, pipeline)
-            await self.feed(endpoint, pipeline, app, sink)
+            with watch_ts_output(Gst, self.reader.rings[endpoint], pipeline, app) as wakeup:
+                play(Gst, pipeline)
+                await self.feed(endpoint, pipeline, app, sink, wakeup)
         finally:
             pipeline.set_state(Gst.State.NULL)
 
-    async def feed(self, endpoint, pipeline, app, sink):
+    async def feed(self, endpoint, pipeline, app, sink, wakeup):
         """Forward aligned TS blocks from the independent cursor into the bounded source queue."""
         Gst = self.Gst
         loop = asyncio.get_running_loop()
@@ -107,7 +109,9 @@ class Worker(NodeWorker):
             if now >= next_stats:
                 previous_bytes, last_progress = await self.report_progress(sink, previous_bytes, last_progress, now)
                 next_stats = now + 0.25
-            await asyncio.sleep(0 if pushed else 0.002)
+            if pushed:
+                wakeup.ready.set()
+            await wakeup.wait(next_stats)
 
     def read_start(self, endpoint):
         """Preserve the initial TS tables of a fresh generation or join an existing live stream."""

@@ -7,6 +7,7 @@ import re
 from converter.node_sdk import DISCONT, NodeWorker, WorkerDiagnostic
 from converter.node_sdk.gst_pipeline import check_bus, link_chain, make, play
 from converter.node_sdk.gst_shm import gst
+from converter.node_sdk.shm_wakeup import watch_ts_output
 from converter.node_sdk.srt_transport import socket_buffer_query
 
 
@@ -124,8 +125,9 @@ class Worker(NodeWorker):
             started = loop.time()
             try:
                 app = self.build_pipeline()
-                play(self.Gst, self.pipeline)
-                await self.feed(endpoint, app)
+                with watch_ts_output(self.Gst, self.reader.rings[endpoint], self.pipeline, app) as wakeup:
+                    play(self.Gst, self.pipeline)
+                    await self.feed(endpoint, app, wakeup)
             except WorkerDiagnostic as error:
                 if not str(error).startswith("GStreamer srtsink: gst-resource-error-quark/"):
                     raise
@@ -138,7 +140,7 @@ class Worker(NodeWorker):
             await asyncio.sleep(delay)
             delay = min(delay * 2, 5)
 
-    async def feed(self, endpoint, app):
+    async def feed(self, endpoint, app, wakeup):
         """Forward packet blocks without changing the encoded TS payload or its PIDs."""
         Gst = self.Gst
         loop = asyncio.get_running_loop()
@@ -168,7 +170,9 @@ class Worker(NodeWorker):
             if now >= next_stats:
                 previous, last_progress = await self.report_progress(previous, last_progress, now)
                 next_stats = now + 0.25
-            await asyncio.sleep(0 if pushed else 0.002)
+            if pushed:
+                wakeup.ready.set()
+            await wakeup.wait(next_stats)
 
     async def report_progress(self, previous, last_progress, now):
         """Expose transport progress without querying Listener socket stats on the media thread."""
