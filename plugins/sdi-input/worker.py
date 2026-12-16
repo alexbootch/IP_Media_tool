@@ -62,9 +62,9 @@ class Worker(NodeWorker):
             "audio/x-raw,format=" + settings.get("audio_format", "S32LE")))
         self.sinks = {
             "video": make(self.Gst, "appsink", emit_signals=True, sync=False, max_buffers=VIDEO_SINK_BUFFERS,
-                          drop=True, wait_on_eos=False),
+                          drop=True, wait_on_eos=False, enable_last_sample=False),
             "audio": make(self.Gst, "appsink", emit_signals=True, sync=False, max_buffers=AUDIO_SINK_BUFFERS,
-                          drop=True, wait_on_eos=False),
+                          drop=True, wait_on_eos=False, enable_last_sample=False),
         }
         link_chain(self.pipeline, video, self.sinks["video"])
         link_chain(self.pipeline, audio, audio_caps, self.sinks["audio"])

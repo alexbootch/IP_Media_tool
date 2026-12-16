@@ -132,10 +132,12 @@ class Worker(NodeWorker):
         top_first = not self.settings["mode"].startswith("ntsc")
         order = "top-field-first" if top_first else "bottom-field-first"
         same_order = source["field_order"] in {None, order}
-        convert = make(Gst, "videoconvert")
         final = make(Gst, "capsfilter", caps=target_caps)
         if same_raster and same_order:
-            return [convert, final]
+            raw_caps = Gst.Caps.from_string(source["caps"])
+            if raw_caps.is_subset(target_caps):
+                return [final]
+            return [make(Gst, "videoconvert"), final]
         elements = []
         if source_scan in {"interleaved", "alternate"}:
             deinterlace = make(Gst, "deinterlace")
@@ -146,7 +148,7 @@ class Worker(NodeWorker):
                 elements.extend([make(Gst, "videoconvert"), make(
                     Gst, "capsfilter", caps=Gst.Caps.from_string("video/x-raw,format=I422_10LE"))])
             elements.append(deinterlace)
-        elements.extend([convert, make(Gst, "videoscale", add_borders=True), make(Gst, "videorate")])
+        elements.extend([make(Gst, "videoconvert"), make(Gst, "videoscale", add_borders=True), make(Gst, "videorate")])
         if target_scan == "interleaved":
             rate = target["framerate"]
             par = target["pixel_aspect_ratio"]
@@ -236,7 +238,10 @@ class Worker(NodeWorker):
         sources = {"video": (video["endpoint_id"], video_source, 8)}
         sources.update(self.add_audio(tracks, audio_sink, capacity))
         self.metrics.update(audio_input_channels=input_channels, audio_output_channels=capacity)
-        self.sinks = (video_sink, audio_sink)
+        self.sink_pads = tuple(sink.get_static_pad("sink") for sink in (video_sink, audio_sink))
+        self.sink_caps_dirty = True
+        for pad in self.sink_pads:
+            pad.connect("notify::caps", self.on_sink_caps)
         # The sink opens this port in READY and provides the clock shared by its video and audio outputs.
         if self.pipeline.set_state(Gst.State.READY) == Gst.StateChangeReturn.FAILURE:
             check_bus(Gst, self.pipeline)
@@ -247,6 +252,10 @@ class Worker(NodeWorker):
         self.pipeline.use_clock(clock)
         play(Gst, self.pipeline)
         return sources
+
+    def on_sink_caps(self, _pad, _property):
+        """Tell the playout loop to refresh cached caps after the pad changes."""
+        self.sink_caps_dirty = True
 
     def running_time(self):
         """Read running time, including the zero base time of a stopped DeckLink clock."""
@@ -270,6 +279,8 @@ class Worker(NodeWorker):
         loop = asyncio.get_running_loop()
         anchored_at = loop.time()
         deadline = anchored_at + 5
+        video_caps = audio_caps = None
+        announced = False
         while True:
             check_bus(Gst, self.pipeline)
             now = self.running_time()
@@ -317,11 +328,16 @@ class Worker(NodeWorker):
                     discontinuous.discard(kind)
                     submitted[kind] = loop.time()
             # appsrc accepts buffers before the asynchronous sink caps negotiation finishes.
-            video_caps, audio_caps = (sink.get_static_pad("sink").get_current_caps() for sink in self.sinks)
+            caps_changed = self.sink_caps_dirty
+            if caps_changed:
+                self.sink_caps_dirty = False
+                video_caps, audio_caps = (pad.get_current_caps() for pad in self.sink_pads)
             ready = clock_started and len(submitted) == len(sources) and video_caps is not None and audio_caps is not None
-            if ready and self.context.status_snapshot()["state"] != "running":
+            if ready and (caps_changed or not announced):
                 self.metrics.update(video_caps=video_caps.to_string(), audio_caps=audio_caps.to_string())
-                await self.context.set_state("running")
+                if not announced:
+                    await self.context.set_state("running")
+                    announced = True
             elif not ready and loop.time() > deadline:
                 raise WorkerDiagnostic("timeout", "SDI playback did not start its clock and negotiate audio and video.")
             elif ready and loop.time() - min(submitted.values()) > 2:

@@ -11,9 +11,10 @@ from converter.config.validation import ConfigError
 from converter.ndi.discovery import receive_config
 from converter.node_sdk import DISCONT, NodeWorker, WorkerDiagnostic
 from converter.node_sdk.av_markers import Markers
+from converter.node_sdk.capture_wakeup import AUDIO_SAMPLES, VIDEO_SAMPLES, CaptureWakeup
 from converter.node_sdk.gst_pipeline import check_bus, link_chain, make, play, set_enum
 from converter.node_sdk.gst_shm import describe_caps, from_gst_buffer, gst, validate_caps, video_flag_map
-from converter.node_sdk.shm import MAX_BYTES
+from converter.node_sdk.shm import MAX_BYTES, PackedRows
 
 
 SIGNAL_TIMEOUT = 1
@@ -61,10 +62,12 @@ class Worker(NodeWorker):
         (path / "ndi-config.v1.json").write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
         os.environ["NDI_CONFIG_DIR"] = str(path)
         self.Gst = gst()
+        self.wakeup = CaptureWakeup(self.Gst)
         self.flags = video_flag_map()
         from gi.repository import GstVideo
 
         self.GstVideo = GstVideo
+        self.video_layout = None
         await self.context.set_state("waiting_signal")
         self.task = asyncio.create_task(self.consume())
 
@@ -80,10 +83,12 @@ class Worker(NodeWorker):
         self.metrics["timestamp_mode"] = self.timestamp_mode
         demux = make(Gst, "ndisrcdemux")
         self.sinks = {
-            kind: make(Gst, "appsink", sync=False, **{"async": False}, max_buffers=limit,
+            kind: make(Gst, "appsink", emit_signals=True, sync=False, **{"async": False}, max_buffers=limit,
                        drop=True, wait_on_eos=False, enable_last_sample=False)
-            for kind, limit in (("video", 4), ("audio", 16))
+            for kind, limit in (("video", VIDEO_SAMPLES), ("audio", AUDIO_SAMPLES))
         }
+        for sink in self.sinks.values():
+            sink.connect("new-sample", self.wakeup.on_sample)
         audio = make(Gst, "audioconvert")
         pcm = make(Gst, "capsfilter", caps=Gst.Caps.from_string("audio/x-raw,format=F32LE,layout=interleaved"))
         self.pad_targets = {"video": self.sinks["video"], "audio": audio}
@@ -95,6 +100,7 @@ class Worker(NodeWorker):
         link_chain(self.pipeline, source, demux)
         demux.connect("pad-added", self.link_pad)
         source.get_static_pad("src").add_probe(Gst.PadProbeType.EVENT_DOWNSTREAM, self.on_source_event)
+        self.wakeup.watch_bus(self.pipeline)
         play(Gst, self.pipeline)
 
     def link_pad(self, demux, pad):
@@ -102,11 +108,13 @@ class Worker(NodeWorker):
         target = self.pad_targets.get(pad.get_name())
         if target is not None and pad.link(target.get_static_pad("sink")) != self.Gst.PadLinkReturn.OK:
             self.pad_error = pad.get_name()
+            self.wakeup.notify()
 
     def on_source_event(self, pad, info):
         """Observe EOS even if an absent audio pad prevents a pipeline EOS message."""
         if info.get_event().type == self.Gst.EventType.EOS:
             self.source_ended = True
+            self.wakeup.notify()
         return self.Gst.PadProbeReturn.OK
 
     async def consume(self):
@@ -118,26 +126,15 @@ class Worker(NodeWorker):
                 if self.pad_error:
                     raise WorkerDiagnostic("unsupported_format", f"Cannot link the NDI {self.pad_error} pad.")
                 now = loop.time()
-                if self.generation and (now - self.last_sample["video"] > SIGNAL_TIMEOUT
-                        or (self.audio_active and now - self.last_sample["audio"] > SIGNAL_TIMEOUT)):
+                if self.generation and (now >= self.last_sample["video"] + SIGNAL_TIMEOUT
+                        or (self.audio_active and now >= self.last_sample["audio"] + SIGNAL_TIMEOUT)):
                     self.metrics["signal_losses"] += 1
-                    reason = "video_timeout" if now - self.last_sample["video"] > SIGNAL_TIMEOUT else "audio_timeout"
+                    reason = "video_timeout" if now >= self.last_sample["video"] + SIGNAL_TIMEOUT else "audio_timeout"
                     await self.reset(reason)
-                for _ in range(4):
-                    received = False
-                    for endpoint, sink in self.sinks.items():
-                        sample = sink.emit("try-pull-sample", 0)
-                        if sample is not None:
-                            await self.ingest(endpoint, sample, now)
-                            received = True
-                        if self.reconnect_reason:
-                            break
-                    if not received or self.reconnect_reason:
-                        break
-                if self.reconnect_reason:
+                if not await self.wakeup.drain(tuple(self.sinks.items()), self.ingest, now):
                     break
                 await self.open_generation(now)
-                await asyncio.sleep(0.002)
+                await self.wakeup.wait(self.capture_deadline(now))
             reconnect_reason = self.reconnect_reason
             if self.generation is not None and reconnect_reason is None:
                 self.metrics["signal_losses"] += 1
@@ -145,6 +142,21 @@ class Worker(NodeWorker):
             self.close_pipeline()
             if reconnect_reason is None:
                 await asyncio.sleep(RECONNECT_DELAY)
+
+    def capture_deadline(self, now):
+        """Schedule signal loss or the earliest time a video-only contract may open."""
+        if self.generation is not None:
+            last = self.last_sample["video"]
+            if self.audio_active:
+                last = min(last, self.last_sample["audio"])
+            return last + SIGNAL_TIMEOUT
+        if self.first_video is not None and now < self.last_sample.get("video", now) + SIGNAL_TIMEOUT:
+            deadline = self.first_video + SIGNAL_TIMEOUT
+            if "audio" in self.frames:
+                deadline = max(deadline, self.last_sample["audio"] + SIGNAL_TIMEOUT)
+            if deadline > now:
+                return deadline
+        return None
 
     async def ingest(self, endpoint, sample, now):
         """Normalize a sample and keep both streams on their shared GStreamer timeline."""
@@ -154,21 +166,20 @@ class Worker(NodeWorker):
         caps = sample.get_caps()
         if not await self.accept_caps(endpoint, caps, now):
             return
-        previous = self.caps.get(endpoint)
-        changed = previous is None or not previous.is_equal(caps)
-        self.caps[endpoint] = caps
-        payload, flags = None, 0
+        if endpoint not in self.caps:
+            if endpoint == "video":
+                self.cache_video_layout(caps)
+            self.caps[endpoint] = caps
+        video_sample, flags = None, 0
         if endpoint == "video":
-            if changed:
-                self.video_info = self.GstVideo.VideoInfo.new_from_caps(caps)
-                if self.video_info is None or self.video_info.finfo.name not in {"UYVY", "BGRA"}:
-                    raise WorkerDiagnostic("unsupported_format", "Unsupported packed NDI video format.")
             if self.first_video is None:
                 self.first_video = now
-            payload = self.video_payload(buffer)
+            video_sample = sample
             native = int(buffer.get_flags())
             flags = sum(shared for bit, shared in self.flags if native & bit)
+        payload = b"" if video_sample is not None else None
         frame = from_gst_buffer(self.Gst, buffer, sample.get_segment(), video_flags=flags, payload=payload)
+        timestamp_gap = False
         previous_timing = self.last_timing.get(endpoint)
         if previous_timing is not None:
             previous_pts, previous_duration = previous_timing
@@ -180,29 +191,30 @@ class Worker(NodeWorker):
                         # Switch both streams to the receiver clock before publishing again.
                         self.timestamp_mode = "receive-time"
                         self.reconnect_reason = f"{endpoint}_receive_time"
+                        return False
                     else:
                         await self.reset(f"{endpoint}_timestamp_reset")
                 return
-            if frame.flags & DISCONT or frame.pts > previous_pts + previous_duration + 10_000_000:
+            timestamp_gap = frame.pts > previous_pts + previous_duration + 10_000_000
+            if frame.flags & DISCONT or timestamp_gap:
                 self.metrics["capture_discontinuities"] += 1
-                frame = replace(frame, flags=frame.flags | DISCONT)
         self.rewind_since.pop(endpoint, None)
         self.last_sample[endpoint] = now
         self.last_timing[endpoint] = (frame.pts, frame.duration)
         if self.generation is None:
-            self.frames[endpoint] = frame
+            self.frames[endpoint] = (frame, video_sample, timestamp_gap)
         else:
-            self.write(endpoint, frame)
+            self.write(endpoint, frame, video_sample, timestamp_gap)
 
     async def accept_caps(self, endpoint, caps, now):
         """Keep the current contract while a consistent new format is being confirmed."""
         previous = self.caps.get(endpoint)
         audio_joining = endpoint == "audio" and self.generation is not None and not self.audio_active
-        if not audio_joining and (previous is None or previous.is_equal(caps)):
+        if not audio_joining and (previous is None or previous is caps or previous.is_equal(caps)):
             self.pending_caps.pop(endpoint, None)
             return True
         candidate = self.pending_caps.get(endpoint)
-        if candidate is None or not candidate[0].is_equal(caps):
+        if candidate is None or (candidate[0] is not caps and not candidate[0].is_equal(caps)):
             self.pending_caps[endpoint] = (caps, now)
         elif now - candidate[1] >= FORMAT_CONFIRM_SECONDS:
             await self.reset("audio_joined" if audio_joining else f"{endpoint}_format_changed")
@@ -211,39 +223,44 @@ class Worker(NodeWorker):
         self.discontinuous.add(endpoint)
         return False
 
-    def video_payload(self, buffer):
-        """Copy packed rows only when the decoder's memory stride differs from the SHM layout."""
-        info = self.video_info
-        meta = self.GstVideo.buffer_get_video_meta(buffer)
-        if meta is None:
-            if buffer.get_size() != info.size:
-                raise WorkerDiagnostic("unsupported_format", "NDI video lacks canonical stride metadata.")
-            return None
-        stride, offset, target_stride = meta.stride[0], meta.offset[0], info.stride[0]
-        if stride == target_stride and offset == 0 and buffer.get_size() == info.size:
-            return None
+    def cache_video_layout(self, caps):
+        """Cache packed row dimensions, including the height of one alternate field."""
+        info = self.GstVideo.VideoInfo.new_from_caps(caps)
+        if info is None or info.finfo.name not in {"UYVY", "BGRA"}:
+            raise WorkerDiagnostic("unsupported_format", "Unsupported packed NDI video format.")
         row_bytes = info.width * 4 if info.finfo.name == "BGRA" else ((info.width + 1) // 2) * 4
         rows = (info.height + 1) // 2 if info.interlace_mode == self.GstVideo.VideoInterlaceMode.ALTERNATE else info.height
-        if (meta.n_planes != 1 or offset < 0 or min(stride, target_stride) < row_bytes
-                or offset + stride * (rows - 1) + row_bytes > buffer.get_size()
-                or target_stride * rows > info.size):
+        self.video_layout = (info.stride[0], row_bytes, rows, info.size)
+
+    def video_payload(self, buffer, data):
+        """Borrow the mapped payload or describe rows for a direct SHM copy."""
+        target_stride, row_bytes, rows, size = self.video_layout
+        meta = self.GstVideo.buffer_get_video_meta(buffer)
+        if meta is None:
+            if len(data) != size:
+                raise WorkerDiagnostic("unsupported_format", "NDI video lacks canonical stride metadata.")
+            return data
+        if meta.n_planes != 1:
             raise WorkerDiagnostic("unsupported_format", "Unsupported NDI video stride.")
-        image = bytearray(info.size)
-        with buffer.map(self.Gst.MapFlags.READ) as mapping:
-            for row in range(rows):
-                start, target = offset + row * stride, row * target_stride
-                image[target:target + row_bytes] = mapping.data[start:start + row_bytes]
-        return bytes(image)
+        stride, offset = meta.stride[0], meta.offset[0]
+        if stride == target_stride and offset == 0 and len(data) == size:
+            return data
+        if stride < row_bytes:
+            raise WorkerDiagnostic("unsupported_format", "Unsupported NDI video stride.")
+        try:
+            return PackedRows(data, offset, stride, target_stride, row_bytes, rows, size)
+        except ValueError as error:
+            raise WorkerDiagnostic("unsupported_format", "Unsupported NDI video stride.") from error
 
     async def open_generation(self, now):
         """Publish video with current audio, or video alone when no audio arrives."""
         if self.generation is not None or "video" not in self.frames or now - self.last_sample["video"] > SIGNAL_TIMEOUT:
             return
-        self.audio_active = "audio" in self.frames and now - self.last_sample["audio"] <= SIGNAL_TIMEOUT
+        self.audio_active = "audio" in self.frames and now < self.last_sample["audio"] + SIGNAL_TIMEOUT
         if self.audio_active:
-            if abs(self.frames["video"].pts - self.frames["audio"].pts) > MAX_START_SKEW:
+            if abs(self.frames["video"][0].pts - self.frames["audio"][0].pts) > MAX_START_SKEW:
                 return
-        elif now - self.first_video < SIGNAL_TIMEOUT:
+        elif now < self.first_video + SIGNAL_TIMEOUT:
             return
         video = describe_caps(self.caps["video"], "video", video=True)
         audio = [describe_caps(self.caps["audio"], "audio", video=False)] if self.audio_active else []
@@ -254,20 +271,33 @@ class Worker(NodeWorker):
             buffers["audio"] = AUDIO_RING
         self.generation = self.context.create_shm_generation("out", video=video, audio=audio, buffers=buffers)
         for endpoint in buffers:
-            self.write(endpoint, self.frames[endpoint])
+            self.write(endpoint, *self.frames[endpoint])
         self.frames.clear()
         if audio and self.settings.get("measure_av", False):
-            self.markers = Markers(video, audio[0], self.video_info.stride[0])
+            stride, _, rows, _ = self.video_layout
+            self.markers = Markers({**video, "height": rows}, audio[0], stride)
         await self.generation.publish()
         self.metrics.update(generation=self.generation.generation, video_caps=video["caps"])
         if audio:
             self.metrics["audio_caps"] = audio[0]["caps"]
         await self.context.set_state("running")
 
-    def write(self, endpoint, frame):
-        """Count SHM backpressure without blocking other consumers."""
-        if endpoint in self.discontinuous:
-            frame = replace(frame, flags=frame.flags | DISCONT)
+    def write(self, endpoint, frame, video_sample, timestamp_gap):
+        """Keep a video sample mapped only while writing and observing it."""
+        flags = frame.flags
+        if timestamp_gap or endpoint in self.discontinuous:
+            flags |= DISCONT
+        if video_sample is None:
+            self.commit_frame(endpoint, frame, frame.data, flags)
+            return
+        buffer = video_sample.get_buffer()
+        with buffer.map(self.Gst.MapFlags.READ) as mapping:
+            self.commit_frame(endpoint, frame, self.video_payload(buffer, mapping.data), flags)
+
+    def commit_frame(self, endpoint, frame, data, flags):
+        """Commit the final payload and flags in one step and account for backpressure."""
+        if data is not frame.data or flags != frame.flags:
+            frame = replace(frame, data=data, flags=flags)
         if self.generation.write(endpoint, frame):
             self.discontinuous.discard(endpoint)
             counter = "video_frames" if endpoint == "video" else "audio_buffers"
@@ -284,6 +314,7 @@ class Worker(NodeWorker):
             await self.generation.close()
             self.generation = None
         self.caps.clear()
+        self.video_layout = None
         self.frames.clear()
         self.last_sample.clear()
         self.last_timing.clear()
@@ -303,6 +334,7 @@ class Worker(NodeWorker):
     def close_pipeline(self):
         """Release the native receiver and both sinks."""
         if self.pipeline is not None:
+            self.wakeup.unwatch_bus(self.pipeline)
             self.pipeline.set_state(self.Gst.State.NULL)
             self.pipeline = None
 

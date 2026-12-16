@@ -78,9 +78,11 @@ class Worker(ContainerInputWorker):
         Gst = self.Gst
         self.transport = Gst.Pipeline.new("srt-transport")
         source = self.make_source()
-        self.transport_sink = make(Gst, "appsink", sync=False, **{"async": False},
+        self.transport_sink = make(Gst, "appsink", emit_signals=True, sync=False, **{"async": False},
                                    max_buffers=TS_BUFFERS, wait_on_eos=False, enable_last_sample=False)
+        self.transport_sink.connect("new-sample", self.wakeup.on_sample)
         link_chain(self.transport, source, self.transport_sink)
+        self.wakeup.watch_bus(self.transport)
         play(Gst, self.transport)
 
     def accept_caller(self, source, address, stream_id):
@@ -104,8 +106,9 @@ class Worker(ContainerInputWorker):
             queue = make(Gst, "queue", max_size_buffers=0, max_size_bytes=MPEGTS_QUEUE_BYTES, max_size_time=0)
             caps = make(Gst, "capsfilter", caps=Gst.Caps.from_string(MPEGTS_CAPS))
             return [source, caps, queue]
-        self.app = make(Gst, "appsrc", caps=Gst.Caps.from_string("video/x-matroska"), is_live=True,
+        self.app = make(Gst, "appsrc", caps=Gst.Caps.from_string("video/x-matroska"), is_live=True, emit_signals=True,
                         format=Gst.Format.BYTES, block=False, max_bytes=0, max_buffers=TS_BUFFERS)
+        self.app.connect("need-data", self.wakeup.notify)
         return [self.app]
 
     def on_first_packet(self, pad, info):
@@ -113,6 +116,7 @@ class Worker(ContainerInputWorker):
         self.packet_received = True
         if self.settings["mode"] == "listener":
             self.metrics["srt_listener_stage"] = "receiving"
+        self.wakeup.notify()
         return self.Gst.PadProbeReturn.REMOVE
 
     async def consume(self):
@@ -136,6 +140,7 @@ class Worker(ContainerInputWorker):
                     reason = await self.receive()
             finally:
                 if self.transport is not None:
+                    self.wakeup.unwatch_bus(self.transport)
                     self.transport.set_state(self.Gst.State.NULL)
                     self.transport = None
             self.metrics["srt_reconnects"] += 1
@@ -188,12 +193,18 @@ class Worker(ContainerInputWorker):
                 last_packet = now
                 if self.generation_wait_since is None:
                     self.generation_wait_since = now
-            if available > 0 and last_packet is not None and now - last_packet > self.signal_timeout:
+            if available > 0 and last_packet is not None and now >= last_packet + self.signal_timeout:
                 return "srt_transport_timeout"
             if reason := await self.drain_decoder(now, first_packet):
                 return "srt_program_changed" if reason == "program_changed" else reason
-            # Drain high-bitrate transport without imposing an idle delay after each burst.
-            await asyncio.sleep(0 if forwarded else 0.002)
+            deadline = self.decoder_deadline(first_packet)
+            if available > 0 and last_packet is not None:
+                transport_deadline = last_packet + self.signal_timeout
+                deadline = min(deadline, transport_deadline) if deadline is not None else transport_deadline
+            if forwarded:
+                # Recheck capacity after a burst in case appsrc consumed part of it already.
+                self.wakeup.ready.set()
+            await self.wakeup.wait(deadline)
 
     async def forward_mpegts(self):
         """Drain decoded samples while srtsrc delivers TS directly to tsdemux."""
@@ -212,4 +223,4 @@ class Worker(ContainerInputWorker):
                 first_packet = self.generation_wait_since = now
             if reason := await self.drain_decoder(now, first_packet):
                 return reason
-            await asyncio.sleep(0.002)
+            await self.wakeup.wait(self.decoder_deadline(first_packet))

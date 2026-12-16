@@ -50,7 +50,7 @@ class Worker(ContainerInputWorker):
         await self.receive()
 
     async def forward(self):
-        """Poll decoded A/V while the native GStreamer pipeline reads datagrams."""
+        """Process decoder notifications while the native pipeline reads datagrams."""
         loop = asyncio.get_running_loop()
         first_program = None
         while True:
@@ -61,4 +61,4 @@ class Worker(ContainerInputWorker):
                 first_program = self.generation_wait_since = now
             if reason := await self.drain_decoder(now, first_program):
                 return reason
-            await asyncio.sleep(0.002)
+            await self.wakeup.wait(self.decoder_deadline(first_program))

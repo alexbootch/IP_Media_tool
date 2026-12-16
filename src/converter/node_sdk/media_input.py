@@ -4,6 +4,7 @@ import asyncio
 from dataclasses import replace
 
 from converter.node_sdk import DISCONT, NodeWorker, WorkerDiagnostic
+from converter.node_sdk.capture_wakeup import AUDIO_SAMPLES, VIDEO_SAMPLES, CaptureWakeup
 from converter.node_sdk.gst_pipeline import check_bus, link_chain, make, play
 from converter.node_sdk.gst_shm import describe_caps, from_gst_buffer, gst, validate_caps, video_flag_map
 from converter.node_sdk.shm import HEADER, MAX_BYTES, SLOT, ring_size
@@ -39,6 +40,7 @@ class ContainerInputWorker(NodeWorker):
         self.matroska = self.settings.get("container", "mpegts") == "matroska"
         self.rejected_decoders, self.software_fallbacks, self.hardware_failures = set(), set(), {}
         self.Gst = gst()
+        self.wakeup = CaptureWakeup(self.Gst)
         self.flags = video_flag_map()
         from gi.repository import GstVideo
 
@@ -73,6 +75,7 @@ class ContainerInputWorker(NodeWorker):
         demux.connect("pad-added", self.link_pad)
         demux.connect("pad-removed", self.on_pad_removed)
         demux.connect("no-more-pads", self.on_program_ready)
+        self.wakeup.watch_bus(self.pipeline)
         play(Gst, self.pipeline)
 
     def link_pad(self, demux, pad):
@@ -83,10 +86,12 @@ class ContainerInputWorker(NodeWorker):
         caps = pad.get_current_caps() or pad.query_caps(None)
         if caps is None or caps.is_empty() or caps.is_any():
             self.pad_error = WorkerDiagnostic("unsupported_format", "The incoming container track has no media caps.")
+            self.wakeup.notify()
             return
         structure = caps.get_structure(0)
         if self.program_ready:
             self.program_changed = True
+            self.wakeup.notify()
             return
         video_selected = False
         try:
@@ -116,6 +121,8 @@ class ContainerInputWorker(NodeWorker):
                 self.decoder_rejected = True
             else:
                 self.pad_error = WorkerDiagnostic("pipeline_error", "Cannot initialize a decoded media branch.")
+        finally:
+            self.wakeup.notify()
 
     def video_chain(self, structure):
         """Select the parser and an installed decoder for the announced video stream."""
@@ -181,6 +188,7 @@ class ContainerInputWorker(NodeWorker):
             self.decoder_rejected = True
         else:
             self.pad_error = WorkerDiagnostic("unsupported_format", message)
+        self.wakeup.notify()
         return Gst.PadProbeReturn.DROP
 
     def audio_chain(self, structure):
@@ -203,9 +211,10 @@ class ContainerInputWorker(NodeWorker):
     def attach_branch(self, pad, endpoint, elements):
         """Link and activate a dynamic branch before the streaming thread submits data."""
         Gst = self.Gst
-        limit = 4 if endpoint == "video" else 16
-        sink = make(Gst, "appsink", sync=False, **{"async": False}, max_buffers=limit,
+        limit = VIDEO_SAMPLES if endpoint == "video" else AUDIO_SAMPLES
+        sink = make(Gst, "appsink", emit_signals=True, sync=False, **{"async": False}, max_buffers=limit,
                     wait_on_eos=False, enable_last_sample=False)
+        sink.connect("new-sample", self.wakeup.on_sample)
         jpegxs_startup = self.buffer_jpegxs_startup and endpoint == "video" and self.decoder == "svtjpegxsdec"
         queue = make(Gst, "queue", max_size_buffers=128 if jpegxs_startup else DECODE_QUEUE_BUFFERS,
                      max_size_bytes=64 * 1024 * 1024 if jpegxs_startup else 0,
@@ -240,17 +249,20 @@ class ContainerInputWorker(NodeWorker):
             self.encoded_chroma = CHROMA_SUBSAMPLING.get(structure.get_string("chroma-format"))
         if self.hardware and not decoder_sink.query_accept_caps(caps):
             self.decoder_rejected = True
+            self.wakeup.notify()
             return Gst.PadProbeReturn.DROP
         return Gst.PadProbeReturn.OK
 
     def on_program_ready(self, demux):
         """Mark completion of the MPEG-TS program's initial pad list."""
         self.program_ready = True
+        self.wakeup.notify()
 
     def on_pad_removed(self, demux, pad):
         """Refresh all A/V branches after a video or audio PID disappears."""
         if pad.get_name().startswith(("video_", "audio_")):
             self.program_changed = True
+            self.wakeup.notify()
 
     async def receive(self):
         """Rebuild decoded branches, retaining the transport when it supports midstream recovery."""
@@ -308,18 +320,12 @@ class ContainerInputWorker(NodeWorker):
 
     async def drain_decoder(self, now, first_packet):
         """Pull decoded samples and check that selected tracks keep advancing."""
-        sinks = tuple(self.sinks.items())
-        for endpoint, sink in sinks:
-            for _ in range(4):
-                sample = sink.emit("try-pull-sample", 0)
-                if sample is None:
-                    break
-                if not await self.ingest(endpoint, sample, now):
-                    return "program_changed"
+        if not await self.wakeup.drain(tuple(self.sinks.items()), self.ingest, now):
+            return "program_changed"
         await self.open_generation(now)
         self.restore_video_queue()
         last_video = self.last_sample.get("video", first_packet)
-        if last_video is not None and now - last_video > DECODER_TIMEOUT:
+        if last_video is not None and now >= last_video + DECODER_TIMEOUT:
             if self.hardware:
                 self.fallback("hardware_timeout")
                 return "decoder_changed"
@@ -334,8 +340,8 @@ class ContainerInputWorker(NodeWorker):
                 raise WorkerDiagnostic("unsupported_format", message)
             return "video_timeout"
         recover_av = self.recover_incomplete_av and not self.matroska
-        if self.generation is not None and any(now - stamp > self.signal_timeout for stamp in self.last_sample.values()):
-            if now - self.last_sample["video"] > self.signal_timeout:
+        if self.generation is not None and now >= min(self.last_sample.values()) + self.signal_timeout:
+            if now >= self.last_sample["video"] + self.signal_timeout:
                 return "video_timeout"
             if not recover_av:
                 return "audio_timeout"
@@ -346,11 +352,21 @@ class ContainerInputWorker(NodeWorker):
             await self.reset("audio_timeout")
         # An announced audio track that never produces samples must not be silently omitted.
         if (self.generation is None and self.generation_wait_since is not None
-                and now - self.generation_wait_since > DECODER_TIMEOUT and "video" in self.last_sample):
+                and now >= self.generation_wait_since + DECODER_TIMEOUT and "video" in self.last_sample):
             if recover_av:
                 return "av_timeline_timeout"
             raise WorkerDiagnostic("unsupported_format", "The incoming program did not deliver a usable A/V timeline.")
         return None
+
+    def decoder_deadline(self, first_packet):
+        """Return the next video, A/V alignment or active signal timeout."""
+        last_video = self.last_sample.get("video", first_packet)
+        deadline = last_video + DECODER_TIMEOUT if last_video is not None else None
+        if self.generation is not None:
+            return min(deadline, min(self.last_sample.values()) + self.signal_timeout)
+        if self.generation_wait_since is not None and "video" in self.last_sample:
+            return min(deadline, self.generation_wait_since + DECODER_TIMEOUT)
+        return deadline
 
     def restore_video_queue(self):
         """Restore live buffering after the decoder has caught up with the startup backlog."""
@@ -373,7 +389,7 @@ class ContainerInputWorker(NodeWorker):
         if buffer.has_flags(Gst.BufferFlags.GAP):
             return True
         previous = self.streams.get(endpoint)
-        if previous is not None and not previous[0].is_equal(caps):
+        if previous is not None and previous[0] is not caps and not previous[0].is_equal(caps):
             await self.reset("video_format_changed" if endpoint == "video" else "audio_format_changed")
             self.generation_wait_since = now
             self.streams.clear()
@@ -499,16 +515,17 @@ class ContainerInputWorker(NodeWorker):
     def write(self, endpoint, frame, video_sample):
         """Borrow video bytes for the synchronous SHM write and keep PCM unchanged."""
         if video_sample is None:
-            self.commit_frame(endpoint, frame)
+            self.commit_frame(endpoint, frame, frame.data)
             return
         buffer = self.canonical_video_buffer(video_sample.get_buffer())
         with buffer.map(self.Gst.MapFlags.READ) as mapping:
-            self.commit_frame(endpoint, replace(frame, data=mapping.data))
+            self.commit_frame(endpoint, frame, mapping.data)
 
-    def commit_frame(self, endpoint, frame):
+    def commit_frame(self, endpoint, frame, data):
         """Commit one SHM sample without blocking on other nodes' readers."""
-        if endpoint in self.discontinuous:
-            frame = replace(frame, flags=frame.flags | DISCONT)
+        flags = frame.flags | DISCONT if endpoint in self.discontinuous else frame.flags
+        if data is not frame.data or flags != frame.flags:
+            frame = replace(frame, data=data, flags=flags)
         if self.generation.write(endpoint, frame):
             self.discontinuous.discard(endpoint)
             self.metrics["video_frames" if endpoint == "video" else "audio_buffers"] += 1
@@ -536,6 +553,7 @@ class ContainerInputWorker(NodeWorker):
         """Stop the decoder and release its GStreamer branch references."""
         if self.pipeline is not None:
             self.frames.clear()
+            self.wakeup.unwatch_bus(self.pipeline)
             self.pipeline.set_state(self.Gst.State.NULL)
             self.pipeline = None
             self.sinks.clear()

@@ -140,7 +140,8 @@ class RawAvPump:
         Gst = self.Gst
         native = sum(bit for bit, shared in self.flags if frame.flags & shared) if video else 0
         for app, *mapping in destinations:
-            sample = replace(frame, data=select_pcm(frame.data, *mapping)) if mapping else frame
+            data = select_pcm(frame.data, *mapping) if mapping else frame.data
+            sample = frame if data is frame.data else replace(frame, data=data)
             buffer = to_gst_buffer(Gst, sample, base=origin, video_flags=native)
             buffer.pts += anchor
             if buffer.dts != Gst.CLOCK_TIME_NONE:
@@ -259,19 +260,21 @@ class MpegTsEncoderWorker(RawAvPump, NodeWorker):
             if sample is None:
                 break
             buf = sample.get_buffer()
-            data = buf.extract_dup(0, buf.get_size())
+            size = buf.get_size()
             flags = DISCONT if self.discontinuous_ts else 0
             if self.generation is None:
                 self.generation = self.context.create_shm_generation(
                     "out", mpeg_ts={"endpoint_id": TS_ENDPOINT, "packet_size": TS_PACKET_SIZE},
                     buffers={TS_ENDPOINT: (64, self.slot_bytes)})
             # TS consumers recover their network clock from PCR, not this local capture marker.
-            if not self.generation.write(TS_ENDPOINT, MediaFrame(data, monotonic_ns(), 1, flags=flags)):
+            with buf.map(self.Gst.MapFlags.READ) as mapping:
+                written = self.generation.write(TS_ENDPOINT, MediaFrame(mapping.data, monotonic_ns(), 1, flags=flags))
+            if not written:
                 self.metrics["shm_drops"] += 1
                 self.discontinuous_ts = True
                 continue
             self.discontinuous_ts = False
-            self.metrics["ts_bytes"] += len(data)
+            self.metrics["ts_bytes"] += size
             self.last_output = asyncio.get_running_loop().time()
             if not self.generation.published:
                 await self.generation.publish()

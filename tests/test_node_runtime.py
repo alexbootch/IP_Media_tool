@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, Mock, patch
 from converter.config.modules import ModuleRegistry
 from converter.config.validation import ConfigError, SchemaRegistry
 from converter.node_sdk import media_input, mpegts_encoder, mpegts_mux, mpegts_video
+from converter.node_sdk.capture_wakeup import CaptureWakeup
 from converter.node_sdk.media import validate_contract
 from converter.node_sdk.runner import load_worker
 from converter.node_sdk.shm import DISCONT, RESERVED_RING_ABI, RESERVED_RING_VERSION, RING_ABI, RING_VERSION, MediaFrame
@@ -241,6 +242,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         worker = worker_class(self.context)
         worker.Gst = Mock()
         worker.make_source = Mock()
+        worker.wakeup = Mock()
         plugin = sys.modules[worker_class.__module__]
         with patch.object(plugin, "make") as make:
             worker.matroska = False
@@ -259,6 +261,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         worker = load_worker(ROOT, "srt-input")(self.context)
         worker.matroska = worker.hardware = False
         worker.sinks = {}
+        worker.wakeup = CaptureWakeup(Mock())
         worker.frames = {"video": object()}
         worker.discontinuous = set()
         worker.startup_video_queue = None
@@ -281,6 +284,19 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         reason = await worker.drain_decoder(35, 20)
         self.assertEqual(reason, "av_timeline_timeout")
         self.assertNotIn(reason, worker.transport_end_reasons)
+
+    async def test_capture_wakeup_drains_audio_bursts_without_monopolizing_the_loop(self):
+        """Bound video and audio independently and rearm when either queue may have more."""
+        wakeup = CaptureWakeup(Mock())
+        sinks = (("video", Mock()), ("audio", Mock()))
+        ingest = AsyncMock(return_value=True)
+        self.assertTrue(await wakeup.drain(sinks, ingest, 0))
+        endpoints = [call.args[0] for call in ingest.await_args_list]
+        self.assertEqual(endpoints[:8], ["video", "audio"] * 4)
+        self.assertEqual(endpoints[8:], ["audio"] * 12)
+        self.assertTrue(wakeup.ready.is_set())
+        await wakeup.wait()
+        self.assertFalse(wakeup.ready.is_set())
 
     async def test_mpegts_input_retries_a_jpegxs_decode_failure_once(self):
         """Rebuild after a damaged JPEG XS frame and surface a repeat failure."""
