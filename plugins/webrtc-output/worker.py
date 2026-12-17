@@ -108,10 +108,10 @@ class Worker(NodeWorker):
     def video_settings(self):
         """Apply low-latency defaults and retain the bitrate of an existing software profile."""
         settings = {
-            "video_profile": "constrained-baseline", "pixel_format": "NV12", "video_mode": "source",
+            "video_profile": "constrained-baseline", "video_mode": "source",
             "preset": "p1", "tune": "ultra-low-latency", "multi_pass": "disabled", "rate_control": "cbr",
             "gop_seconds": 0.5, "bitrate_kbps": self.settings.get("video_bitrate_kbps", 4000),
-            **self.settings, "video_codec": "h264", "hardware_codec": "h264",
+            **self.settings, "video_codec": "h264", "hardware_codec": "h264", "pixel_format": "NV12",
         }
         settings["zerolatency"] = (settings["tune"] in {"low-latency", "ultra-low-latency"}
                                    and not settings.get("b_frames") and not settings.get("lookahead_frames"))
