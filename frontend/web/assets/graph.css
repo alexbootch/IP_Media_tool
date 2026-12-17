@@ -166,6 +166,29 @@
   }
 }
 #graph-dialog { max-height: 90vh; overflow: auto; }
+#graph-dialog .graph-dialog-heading {
+  align-items: center;
+  margin-bottom: 1rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--line);
+}
+.graph-dialog-name { flex: 1; min-width: 0; }
+#graph-dialog-title { margin: 0; }
+.graph-name-edit {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.graph-name-edit:enabled { cursor: pointer; }
+.graph-name-edit:enabled:hover { text-decoration: underline; }
+.graph-name-edit:disabled { opacity: 1; }
+#graph-name { width: 100%; }
+#graph-dialog-close { flex: none; margin: 0; }
+#graph-dialog-close:enabled { cursor: pointer; }
 #graph-connections label, #graph-connections select { display: block; width: 100%; }
 #graph-settings { width: 100%; resize: vertical; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; font-family: monospace; }
 #graph-module-settings { --node-field-gap: 0.5rem; }

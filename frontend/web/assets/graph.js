@@ -80,7 +80,8 @@ export function initializeGraph({ request, role, notify }) {
     outputBank: $("node-bank-output"), reload: $("graph-reload"),
     runtime: $("graph-runtime"), dialog: $("graph-dialog"), remove: $("graph-node-delete"),
     zoomIn: $("graph-zoom-in"), zoomOut: $("graph-zoom-out"), zoomReset: $("graph-zoom-reset"), zoomFit: $("graph-zoom-fit"),
-    form: $("graph-form"), name: $("graph-name"), settings: $("graph-settings"), connections: $("graph-connections"),
+    form: $("graph-form"), name: $("graph-name"), nameEdit: $("graph-name-edit"), title: $("graph-dialog-title"),
+    settings: $("graph-settings"), connections: $("graph-connections"),
     moduleSettings: $("graph-module-settings"), jsonSettings: $("graph-json-settings"),
     formError: $("graph-form-error"), save: $("graph-save"), close: $("graph-dialog-close"),
     logDialog: $("graph-log-dialog"), logTitle: $("graph-log-title"), logLines: $("graph-log-lines"),
@@ -998,6 +999,46 @@ export function initializeGraph({ request, role, notify }) {
     }
   }
 
+  /** Show the draft name in the dialog heading. */
+  function displayNodeName(value) {
+    ui.name.value = value;
+    ui.name.hidden = true;
+    ui.title.setAttribute("aria-label", value || "Нода");
+    ui.nameEdit.textContent = value || "Нода";
+    ui.nameEdit.setAttribute("aria-label", `Редагувати назву ноди «${value || "Нода"}»`);
+    ui.nameEdit.hidden = false;
+  }
+
+  /** Replace the heading with an input when the operator activates the name. */
+  function beginNodeRename() {
+    if (formBusy || ui.nameEdit.disabled) return;
+    ui.nameEdit.hidden = true;
+    ui.name.hidden = false;
+    ui.name.focus();
+    ui.name.select();
+  }
+
+  /** Accept a non-empty name into the draft when editing finishes. */
+  function finishNodeRename() {
+    const name = ui.name.value.trim();
+    if (ui.name.hidden || !name) return;
+    displayNodeName(name);
+  }
+
+  /** Accept or cancel the inline edit from the keyboard without submitting the form. */
+  function handleNodeNameKey(event) {
+    if (event.isComposing || !["Enter", "Escape"].includes(event.key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === "Escape") displayNodeName(ui.nameEdit.textContent);
+    else {
+      ui.name.value = ui.name.value.trim();
+      finishNodeRename();
+    }
+    if (ui.name.hidden) ui.nameEdit.focus();
+    else ui.name.reportValidity();
+  }
+
   /** Open creation, revision-bound editing or a read-only view of the config. */
   function openForm(config = null, placement = null) {
     if (graphBusy || drag || wire || bankDrag || ui.dialog.open || (!config && (!canCreate() || !modules.has(placement?.type)))) return;
@@ -1005,9 +1046,8 @@ export function initializeGraph({ request, role, notify }) {
     formPlacement = placement;
     formNodeId = config?.id ?? nodeId();
     const readOnly = Boolean(config && !editable(config));
-    $("graph-dialog-title").textContent = config ? (readOnly ? "Конфігурація ноди" : "Налаштування ноди") : "Додати ноду";
     const type = config?.type ?? placement.type;
-    ui.name.value = config?.name ?? modules.get(type)?.name ?? "";
+    displayNodeName(config?.name ?? modules.get(type)?.name ?? "Нода");
     ui.settings.value = JSON.stringify(config?.settings ?? {}, null, 2);
     const module = modules.get(type);
     const usesEdges = module?.kind === "output" || module?.kind === "processor";
@@ -1018,7 +1058,7 @@ export function initializeGraph({ request, role, notify }) {
       }
     }
     connectionFields(config ?? { connections: {} }, inputs, readOnly);
-    for (const field of [ui.name, ui.settings]) field.disabled = readOnly;
+    for (const field of [ui.name, ui.nameEdit, ui.settings]) field.disabled = readOnly;
     ui.save.hidden = readOnly;
     ui.remove.hidden = !config || readOnly;
     showError(ui.formError);
@@ -1084,6 +1124,12 @@ export function initializeGraph({ request, role, notify }) {
   async function submitConfig(event) {
     event.preventDefault();
     if (formBusy || ui.save.hidden) return;
+    const name = ui.name.value.trim();
+    if (!name) {
+      showError(ui.formError, "Вкажи назву ноди.");
+      beginNodeRename();
+      return;
+    }
     formBusy = true;
     ui.save.disabled = ui.close.disabled = ui.remove.disabled = true;
     showError(ui.formError);
@@ -1104,7 +1150,7 @@ export function initializeGraph({ request, role, notify }) {
         const [source_node_id, source_port_id] = JSON.parse(source.value);
         connections[source.dataset.portId] = { source_node_id, source_port_id };
       }
-      await saveConfig({ ...draft, name: ui.name.value.trim(), settings, connections }, editBase);
+      await saveConfig({ ...draft, name, settings, connections }, editBase);
       ui.dialog.close();
     } catch (failure) {
       showError(ui.formError, failureText(failure));
@@ -1186,6 +1232,9 @@ export function initializeGraph({ request, role, notify }) {
   document.addEventListener("visibilitychange", paintControls);
   new MutationObserver(paintControls).observe($("workspace-view"), { attributeFilter: ["hidden"] });
   ui.close.addEventListener("click", () => ui.dialog.close());
+  ui.nameEdit.addEventListener("click", beginNodeRename);
+  ui.name.addEventListener("blur", finishNodeRename);
+  ui.name.addEventListener("keydown", handleNodeNameKey);
   ui.remove.addEventListener("click", deleteNode);
   ui.logClose.addEventListener("click", () => ui.logDialog.close());
   ui.logRefresh.addEventListener("click", loadNodeLog);
