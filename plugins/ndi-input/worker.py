@@ -8,13 +8,39 @@ from pathlib import Path
 import tempfile
 
 from converter.config.validation import ConfigError
-from converter.ndi.discovery import receive_config
 from converter.node_sdk import DISCONT, NodeWorker, WorkerDiagnostic
-from converter.node_sdk.av_markers import Markers
-from converter.node_sdk.capture_wakeup import AUDIO_SAMPLES, VIDEO_SAMPLES, CaptureWakeup
+from converter.node_sdk.capture_wakeup import CaptureWakeup
 from converter.node_sdk.gst_pipeline import check_bus, link_chain, make, play, set_enum
 from converter.node_sdk.gst_shm import describe_caps, from_gst_buffer, gst, validate_caps, video_flag_map
 from converter.node_sdk.shm import MAX_BYTES, PackedRows
+
+from .av_markers import Markers
+from .ndi_config import receive_config
+
+
+VIDEO_SAMPLES = 4
+AUDIO_SAMPLES = 16
+
+
+async def drain_capture(wakeup, sink_items, ingest, now):
+    """Drain a snapshot of (endpoint, sink) pairs within the video and PCM budgets."""
+    active = sink_items
+    for index in range(1, AUDIO_SAMPLES + 1):
+        remaining = []
+        for endpoint, sink in active:
+            sample = sink.emit("try-pull-sample", 0)
+            if sample is None:
+                continue
+            if await ingest(endpoint, sample, now) is False:
+                return False
+            if index == (VIDEO_SAMPLES if endpoint == "video" else AUDIO_SAMPLES):
+                wakeup.ready.set()
+            else:
+                remaining.append((endpoint, sink))
+        if not remaining:
+            break
+        active = remaining
+    return True
 
 
 SIGNAL_TIMEOUT = 1
@@ -131,7 +157,7 @@ class Worker(NodeWorker):
                     self.metrics["signal_losses"] += 1
                     reason = "video_timeout" if now >= self.last_sample["video"] + SIGNAL_TIMEOUT else "audio_timeout"
                     await self.reset(reason)
-                if not await self.wakeup.drain(tuple(self.sinks.items()), self.ingest, now):
+                if not await drain_capture(self.wakeup, tuple(self.sinks.items()), self.ingest, now):
                     break
                 await self.open_generation(now)
                 await self.wakeup.wait(self.capture_deadline(now))

@@ -8,19 +8,36 @@ import os
 from pathlib import Path
 import tempfile
 
-from converter.ndi.discovery import send_config
 from converter.node_sdk import ConfigError, DISCONT, NodeWorker, WorkerDiagnostic
 from converter.node_sdk.capture_wakeup import CaptureWakeup
 from converter.node_sdk.gst_pipeline import check_bus, link_chain, make, play, set_enum
 from converter.node_sdk.gst_shm import BorrowedVideo, gst, to_gst_buffer, video_flag_map, video_slot_wrapper
-from converter.node_sdk.pcm import PCM_BYTES, pad_pcm
 from converter.node_sdk.shm_wakeup import ShmWakeup
+
+from .ndi_config import send_config
 
 
 MAX_START_SKEW_NS = 250_000_000
 PUSH_AHEAD_NS = 40_000_000
 MAX_LATE_NS = 150_000_000
 MEDIA_TIMEOUT = 5
+
+
+PCM_BYTES = {"S16LE": 2, "S32LE": 4, "F32LE": 4}
+
+
+def pad_pcm(data, sample_bytes, channels, capacity, offset):
+    """Copy signed or float PCM into ordered slots and fill the rest with silence."""
+    input_stride = channels * sample_bytes
+    output_stride = capacity * sample_bytes
+    frames, remainder = divmod(len(data), input_stride)
+    if remainder:
+        raise WorkerDiagnostic("transport_error", "Audio buffer contains an incomplete PCM frame.")
+    output = bytearray(frames * output_stride)
+    for byte_index in range(input_stride):
+        target = offset * sample_bytes + byte_index
+        output[target::output_stride] = data[byte_index::input_stride]
+    return bytes(output)
 
 
 class Worker(NodeWorker):

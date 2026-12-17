@@ -10,19 +10,32 @@ from converter.node_sdk import ConfigError, DISCONT, NodeWorker, WorkerDiagnosti
 from converter.node_sdk.capture_wakeup import CaptureWakeup
 from converter.node_sdk.gst_pipeline import check_bus, link_chain, make, play, set_enum
 from converter.node_sdk.gst_shm import gst, to_gst_buffer, video_flag_map, video_slot_wrapper
-from converter.node_sdk.mpegts_audio import select_pcm
-from converter.node_sdk.mpegts_video import build_video
-from converter.node_sdk.nvenc_video import device_factory
-from converter.node_sdk.pcm import PCM_BYTES
 from converter.node_sdk.shm_wakeup import ShmWakeup
 from converter.runtime.protocol import peer_credentials, read_frame, webrtc_socket, write_frame
 
+from .nvenc_settings import device_factory
 from .peer import Peer
+from .video import build_video
 
 
+PCM_BYTES = {"S16LE": 2, "S32LE": 4, "F32LE": 4}
 SIGNAL_TIMEOUT = 5
 VIEWER_LEASE = 30
 MAX_START_SKEW = 150_000_000
+
+
+def select_pcm(data, sample_bytes, channel_count, slots):
+    """Copy selected sample bytes exactly and zero-fill missing slots."""
+    if channel_count == 2 and slots == (0, 1):
+        return data
+    stride = sample_bytes * channel_count
+    pair_stride = sample_bytes * 2
+    output = bytearray(len(data) // stride * pair_stride)
+    for target, source in enumerate(slots):
+        if source is not None:
+            for offset in range(sample_bytes):
+                output[target * sample_bytes + offset::pair_stride] = data[source * sample_bytes + offset::stride]
+    return bytes(output)
 
 
 class Worker(NodeWorker):

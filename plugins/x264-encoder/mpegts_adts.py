@@ -12,7 +12,7 @@ ADTS_CAPS = "audio/mpeg,mpegversion={version},stream-format=adts,framed=true,bas
 class Mpeg2Adts(GstBase.BaseTransform):
     """Set the MPEG ID in caps and in each CRC-free ADTS header."""
 
-    __gtype_name__ = "IpMediaSrtMpeg2Adts"
+    __gtype_name__ = "IpMediaX264EncoderMpeg2Adts"
     __gstmetadata__ = ("MPEG-2 AAC-LC ADTS", "Filter/Audio", "Select MPEG-2 signaling for AAC-LC", "IP Media Tool")
     __gsttemplates__ = tuple(
         Gst.PadTemplate.new(name, direction, Gst.PadPresence.ALWAYS,

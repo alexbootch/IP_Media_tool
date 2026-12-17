@@ -43,3 +43,5 @@ starting / waiting_source / waiting_signal / running / error → stopping → st
 У діалозі графа controller реалізує також `readSettings()`, який повертає поточні поля модуля для перевірки та збереження оболонкою. `updateConfig(null)` задає початкові значення нової ноди. Активні конфи відкриваються з `context.readOnly`; зміни status і capabilities надходять окремо від draft.
 
 Спільна оболонка зберігає config через versioned API, перевіряє права і надає кнопки lifecycle. Plugin UI визначає протокольні поля та їхній виклад. CSS підключає оболонка з manifest, один раз на тип; instance isolation забезпечують локальні DOM queries, root scope і IDs з UUID.
+
+Модуль може експортувати `sessionRows(detail, { formatNumber, formatBytes })`, щоб повернути власні рядки статистики як масив пар `[підпис, значення]`. Оболонка показує ці рядки разом зі спільними станами, ресурсами та лічильниками SHM. Вхід із прев’ю зберігає скрипт медіапрев’ю у власному каталозі як `preview_worker.py`.

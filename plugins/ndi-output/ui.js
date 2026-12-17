@@ -72,3 +72,15 @@ export function mount(container, { readOnly }) {
     },
   };
 }
+
+/** Format the PCM layout used by this NDI sender. */
+export function sessionRows(detail) {
+  const rows = [];
+  const inputChannels = detail.status?.metrics?.audio_input_channels;
+  const outputChannels = detail.status?.metrics?.audio_output_channels;
+  if (Number.isInteger(inputChannels) && Number.isInteger(outputChannels)) {
+    const silent = outputChannels - inputChannels;
+    rows.push(["Аудіоканали", `${inputChannels} → ${outputChannels}${silent ? ` · тиша: ${silent}` : ""}`]);
+  }
+  return rows;
+}

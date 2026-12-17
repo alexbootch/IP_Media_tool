@@ -1,14 +1,15 @@
 """Send an already multiplexed MPEG-TS generation over SRT."""
 
 import asyncio
+from contextlib import ExitStack, contextmanager
 from ipaddress import ip_address
 import re
 
 from converter.node_sdk import DISCONT, NodeWorker, WorkerDiagnostic
 from converter.node_sdk.gst_pipeline import check_bus, link_chain, make, play
 from converter.node_sdk.gst_shm import gst
-from converter.node_sdk.shm_wakeup import watch_ts_output
-from converter.node_sdk.srt_transport import socket_buffer_query
+from converter.node_sdk.capture_wakeup import CaptureWakeup
+from converter.node_sdk.shm_wakeup import ShmWakeup
 
 
 HOST_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
@@ -23,6 +24,48 @@ def transport_address(address):
         if all(HOST_LABEL.fullmatch(label) for label in address.removesuffix(".").split(".")):
             return address
         raise WorkerDiagnostic("invalid_config", "Enter a valid SRT host name or IP address.") from None
+
+
+TS_PAYLOAD_BYTES = 7 * 188
+DEFAULT_FLIGHT_PACKETS = 25_600
+MIN_BUFFER_BYTES = 16 * 1024 * 1024
+MAX_BUFFER_BYTES = 256 * 1024 * 1024
+# 500 Mbit/s with 25% headroom, in bytes per millisecond.
+BUFFER_BYTES_PER_MS = 78_125
+RTT_ALLOWANCE_MS = 100
+
+
+def socket_buffer_query(latency_ms, *, sending):
+    """Size the libSRT buffer and packet window before connect or listen."""
+    size = min(MAX_BUFFER_BYTES, max(MIN_BUFFER_BYTES, (latency_ms + RTT_ALLOWANCE_MS) * BUFFER_BYTES_PER_MS))
+    flight = max(DEFAULT_FLIGHT_PACKETS, (size + TS_PAYLOAD_BYTES - 1) // TS_PAYLOAD_BYTES)
+    if sending:
+        return f"fc={flight}&sndbuf={size}&payloadsize={TS_PAYLOAD_BYTES}"
+    return f"fc={flight}&rcvbuf={size}"
+
+
+@contextmanager
+def watch_ts_output(Gst, ring, pipeline, app):
+    """Wake a TS sender on SHM commits, bus messages and freed appsrc slots."""
+    wakeup = CaptureWakeup(Gst)
+
+    def on_dequeue(_pad, _info):
+        """Notify the sending loop after appsrc dequeues a transport block."""
+        wakeup.notify()
+        return Gst.PadProbeReturn.OK
+
+    with ExitStack() as cleanup:
+        try:
+            commits = ShmWakeup((ring,), wakeup.ready.set)
+        except OSError as error:
+            raise WorkerDiagnostic("transport_error", f"Cannot watch MPEG-TS input for commits: {error.strerror}.") from error
+        cleanup.callback(commits.close)
+        wakeup.watch_bus(pipeline)
+        cleanup.callback(wakeup.unwatch_bus, pipeline)
+        pad = app.get_static_pad("src")
+        probe = pad.add_probe(Gst.PadProbeType.BUFFER, on_dequeue)
+        cleanup.callback(pad.remove_probe, probe)
+        yield wakeup
 
 
 class Worker(NodeWorker):

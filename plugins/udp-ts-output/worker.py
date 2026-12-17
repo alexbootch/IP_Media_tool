@@ -1,13 +1,15 @@
 """Send an already multiplexed MPEG-TS generation over UDP or RTP/UDP."""
 
 import asyncio
+from contextlib import ExitStack, contextmanager
 from ipaddress import ip_address
 from time import monotonic_ns
 
 from converter.node_sdk import DISCONT, NodeWorker, WorkerDiagnostic
 from converter.node_sdk.gst_pipeline import check_bus, link_chain, make, play
 from converter.node_sdk.gst_shm import gst
-from converter.node_sdk.shm_wakeup import watch_ts_output
+from converter.node_sdk.capture_wakeup import CaptureWakeup
+from converter.node_sdk.shm_wakeup import ShmWakeup
 
 
 TS_PACKETS_PER_DATAGRAM = 7
@@ -15,6 +17,30 @@ TS_PACKET_SIZE = 188
 RTP_HEADER_BYTES = 12
 SOURCE_MAX_BUFFERS = 8
 FRESH_START_NS = 100_000_000
+
+
+@contextmanager
+def watch_ts_output(Gst, ring, pipeline, app):
+    """Wake a TS sender on SHM commits, bus messages and freed appsrc slots."""
+    wakeup = CaptureWakeup(Gst)
+
+    def on_dequeue(_pad, _info):
+        """Notify the sending loop after appsrc dequeues a transport block."""
+        wakeup.notify()
+        return Gst.PadProbeReturn.OK
+
+    with ExitStack() as cleanup:
+        try:
+            commits = ShmWakeup((ring,), wakeup.ready.set)
+        except OSError as error:
+            raise WorkerDiagnostic("transport_error", f"Cannot watch MPEG-TS input for commits: {error.strerror}.") from error
+        cleanup.callback(commits.close)
+        wakeup.watch_bus(pipeline)
+        cleanup.callback(wakeup.unwatch_bus, pipeline)
+        pad = app.get_static_pad("src")
+        probe = pad.add_probe(Gst.PadProbeType.BUFFER, on_dequeue)
+        cleanup.callback(pad.remove_probe, probe)
+        yield wakeup
 
 
 class Worker(NodeWorker):

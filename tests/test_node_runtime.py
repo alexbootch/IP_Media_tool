@@ -1,9 +1,12 @@
 """Linux-only SDK/lifecycle regression source; never executed in the Windows workspace."""
 
+import ast
 import asyncio
 import copy
+from importlib import import_module
 import json
 from pathlib import Path
+import re
 import struct
 import sys
 from tempfile import TemporaryDirectory
@@ -15,8 +18,6 @@ from unittest.mock import AsyncMock, Mock, call, patch
 from converter.config.modules import ModuleRegistry
 from converter.config.validation import ConfigError, SchemaRegistry
 from converter.control.preview import PreviewPool
-from converter.control.preview_worker import wait_for_audio
-from converter.node_sdk import media_input, mpegts_encoder, mpegts_mux, mpegts_video
 from converter.node_sdk.capture_wakeup import CaptureWakeup
 from converter.node_sdk.gst_shm import BorrowedVideo, gst, to_gst_buffer, video_slot_wrapper
 from converter.node_sdk.media import validate_contract
@@ -25,7 +26,6 @@ from converter.node_sdk.shm import (
     DISCONT, RESERVED_RING_ABI, RESERVED_RING_VERSION, RING_ABI, RING_VERSION, MediaFrame, PlanarRows, Ring,
 )
 from converter.node_sdk.shm_wakeup import ShmCommitEvents, ShmWakeup
-from converter.node_sdk.srt_transport import socket_buffer_query
 from converter.node_sdk.worker import WorkerContext, WorkerDiagnostic
 from converter.runtime.protocol import MAX_FRAME, encode_frame
 from converter.runtime.supervisor import Supervisor, WorkerEntry
@@ -34,6 +34,50 @@ from converter.runtime.supervisor import Supervisor, WorkerEntry
 ROOT = Path(__file__).resolve().parents[1]
 NODE_ID = "10000000-0000-4000-8000-000000000001"
 INSTANCE_ID = "20000000-0000-4000-8000-000000000001"
+
+
+def node_module(node_type, name=None):
+    """Resolve the selected plugin's own worker or helper for its regression checks."""
+    module = load_worker(ROOT, node_type).__module__
+    return import_module(f"{module}.{name}") if name else sys.modules[module]
+
+
+class NodeModuleIsolationTests(unittest.TestCase):
+    def test_node_sources_only_import_platform_services_or_their_own_implementation(self):
+        """Catch protocol code or a node form being shared through a common import again."""
+        platform = {
+            "converter.config.validation",
+            "converter.hardware.gpu.probe",
+            "converter.control.preview",
+            "converter.runtime.client",
+            "converter.runtime.protocol",
+            "converter.node_sdk",
+            "converter.node_sdk.capture_wakeup",
+            "converter.node_sdk.gst_pipeline",
+            "converter.node_sdk.gst_shm",
+            "converter.node_sdk.media",
+            "converter.node_sdk.shm",
+            "converter.node_sdk.shm_wakeup",
+        }
+        for manifest in sorted((ROOT / "plugins").glob("*/manifest.json")):
+            with self.subTest(node_type=manifest.parent.name):
+                for source in manifest.parent.glob("*.py"):
+                    tree = ast.parse(source.read_text(encoding="utf-8"), filename=str(source))
+                    for statement in ast.walk(tree):
+                        if isinstance(statement, ast.ImportFrom) and statement.level == 1:
+                            self.assertTrue((source.parent / f"{statement.module}.py").is_file(), source)
+                        elif isinstance(statement, (ast.Import, ast.ImportFrom)):
+                            names = ([alias.name for alias in statement.names] if isinstance(statement, ast.Import)
+                                     else [statement.module or ""])
+                            for name in names:
+                                if name == "converter" or name.startswith("converter."):
+                                    self.assertIn(name, platform, source)
+                                self.assertFalse(name.startswith("ip_media_plugin_"), source)
+                            if isinstance(statement, ast.ImportFrom):
+                                self.assertEqual(statement.level, 0, source)
+                script = (manifest.parent / "ui.js").read_text(encoding="utf-8")
+                for asset in re.findall(r'\bfrom\s+["\'](/assets/[^"\']+)["\']', script):
+                    self.assertEqual(asset, "/assets/node-fields.js", manifest)
 
 
 class PreviewLifecycleTests(unittest.IsolatedAsyncioTestCase):
@@ -73,6 +117,7 @@ class ShmWakeupTests(unittest.IsolatedAsyncioTestCase):
     def test_preview_waits_only_for_audio_commits_or_its_deadline(self):
         """Keep video publications from waking the preview between thumbnails."""
         from contextlib import closing
+        wait_for_audio = node_module("sdi-input", "preview_worker").wait_for_audio
 
         with TemporaryDirectory() as directory:
             audio_path = Path(directory) / "audio.ring"
@@ -483,7 +528,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
     def test_mpegts_budget_includes_enabled_pairs_and_headroom(self):
         """Allow legacy variable TS and validate automatic and manual TS bitrate budgets."""
-        mux_bitrate = mpegts_mux.mux_bitrate
+        mux_bitrate = node_module("x264-encoder", "mpegts_mux").mux_bitrate
         settings = {"bitrate_kbps": 6000, "rate_control": "cbr", "audio_pairs": [
             {"enabled": True, "codec": "aac-mpeg4", "bitrate_kbps": 192},
             {"enabled": False, "codec": "pcm"},
@@ -513,7 +558,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             ("audio/mpeg,mpegversion=1", ["mpegaudioparse", "avdec_mp2float"]),
             ("audio/x-smpte-302m", ["avdec_s302m"]),
         ):
-            with self.subTest(caps=media_caps), patch.object(media_input, "make") as make:
+            with self.subTest(caps=media_caps), patch.object(sys.modules[type(worker).__module__], "make") as make:
                 caps = Gst.Caps.from_string(media_caps)
                 worker.audio_chain(caps.get_structure(0))
                 self.assertEqual([call.args[1] for call in make.call_args_list],
@@ -573,7 +618,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         wakeup = CaptureWakeup(Mock())
         sinks = (("video", Mock()), ("audio", Mock()))
         ingest = AsyncMock(return_value=True)
-        self.assertTrue(await wakeup.drain(sinks, ingest, 0))
+        self.assertTrue(await node_module("ndi-input").drain_capture(wakeup, sinks, ingest, 0))
         endpoints = [call.args[0] for call in ingest.await_args_list]
         self.assertEqual(endpoints[:8], ["video", "audio"] * 4)
         self.assertEqual(endpoints[8:], ["audio"] * 12)
@@ -607,7 +652,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         from converter.node_sdk.gst_shm import gst
 
         Gst = gst()
-        make_element = mpegts_video.make
+        from converter.node_sdk.gst_pipeline import make as make_element
 
         def make_encoder_or_filter(Gst, factory, **properties):
             """Use an identity in place of the hardware encoder for this branch check."""
@@ -619,6 +664,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             ("hevc", "P010_10LE", "P010_10LE", (25, 1), "1080p25", (25, 1)),
         ):
             with self.subTest(codec=codec, source_format=source_format, mode=mode):
+                mpegts_video = node_module("nvh264-encoder" if codec == "h264" else "nvh265-encoder", "mpegts_video")
                 n, d = source_rate
                 description = {"width": 1920, "height": 1080, "format": source_format,
                                "framerate": {"fps_num": n, "fps_den": d}, "interlace_mode": "interleaved",
@@ -644,20 +690,24 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(caps.get_fraction("framerate"), (True, *expected_rate))
                 self.assertEqual(configure.call_args.args[2], expected_rate)
 
-    def test_nvenc_1080p50_caps_accept_interlaced_1080i50_input(self):
+    def test_webrtc_1080p50_caps_accept_interlaced_1080i50_input(self):
         """Check upstream caps queries through a linked field-rate conversion chain."""
         from converter.node_sdk.gst_pipeline import link_chain, make
 
         Gst = gst()
+        video = node_module("webrtc-output", "video")
         for pixel_format in ("UYVY", "v210"):
             with self.subTest(pixel_format=pixel_format):
                 raw = Gst.Caps.from_string(
                     f"video/x-raw,format={pixel_format},width=1920,height=1080,framerate=25/1,"
                     "interlace-mode=interleaved,field-order=top-field-first"
                 )
-                branch = mpegts_video.nvenc_progressive_input(
-                    Gst, raw, {"format": pixel_format}, (1920, 1080, 25, 1), (1920, 1080, 50, 1), "NV12",
-                )
+                source = {"format": pixel_format, "width": 1920, "height": 1080,
+                          "framerate": {"fps_num": 25, "fps_den": 1}, "interlace_mode": "interleaved",
+                          "caps": raw.to_string()}
+                settings = {"video_mode": "source", "pixel_format": "NV12", "video_profile": "constrained-baseline"}
+                with patch.object(video, "profile_sink_caps", return_value=Gst.Caps.new_any()), patch.object(video, "configure_nvenc"):
+                    branch = video.build_video(Gst, source, settings, nvenc_factory="identity")[:-4]
                 pipeline = Gst.Pipeline.new(None)
                 link_chain(pipeline, *branch, make(Gst, "fakesink"))
                 offered = branch[0].get_static_pad("sink").query_caps(raw)
@@ -667,7 +717,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         """Use the full raster at the encoder input and the codestream field height at the mux."""
         from converter.node_sdk.gst_shm import gst
 
-        video = mpegts_video
+        video = node_module("jpegxs-encoder", "mpegts_video")
         Gst = gst()
         settings = {"video_codec": "jpegxs", "video_mode": "source", "pixel_format": "I422_10LE"}
         caps = "video/x-raw,format=I422_10LE,width=1920,height=1080,framerate=25/1"
@@ -685,7 +735,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
     def test_x264_encoder_cbr_sets_vbv_and_hrd(self):
         """Apply the H.264 CBR configuration to the interlaced encoder as well."""
-        video = mpegts_video
+        video = node_module("x264-encoder", "mpegts_video")
         encoder = Mock()
         settings = {"bitrate_kbps": 8000, "b_frames": 0, "rate_control": "cbr"}
         with patch.object(video, "set_enum") as set_enum:
@@ -706,7 +756,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
     def test_jpegxs_mux_uses_frame_rate_and_source_caps(self):
         """Budget two interlaced fields as one frame and defer source-mode validation until caps arrive."""
-        mux_bitrate = mpegts_mux.mux_bitrate
+        mux_bitrate = node_module("jpegxs-encoder", "mpegts_mux").mux_bitrate
         settings = {"video_codec": "jpegxs", "video_mode": "1080i50", "mux_rate_mode": "auto",
                     "jpegxs": {"bits_per_pixel": 3}, "audio_pairs": [{"enabled": True, "codec": "aac-mpeg4"}]}
         self.assertEqual(mux_bitrate(settings), (171300, 171300))
@@ -718,7 +768,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
     def test_encoder_keyframe_seconds_follow_output_frame_rate(self):
         """Use frame rate rather than field rate and keep existing frame-count settings."""
-        video = mpegts_video
+        video = node_module("x264-encoder", "mpegts_video")
         for mode, expected in (("1080p50", 50), ("1080i50", 25), ("1080i5994", 30), ("1080p2398", 24)):
             with self.subTest(mode=mode):
                 self.assertEqual(video.key_interval_frames({}, *video.MODES[mode][2:]), expected)
@@ -746,7 +796,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 first_frame = MediaFrame(b"first", 0, 20_000_000)
                 loop = asyncio.get_running_loop()
                 before = worker.last_output = loop.time()
-                with patch.object(mpegts_encoder, "check_bus"), self.assertRaises(asyncio.CancelledError):
+                with patch.object(sys.modules[type(worker).__module__], "check_bus"), self.assertRaises(asyncio.CancelledError):
                     await worker.feed("video", app, {}, first_frame, wakeup=wakeup)
                 after = loop.time()
                 worker.push.assert_called_once()
@@ -764,7 +814,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         sink = Mock()
         sink.get_current_caps.side_effect = [None, Mock()]
         wakeup = SimpleNamespace(wait=AsyncMock())
-        with patch.object(mpegts_encoder, "check_bus") as check_bus:
+        with patch.object(sys.modules[type(worker).__module__], "check_bus") as check_bus:
             await worker.wait_encoder_caps(sink, wakeup)
         wakeup.wait.assert_awaited_once()
         check_bus.assert_called_once_with(worker.Gst, worker.pipeline)
@@ -793,7 +843,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                                                 "encoder_video_backpressure_drops"), 0)
                 app = Mock()
                 app.get_property.side_effect = (4, 4, queue_level, 4)
-                with patch.object(mpegts_encoder, "check_bus"), self.assertRaises(EOFError):
+                with patch.object(sys.modules[worker_class.__module__], "check_bus"), self.assertRaises(EOFError):
                     await worker.feed("video", app, {}, first_frame, wakeup=wakeup)
                 if expires:
                     worker.push.assert_not_called()
@@ -834,6 +884,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("payloadsize=1316", sink.kwargs["uri"])
         self.assertFalse(sink.kwargs["sync"])
         link.assert_called_once_with(worker.pipeline, app, worker.sink)
+        socket_buffer_query = node_module("srt-input").socket_buffer_query
         receive_options = dict(part.split("=") for part in socket_buffer_query(500, sending=False).split("&"))
         self.assertGreaterEqual(int(receive_options["rcvbuf"]), 300_000_000 // 8 // 2)
         self.assertGreaterEqual(int(receive_options["fc"]) * 1316, int(receive_options["rcvbuf"]))

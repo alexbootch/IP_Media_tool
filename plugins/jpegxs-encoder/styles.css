@@ -1,66 +1,66 @@
-[data-node-type="jpegxs-encoder"] > .node-mpegts-encoder__fields,
-[data-node-type="jpegxs-encoder"] .node-mpegts-encoder__section-content,
-[data-node-type="jpegxs-encoder"] .node-mpegts-encoder__audio {
+[data-node-type="jpegxs-encoder"] > .node-jpegxs-encoder__fields,
+[data-node-type="jpegxs-encoder"] .node-jpegxs-encoder__section-content,
+[data-node-type="jpegxs-encoder"] .node-jpegxs-encoder__audio {
   display: grid;
   gap: var(--node-field-gap);
 }
 
-[data-node-type="jpegxs-encoder"] .node-mpegts-encoder__section {
+[data-node-type="jpegxs-encoder"] .node-jpegxs-encoder__section {
   min-inline-size: 0;
   border: 1px solid var(--line);
   border-radius: 8px;
 }
 
-[data-node-type="jpegxs-encoder"] .node-mpegts-encoder__section > summary {
+[data-node-type="jpegxs-encoder"] .node-jpegxs-encoder__section > summary {
   padding: 0.65rem 0.8rem;
   font-weight: 600;
   cursor: pointer;
 }
 
-[data-node-type="jpegxs-encoder"] .node-mpegts-encoder__section > summary:focus-visible {
+[data-node-type="jpegxs-encoder"] .node-jpegxs-encoder__section > summary:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
   border-radius: 7px;
 }
 
-[data-node-type="jpegxs-encoder"] .node-mpegts-encoder__section-content {
+[data-node-type="jpegxs-encoder"] .node-jpegxs-encoder__section-content {
   min-inline-size: 0;
   padding: 0.8rem;
   border-block-start: 1px solid var(--line);
 }
 
-[data-node-type="jpegxs-encoder"] .node-mpegts-encoder__pair,
-[data-node-type="jpegxs-encoder"] .node-mpegts-encoder__encoder,
-[data-node-type="jpegxs-encoder"] .node-mpegts-encoder__mux {
+[data-node-type="jpegxs-encoder"] .node-jpegxs-encoder__pair,
+[data-node-type="jpegxs-encoder"] .node-jpegxs-encoder__encoder,
+[data-node-type="jpegxs-encoder"] .node-jpegxs-encoder__mux {
   display: grid;
   min-inline-size: 0;
   gap: var(--node-field-gap);
 }
 
-[data-node-type="jpegxs-encoder"] .node-mpegts-encoder__route {
+[data-node-type="jpegxs-encoder"] .node-jpegxs-encoder__route {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   align-items: end;
   gap: var(--node-field-gap);
 }
 
-[data-node-type="jpegxs-encoder"] .node-mpegts-encoder__stepper {
+[data-node-type="jpegxs-encoder"] .node-jpegxs-encoder__stepper {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   column-gap: 0.4rem;
   align-items: end;
 }
 
-[data-node-type="jpegxs-encoder"] .node-mpegts-encoder__stepper > div {
+[data-node-type="jpegxs-encoder"] .node-jpegxs-encoder__stepper > div {
   display: grid;
   margin-block-end: 8px;
 }
 
-[data-node-type="jpegxs-encoder"] .node-mpegts-encoder__stepper > small { grid-column: 1 / -1; }
-[data-node-type="jpegxs-encoder"] .node-mpegts-encoder__stepper input { appearance: textfield; }
-[data-node-type="jpegxs-encoder"] .node-mpegts-encoder__stepper input::-webkit-inner-spin-button { appearance: none; }
+[data-node-type="jpegxs-encoder"] .node-jpegxs-encoder__stepper > small { grid-column: 1 / -1; }
+[data-node-type="jpegxs-encoder"] .node-jpegxs-encoder__stepper input { appearance: textfield; }
+[data-node-type="jpegxs-encoder"] .node-jpegxs-encoder__stepper input::-webkit-inner-spin-button { appearance: none; }
 
-[data-node-type="jpegxs-encoder"] .node-mpegts-encoder__stepper button {
+[data-node-type="jpegxs-encoder"] .node-jpegxs-encoder__stepper button {
   min-width: 2rem;
   padding: 0 0.4rem;
   line-height: 1.25;

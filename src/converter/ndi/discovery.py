@@ -83,15 +83,6 @@ def receive_config(settings):
     }}
 
 
-def send_config(settings):
-    """Translate the sender's isolated discovery and publication groups to native JSON."""
-    addresses = discovery_addresses(settings)
-    groups = ",".join(read_list(settings, "send_groups", ["Public"], 32, 128) or ["Public"])
-    if len(groups.encode("utf-8")) > 248:
-        raise ConfigError("invalid_config", "NDI publication groups exceed 248 UTF-8 bytes.")
-    return {"ndi": {"networks": {"discovery": addresses}, "groups": {"send": groups}}}
-
-
 def discover_sources(settings):
     """Run a fresh finder once, then release its process and private configuration."""
     config = receive_config(settings)

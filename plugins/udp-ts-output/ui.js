@@ -51,3 +51,9 @@ export function mount(container, { readOnly }) {
     },
   };
 }
+
+/** Format this sender's packet volume. */
+export function sessionRows(detail, { formatBytes }) {
+  const bytes = detail.status?.metrics?.udp_bytes_sent;
+  return Number.isFinite(bytes) ? [["Передано через UDP", formatBytes(bytes)]] : [];
+}

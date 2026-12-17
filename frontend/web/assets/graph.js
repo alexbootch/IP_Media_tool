@@ -22,24 +22,6 @@ const SESSION_COUNTER_LABELS = {
   signal_losses: "Втрати сигналу",
   timestamp_drops: "Відкинуто через часові мітки",
   format_drops: "Відкинуто під час зміни формату",
-  srt_reconnects: "Повторні спроби підключення SRT",
-  encoder_backpressure_drops: "Відкинуто через заповнену чергу перед енкодером",
-  srt_socket_errors: "Помилки сокета SRT Caller",
-  srt_peer_disconnects: "Відключення приймачів від SRT Listener",
-  decoder_fallbacks: "Переходи на програмне декодування",
-};
-const SRT_LISTENER_LABELS = {
-  listening: "UDP-порт відкритий, очікує Caller",
-  listen_failed: "Не вдалося відкрити UDP-порт. Перевірте локальну адресу й доступність порту.",
-  caller_rejected: "Caller відхилено через невідповідність Stream ID",
-  caller_connected: "Caller підключився, очікуємо медіадані",
-  receiving: "Медіадані надходять",
-};
-const SRT_DECODER_FALLBACK_LABELS = {
-  hardware_unavailable: "Апаратний декодер недоступний",
-  hardware_unsupported: "Апаратний декодер не прийняв формат потоку",
-  hardware_failed: "Помилка апаратного декодування",
-  hardware_timeout: "Апаратний декодер не видав кадрів вчасно",
 };
 const sessionNumber = new Intl.NumberFormat("uk-UA");
 const sessionTime = new Intl.DateTimeFormat("uk-UA", { dateStyle: "short", timeStyle: "medium" });
@@ -620,7 +602,9 @@ export function initializeGraph({ request, role, notify }) {
 
   /** Open the latest manual session for this node, including a finished session. */
   function openNodeInfo(config) {
-    infoView = { id: config.id, loading: false, controller: new AbortController() };
+    const module = modules.get(config.type);
+    const renderer = module ? import(moduleAsset(module, "path")).then(({ sessionRows }) => sessionRows).catch(() => null) : null;
+    infoView = { id: config.id, loading: false, controller: new AbortController(), renderer };
     ui.infoTitle.textContent = `Статистика сесії · ${config.name}`;
     ui.infoNotice.textContent = "Завантаження…";
     ui.infoNotice.hidden = false;
@@ -637,7 +621,7 @@ export function initializeGraph({ request, role, notify }) {
   }
 
   /** Show counters and timings from the supervisor without exposing raw caps or IDs. */
-  function paintNodeInfo(detail) {
+  function paintNodeInfo(detail, sessionRows) {
     const session = detail.session;
     ui.infoNotice.hidden = Boolean(session);
     ui.infoNotice.textContent = session ? "" : "Для цієї ноди ще немає статистики сесії.";
@@ -661,55 +645,10 @@ export function initializeGraph({ request, role, notify }) {
       if (Number.isInteger(detail.last_exit_code)) rows.push(["Останній код завершення", detail.last_exit_code]);
       for (const [key, label] of Object.entries(SESSION_COUNTER_LABELS)) {
         const value = session.counters[key];
-        const resumedOutput = key === "srt_reconnects" && detail.status?.node_type === "srt-ts-output";
         if (!Number.isFinite(value)) continue;
-        let formatted = sessionNumber.format(value);
-        if (key === "encoder_backpressure_drops") {
-          const { encoder_video_backpressure_drops: video, encoder_audio_backpressure_drops: audio } = session.counters;
-          if (Number.isFinite(video) && Number.isFinite(audio)) {
-            formatted += ` · відео ${sessionNumber.format(video)} · аудіо ${sessionNumber.format(audio)}`;
-          }
-        }
-        rows.push([resumedOutput ? "Відновлення передачі SRT" : label, formatted]);
+        rows.push([label, sessionNumber.format(value)]);
       }
-      const viewers = detail.status?.metrics?.webrtc_viewers;
-      if (Number.isInteger(viewers)) {
-        rows.push(["Глядачі WebRTC", sessionNumber.format(viewers)]);
-        const codec = detail.status.metrics.video_codec;
-        if (codec) rows.push(["Відеокодек", codec]);
-      }
-      if (["srt-input", "udp-ts-input"].includes(detail.status?.node_type)) {
-        const metrics = detail.status.metrics;
-        const listener = SRT_LISTENER_LABELS[metrics?.srt_listener_stage];
-        const decoder = metrics?.decoder;
-        const reason = SRT_DECODER_FALLBACK_LABELS[metrics?.decoder_fallback_reason];
-        if (listener) rows.push(["SRT Listener", listener]);
-        if (metrics?.video_codec) rows.push(["Відеокодек", metrics.video_codec]);
-        if (decoder) rows.push(["Декодер", `${metrics.decoder_hardware ? "Апаратний" : "Програмний"} · ${decoder}`]);
-        if (metrics?.video_shm_format) rows.push(["Формат у SHM", metrics.video_shm_format]);
-        if (reason) rows.push(["Причина переходу на CPU", reason]);
-      }
-      if (["srt-ts-output", "x264-encoder", "jpegxs-encoder", "nvh264-encoder", "nvh265-encoder"].includes(detail.status?.node_type)) {
-        const { mpegts_audio_pairs: pairs, mpegts_silent_channels: silence, srt_bytes_sent: sent,
-          ts_bytes: published, video_codec: codec, mpegts_bitrate_kbps: muxRate, mpegts_minimum_kbps: muxMinimum } = detail.status.metrics;
-        if (codec) rows.push(["Відеокодек", codec]);
-        if (Number.isInteger(pairs)) rows.push(["Аудіопари в MPEG-TS", sessionNumber.format(pairs)]);
-        if (silence) rows.push(["Аудіоканали з тишею", sessionNumber.format(silence)]);
-        if (muxRate) rows.push(["Цільовий бітрейт MPEG-TS", `${sessionNumber.format(muxRate)} кбіт/с`]);
-        if (muxMinimum) rows.push(["Мінімальний бітрейт MPEG-TS із запасом", `${sessionNumber.format(muxMinimum)} кбіт/с`]);
-        if (Number.isFinite(sent)) rows.push(["Передано через SRT", formatBytes(sent)]);
-        if (Number.isFinite(published)) rows.push(["Опубліковано MPEG-TS у SHM", formatBytes(published)]);
-      }
-      const udpBytes = detail.status?.metrics?.udp_bytes_sent;
-      if (Number.isFinite(udpBytes)) rows.push(["Передано через UDP", formatBytes(udpBytes)]);
-      const delay = detail.status?.metrics?.playout_delay_ms;
-      if (Number.isFinite(delay)) rows.push(["Буфер відтворення", `${sessionNumber.format(delay)} мс`]);
-      const inputChannels = detail.status?.metrics?.audio_input_channels;
-      const outputChannels = detail.status?.metrics?.audio_output_channels;
-      if (Number.isInteger(inputChannels) && Number.isInteger(outputChannels)) {
-        const silent = outputChannels - inputChannels;
-        rows.push(["Аудіоканали", `${inputChannels} → ${outputChannels}${silent ? ` · тиша: ${silent}` : ""}`]);
-      }
+      if (sessionRows) rows.push(...sessionRows(detail, { formatNumber: (value) => sessionNumber.format(value), formatBytes }));
     }
     if (detail.status?.error?.message) rows.push(["Остання помилка", detail.status.error.message]);
     const contents = document.createDocumentFragment();
@@ -726,8 +665,9 @@ export function initializeGraph({ request, role, notify }) {
       const detail = await request(`/api/nodes/${view.id}/status`, {
         signal: AbortSignal.any([view.controller.signal, AbortSignal.timeout(7000)]),
       });
+      const sessionRows = await view.renderer;
       if (infoView !== view || !ui.infoDialog.open) return;
-      paintNodeInfo(detail);
+      paintNodeInfo(detail, sessionRows);
       showError(ui.infoError);
     } catch (failure) {
       if (infoView === view && ui.infoDialog.open) {

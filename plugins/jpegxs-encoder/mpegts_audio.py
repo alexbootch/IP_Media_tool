@@ -4,7 +4,9 @@ from collections import defaultdict
 
 from converter.node_sdk import WorkerDiagnostic
 from converter.node_sdk.gst_pipeline import link_chain, make, set_enum
-from converter.node_sdk.pcm import PCM_BYTES
+
+
+PCM_BYTES = {"S16LE": 2, "S32LE": 4, "F32LE": 4}
 
 
 def add_audio(worker, tracks, mux):

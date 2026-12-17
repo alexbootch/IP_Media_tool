@@ -5,10 +5,11 @@ from dataclasses import replace
 from threading import Lock
 
 from converter.node_sdk import DISCONT, NodeWorker, WorkerDiagnostic
-from converter.node_sdk.av_markers import Markers
 from converter.node_sdk.gst_pipeline import check_bus, decklink_id, link_chain, make, play, set_enum
 from converter.node_sdk.gst_shm import describe_caps, from_gst_buffer, gst, validate_caps, video_flag_map
 from converter.node_sdk.shm import MAX_BYTES, PackedRows, ring_size
+
+from .av_markers import Markers
 
 
 VIDEO_FORMATS = {"UYVY", "v210", "ARGB", "BGRA", "r210"}

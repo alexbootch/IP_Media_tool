@@ -4,10 +4,6 @@ import asyncio
 from threading import Lock
 
 
-VIDEO_SAMPLES = 4
-AUDIO_SAMPLES = 16
-
-
 class CaptureWakeup:
     """Coalesce notifications and keep queue draining on one asyncio loop."""
 
@@ -72,23 +68,3 @@ class CaptureWakeup:
             except TimeoutError:
                 pass
         self.ready.clear()
-
-    async def drain(self, sink_items, ingest, now):
-        """Drain a snapshot of (endpoint, sink) pairs within the video and PCM budgets."""
-        active = sink_items
-        for index in range(1, AUDIO_SAMPLES + 1):
-            remaining = []
-            for endpoint, sink in active:
-                sample = sink.emit("try-pull-sample", 0)
-                if sample is None:
-                    continue
-                if await ingest(endpoint, sample, now) is False:
-                    return False
-                if index == (VIDEO_SAMPLES if endpoint == "video" else AUDIO_SAMPLES):
-                    self.ready.set()
-                else:
-                    remaining.append((endpoint, sink))
-            if not remaining:
-                break
-            active = remaining
-        return True

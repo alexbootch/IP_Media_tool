@@ -357,7 +357,7 @@ async def node_preview(node_id: str, request: Request, viewer: PreviewViewerId, 
             return False
         return True
 
-    return PreviewResponse(PREVIEWS.stream((node_id, current[0]["username"], viewer), authorized),
+    return PreviewResponse(PREVIEWS.stream((node_id, current[0]["username"], viewer), authorized, node_type=config["type"]),
                            media_type=f"multipart/x-mixed-replace; boundary={BOUNDARY}",
                            headers={"X-Accel-Buffering": "no"})
 
