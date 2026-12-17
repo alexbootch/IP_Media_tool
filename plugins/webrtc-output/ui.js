@@ -79,7 +79,6 @@ const TUNING = {
 const RATES = { cbr: "Постійний бітрейт (CBR)", vbr: "Змінний бітрейт (VBR)", cqp: "Постійний квантизатор (CQP)" };
 const LIMITS = { lookahead_frames: ["Аналіз наперед, кадрів", 64],
   vbv_kbits: ["Буфер VBV, кбіт", 1000000] };
-const FLAGS = { spatial_aq: "Просторове адаптивне квантування", temporal_aq: "Часове адаптивне квантування" };
 
 /** Draw the per-device controls using only verified combinations reported by the GPU probe. */
 function mountNvencSettings(container, {
@@ -102,10 +101,6 @@ function mountNvencSettings(container, {
     [key, appendField(container, label, selectField([], ""), { readOnly })]));
   const integers = Object.fromEntries(Object.entries(LIMITS).map(([key, [label, max]]) =>
     [key, appendField(container, label, numberInput(0, max), { readOnly })]));
-  const flags = Object.fromEntries(Object.entries(FLAGS).map(([key, label]) => {
-    const check = Object.assign(document.createElement("input"), { type: "checkbox" });
-    return [key, appendField(container, label, check, { readOnly })];
-  }));
   const linked = [mode, rate, ...Object.values(enums)];
   let choices = new Map();
   let snapshot;
@@ -148,10 +143,6 @@ function mountNvencSettings(container, {
       field.disabled = readOnly || !max || restricted;
       field.parentElement.hidden = !max || restricted;
     }
-    for (const [key, field] of Object.entries(flags)) {
-      field.disabled = readOnly || !options[key];
-      field.parentElement.hidden = !options[key];
-    }
     for (const [field, visible] of [[bitrate, Boolean(available) && rate.value !== "cqp"],
       [peak, rate.value === "vbr"], [quantizer, rate.value === "cqp"]]) {
       field.disabled = readOnly || !visible;
@@ -159,7 +150,8 @@ function mountNvencSettings(container, {
     }
     peak.setCustomValidity(peak.value && peak.valueAsNumber < bitrate.valueAsNumber
       ? "Максимальний бітрейт має бути не меншим за цільовий." : "");
-    status.textContent = available ? available.codec.element
+    status.hidden = Boolean(available);
+    status.textContent = available ? ""
       : snapshot?.query_running || !snapshot ? "Перевірка можливостей NVIDIA…"
         : "Підтверджені режими NVENC для вибраної карти недоступні.";
   }
@@ -170,7 +162,6 @@ function mountNvencSettings(container, {
       draft.gpu_id = gpu.value;
       for (const key of ["video_mode", "rate_control", ...Object.keys(TUNING)]) delete draft[key];
       for (const field of Object.values(integers)) field.value = 0;
-      for (const field of Object.values(flags)) field.checked = false;
     } else if (target === mode) draft.video_mode = mode.value;
     else if (target === rate) draft.rate_control = rate.value;
     else {
@@ -190,7 +181,6 @@ function mountNvencSettings(container, {
       quantizer.value = settings.quantizer ?? 23;
       gop.value = settings.gop_seconds ?? defaults.gop_seconds;
       for (const [key, field] of Object.entries(integers)) field.value = settings[key] ?? 0;
-      for (const [key, field] of Object.entries(flags)) field.checked = settings[key] ?? false;
       this.updateCapabilities(snapshot);
     },
     /** Ignore unverified GPU inventory and retain the current operator selection. */
@@ -223,9 +213,9 @@ function mountNvencSettings(container, {
       if (rate.value === "cqp") settings.quantizer = quantizer.valueAsNumber;
       else settings.bitrate_kbps = bitrate.valueAsNumber;
       if (rate.value === "vbr" && peak.value) settings.max_bitrate_kbps = peak.valueAsNumber;
-      for (const [key, field] of Object.entries({ ...enums, ...integers, ...flags })) {
+      for (const [key, field] of Object.entries({ ...enums, ...integers })) {
         if (field.disabled) continue;
-        settings[key] = field.type === "checkbox" ? field.checked : field.type === "number" ? field.valueAsNumber : field.value;
+        settings[key] = field.type === "number" ? field.valueAsNumber : field.value;
       }
       return settings;
     },

@@ -23,8 +23,6 @@
     "quantizer": { "type": "integer", "minimum": 0, "maximum": 51 },
     "gop_seconds": { "type": "number", "minimum": 0.02, "maximum": 60, "default": 0.5 },
     "lookahead_frames": { "type": "integer", "minimum": 0, "maximum": 64 },
-    "vbv_kbits": { "type": "integer", "minimum": 0, "maximum": 1000000 },
-    "spatial_aq": { "type": "boolean" },
-    "temporal_aq": { "type": "boolean" }
+    "vbv_kbits": { "type": "integer", "minimum": 0, "maximum": 1000000 }
   }
 }

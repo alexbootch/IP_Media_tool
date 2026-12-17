@@ -189,6 +189,7 @@ class WebRtcOutputTests(unittest.IsolatedAsyncioTestCase):
         for key, value in {
             "port": 8081, "video_profile": "constrained-baseline", "pixel_format": "NV12",
             "b_frames": 0, "video_bitrate_kbps": 4000, "max_viewers": 8, "gop_frames": 25,
+            "spatial_aq": False, "temporal_aq": False,
         }.items():
             with self.subTest(key=key), self.assertRaises(ConfigError):
                 schemas.validate_schema(schema, uri, store, {key: value})

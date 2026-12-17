@@ -18,7 +18,6 @@ ENUM_SETTINGS = {
     "multi_pass": ("multi-pass", ("disabled", "two-pass-quarter", "two-pass")),
 }
 INTEGER_SETTINGS = {"lookahead_frames": "rc-lookahead", "vbv_kbits": "vbv-buffer-size"}
-BOOLEAN_SETTINGS = {"spatial_aq": "spatial-aq", "temporal_aq": "temporal-aq"}
 CQP_PROPERTIES = ("qp-const-i", "qp-const-p", "qp-const-b")
 
 
@@ -100,8 +99,6 @@ def tuning_options(encoder):
     for key, name in INTEGER_SETTINGS.items():
         prop = encoder.find_property(name)
         options[key] = int(prop.maximum) if prop is not None else 0
-    for key, name in BOOLEAN_SETTINGS.items():
-        options[key] = encoder.find_property(name) is not None
     return options
 
 
@@ -126,11 +123,6 @@ def configure_nvenc(encoder, settings, fps):
                 raise ValueError(key)
             if options[key]:
                 encoder.set_property(prop, value)
-        for key, prop in BOOLEAN_SETTINGS.items():
-            if settings.get(key):
-                if not options[key]:
-                    raise ValueError(key)
-                encoder.set_property(prop, True)
         if encoder.find_property("bframes") is not None:
             encoder.set_property("bframes", 0)
         if settings.get("tune") == "ultra-low-latency" and settings.get("lookahead_frames"):
