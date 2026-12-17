@@ -77,13 +77,13 @@ const TUNING = {
     "two-pass": "Два проходи · повна роздільність" }, "disabled"],
 };
 const RATES = { cbr: "Постійний бітрейт (CBR)", vbr: "Змінний бітрейт (VBR)", cqp: "Постійний квантизатор (CQP)" };
-const LIMITS = { b_frames: ["B-кадри, максимум", 16], lookahead_frames: ["Аналіз наперед, кадрів", 64],
+const LIMITS = { lookahead_frames: ["Аналіз наперед, кадрів", 64],
   vbv_kbits: ["Буфер VBV, кбіт", 1000000] };
 const FLAGS = { spatial_aq: "Просторове адаптивне квантування", temporal_aq: "Часове адаптивне квантування" };
 
 /** Draw the per-device controls using only verified combinations reported by the GPU probe. */
 function mountNvencSettings(container, {
-  codec, readOnly, modeChoices, numberInput, gopField, defaults = {}, filterModes,
+  readOnly, modeChoices, numberInput, gopField, defaults,
 }) {
   const status = document.createElement("small");
   status.className = "field-help";
@@ -91,7 +91,6 @@ function mountNvencSettings(container, {
   const gpu = appendField(container, "Відеокарта NVIDIA", selectField([], ""), { readOnly });
   gpu.required = true;
   container.append(status);
-  const profile = appendField(container, "Профіль енкодера", selectField([], ""), { readOnly });
   const mode = appendField(container, "Режим відео", selectField([], ""), { readOnly });
   const rate = appendField(container, "Керування бітрейтом", selectField([], ""), { readOnly });
   const bitrate = appendField(container, "Бітрейт відео, кбіт/с", numberInput(100, 1000000), { readOnly });
@@ -107,7 +106,7 @@ function mountNvencSettings(container, {
     const check = Object.assign(document.createElement("input"), { type: "checkbox" });
     return [key, appendField(container, label, check, { readOnly })];
   }));
-  const linked = [profile, mode, rate, ...Object.values(enums)];
+  const linked = [mode, rate, ...Object.values(enums)];
   let choices = new Map();
   let snapshot;
   let draft = {};
@@ -127,14 +126,11 @@ function mountNvencSettings(container, {
     field.setCustomValidity(usable ? "" : "Оберіть доступне значення.");
   }
 
-  /** Keep rate, profile and optional tuning controls consistent with the current device. */
+  /** Keep the rate and optional tuning controls consistent with the current device. */
   function refresh() {
     const available = choices.get(gpu.value);
-    const profiles = available?.codec.encoder_modes ?? [];
     const options = available?.codec.encoder_options ?? {};
-    showChoices(profile, profiles.map(({ profile: name }) => [name, name]), draft.video_profile,
-      defaults.video_profile ?? (codec === "h264" ? "high" : "main"));
-    const modes = profiles.find((item) => item.profile === profile.value)?.modes ?? [];
+    const modes = available?.modes ?? [];
     showChoices(mode, modeChoices.filter(([key]) => modes.includes(key)).map(([key, label]) =>
       [key, key === "source" ? "Як у джерела · з деінтерлейсом за потреби" : label]), draft.video_mode, "source");
     showChoices(rate, (options.rate_control ?? []).map((key) => [key, RATES[key]]), draft.rate_control, "cbr");
@@ -147,8 +143,7 @@ function mountNvencSettings(container, {
     const ultraLow = enums.tune.value === "ultra-low-latency";
     for (const [key, field] of Object.entries(integers)) {
       const max = Math.min(options[key] ?? 0, LIMITS[key][1]);
-      const restricted = (ultraLow && key !== "vbv_kbits") ||
-        (key === "b_frames" && ["baseline", "constrained-baseline"].includes(profile.value));
+      const restricted = ultraLow && key === "lookahead_frames";
       field.max = max;
       field.disabled = readOnly || !max || restricted;
       field.parentElement.hidden = !max || restricted;
@@ -173,13 +168,9 @@ function mountNvencSettings(container, {
   function updateField(target) {
     if (target === gpu) {
       draft.gpu_id = gpu.value;
-      for (const key of ["video_profile", "video_mode", "rate_control", ...Object.keys(TUNING)]) delete draft[key];
+      for (const key of ["video_mode", "rate_control", ...Object.keys(TUNING)]) delete draft[key];
       for (const field of Object.values(integers)) field.value = 0;
       for (const field of Object.values(flags)) field.checked = false;
-    } else if (target === profile) {
-      draft.video_profile = profile.value;
-      const next = choices.get(gpu.value)?.codec.encoder_modes.find((item) => item.profile === profile.value);
-      draft.video_mode = next?.modes.includes(mode.value) ? mode.value : undefined;
     } else if (target === mode) draft.video_mode = mode.value;
     else if (target === rate) draft.rate_control = rate.value;
     else {
@@ -194,10 +185,10 @@ function mountNvencSettings(container, {
     /** Apply a saved GPU and tuning draft before loading the capability snapshot. */
     updateConfig(settings) {
       draft = { ...settings };
-      bitrate.value = settings.bitrate_kbps ?? defaults.bitrate_kbps ?? 6000;
+      bitrate.value = settings.bitrate_kbps ?? defaults.bitrate_kbps;
       peak.value = settings.max_bitrate_kbps ?? "";
       quantizer.value = settings.quantizer ?? 23;
-      gop.value = settings.gop_seconds ?? defaults.gop_seconds ?? 1;
+      gop.value = settings.gop_seconds ?? defaults.gop_seconds;
       for (const [key, field] of Object.entries(integers)) field.value = settings[key] ?? 0;
       for (const [key, field] of Object.entries(flags)) field.checked = settings[key] ?? false;
       this.updateCapabilities(snapshot);
@@ -207,11 +198,11 @@ function mountNvencSettings(container, {
       snapshot = result;
       choices = new Map();
       for (const adapter of result?.stale ? [] : result?.adapters ?? []) {
-        const entry = adapter.codecs?.find((item) => item.codec === codec && item.encoder_modes?.length &&
+        const entry = adapter.codecs?.find((item) => item.codec === "h264" && item.encoder_modes?.length &&
           item.encoder_options?.rate_control?.length);
         if (!entry) continue;
-        const modes = filterModes ? filterModes(entry.encoder_modes) : entry.encoder_modes;
-        if (modes.length) choices.set(adapter.adapter_id, { adapter, codec: { ...entry, encoder_modes: modes } });
+        const modes = browserModes(entry.encoder_modes);
+        if (modes.length) choices.set(adapter.adapter_id, { adapter, codec: entry, modes });
       }
       const saved = draft.gpu_id ?? (choices.size === 1 ? choices.keys().next().value : undefined);
       showChoices(gpu, [...choices].map(([key, { adapter }]) => [key, `${adapter.display_name} · ${adapter.pci_bus_id}`]),
@@ -222,17 +213,12 @@ function mountNvencSettings(container, {
     onEdit(target) {
       if (container.contains(target)) updateField(target);
     },
-    /** Return the effective video rate used for the mux budget. */
-    muxRate() {
-      if (rate.value === "cqp") return null;
-      return rate.value === "vbr" && peak.value ? peak.valueAsNumber : bitrate.valueAsNumber;
-    },
     /** Serialize only supported and applicable NVENC controls. */
     readSettings() {
       if (!choices.has(gpu.value) || linked.some((field) => !field.parentElement.hidden && !field.checkValidity())) {
         throw new Error("Оберіть NVIDIA GPU та доступні для неї параметри відео.");
       }
-      const settings = { gpu_id: gpu.value, video_profile: profile.value,
+      const settings = { gpu_id: gpu.value,
         video_mode: mode.value, rate_control: rate.value, gop_seconds: gop.valueAsNumber };
       if (rate.value === "cqp") settings.quantizer = quantizer.valueAsNumber;
       else settings.bitrate_kbps = bitrate.valueAsNumber;
@@ -246,12 +232,10 @@ function mountNvencSettings(container, {
   };
 }
 
-/** Return the supported video modes for each browser profile at the fixed NV12 format. */
-function browserModes(modes) {
-  const profiles = ["constrained-baseline", "baseline", "main", "high"];
-  return modes.filter(({ profile }) => profiles.includes(profile))
-    .map(({ profile, formats }) => ({ profile, modes: formats.find(({ format }) => format === "NV12")?.modes ?? [] }))
-    .filter(({ modes }) => modes.length);
+/** Return the modes supported for Constrained Baseline with NV12 input. */
+function browserModes(profiles) {
+  const profile = profiles.find(({ profile: name }) => name === "constrained-baseline");
+  return profile?.formats.find(({ format }) => format === "NV12")?.modes ?? [];
 }
 
 /** Mount the common NVENC editor with defaults for low-latency playback. */
@@ -260,8 +244,8 @@ export function mount(container, { readOnly }) {
   fields.className = "node-webrtc-output__fields";
   container.append(fields);
   const nvenc = mountNvencSettings(fields, {
-    codec: "h264", readOnly, modeChoices: VIDEO_MODES, numberInput, gopField, filterModes: browserModes,
-    defaults: { video_profile: "constrained-baseline", bitrate_kbps: 4000, preset: "p1",
+    readOnly, modeChoices: VIDEO_MODES, numberInput, gopField,
+    defaults: { bitrate_kbps: 4000, preset: "p1",
       tune: "ultra-low-latency", gop_seconds: 0.5 },
   });
   let dirty = false;
@@ -282,8 +266,7 @@ export function mount(container, { readOnly }) {
     /** Load the saved settings or the defaults for a new output. */
     updateConfig(config) {
       if (dirty) return;
-      const settings = config?.settings ?? {};
-      nvenc.updateConfig({ ...settings, bitrate_kbps: settings.bitrate_kbps ?? settings.video_bitrate_kbps });
+      nvenc.updateConfig(config?.settings ?? {});
     },
     /** Populate device-supported modes when the graph receives GPU capabilities. */
     updateCapabilities(capabilities) {

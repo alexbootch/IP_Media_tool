@@ -14,8 +14,6 @@
                "2160p5994", "2160p60"],
       "default": "source"
     },
-    "video_profile": { "enum": ["constrained-baseline", "baseline", "main", "high"], "default": "constrained-baseline" },
-    "pixel_format": { "const": "NV12", "deprecated": true },
     "preset": { "enum": ["p1", "p2", "p3", "p4", "p5", "p6", "p7"], "default": "p1" },
     "tune": { "enum": ["high-quality", "low-latency", "ultra-low-latency"], "default": "ultra-low-latency" },
     "multi_pass": { "enum": ["disabled", "two-pass-quarter", "two-pass"] },
@@ -24,12 +22,9 @@
     "max_bitrate_kbps": { "type": "integer", "minimum": 100, "maximum": 1000000 },
     "quantizer": { "type": "integer", "minimum": 0, "maximum": 51 },
     "gop_seconds": { "type": "number", "minimum": 0.02, "maximum": 60, "default": 0.5 },
-    "b_frames": { "type": "integer", "minimum": 0, "maximum": 16 },
     "lookahead_frames": { "type": "integer", "minimum": 0, "maximum": 64 },
     "vbv_kbits": { "type": "integer", "minimum": 0, "maximum": 1000000 },
     "spatial_aq": { "type": "boolean" },
-    "temporal_aq": { "type": "boolean" },
-    "video_bitrate_kbps": { "type": "integer", "minimum": 250, "maximum": 25000, "deprecated": true },
-    "max_viewers": { "type": "integer", "minimum": 1, "maximum": 16, "deprecated": true }
+    "temporal_aq": { "type": "boolean" }
   }
 }

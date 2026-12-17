@@ -17,7 +17,7 @@ ENUM_SETTINGS = {
     "tune": ("tune", ("high-quality", "low-latency", "ultra-low-latency")),
     "multi_pass": ("multi-pass", ("disabled", "two-pass-quarter", "two-pass")),
 }
-INTEGER_SETTINGS = {"b_frames": "bframes", "lookahead_frames": "rc-lookahead", "vbv_kbits": "vbv-buffer-size"}
+INTEGER_SETTINGS = {"lookahead_frames": "rc-lookahead", "vbv_kbits": "vbv-buffer-size"}
 BOOLEAN_SETTINGS = {"spatial_aq": "spatial-aq", "temporal_aq": "temporal-aq"}
 CQP_PROPERTIES = ("qp-const-i", "qp-const-p", "qp-const-b")
 
@@ -131,9 +131,9 @@ def configure_nvenc(encoder, settings, fps):
                 if not options[key]:
                     raise ValueError(key)
                 encoder.set_property(prop, True)
-        if settings.get("b_frames") and settings["video_profile"] in {"baseline", "constrained-baseline"}:
-            raise ValueError("b_frames")
-        if settings.get("tune") == "ultra-low-latency" and (settings.get("lookahead_frames") or settings.get("b_frames")):
+        if encoder.find_property("bframes") is not None:
+            encoder.set_property("bframes", 0)
+        if settings.get("tune") == "ultra-low-latency" and settings.get("lookahead_frames"):
             raise ValueError("ultra-low-latency")
         encoder.set_property("gop-size", key_interval_frames(settings, *fps))
         encoder.set_property("repeat-sequence-header", True)
@@ -144,7 +144,7 @@ def configure_nvenc(encoder, settings, fps):
                 encoder.set_property(property_name, settings.get("quantizer", 23))
         else:
             # The nvcodec properties are in units of 1024 bits, while the UI uses SI kbit.
-            target = settings.get("bitrate_kbps", 6000)
+            target = settings["bitrate_kbps"]
             encoder.set_property("bitrate", target * 1000 // 1024)
             if rate_control == "vbr":
                 peak = settings.get("max_bitrate_kbps", target)

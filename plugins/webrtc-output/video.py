@@ -32,10 +32,8 @@ def output_dimensions(description, mode):
 
 
 def key_interval_frames(settings, fps_num, fps_den):
-    """Resolve a time interval against the output frame rate, or honor a legacy count."""
-    if "gop_frames" in settings:
-        return settings["gop_frames"]
-    seconds = Fraction(str(settings.get("gop_seconds", 1)))
+    """Resolve the configured GOP duration against the exact output frame rate."""
+    seconds = Fraction(str(settings["gop_seconds"]))
     return max(1, round(seconds * Fraction(fps_num, fps_den)))
 
 

@@ -185,19 +185,21 @@ class WebRtcOutputTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(module["ports"]["in"]["contract_type"], "raw_av")
         self.assertTrue(module["ports"]["in"]["required"])
         schema, uri, store = (module[name] for name in ("schema", "uri", "store"))
-        schemas.validate_schema(schema, uri, store, {"video_bitrate_kbps": 4000, "max_viewers": 8})
-        with self.assertRaises(ConfigError):
-            schemas.validate_schema(schema, uri, store, {"port": 8081})
-        schemas.validate_schema(schema, uri, store, {"pixel_format": "NV12", "video_mode": "720p50", "preset": "p1"})
-        with self.assertRaises(ConfigError):
-            schemas.validate_schema(schema, uri, store, {"pixel_format": "P010_10LE"})
+        schemas.validate_schema(schema, uri, store, {"bitrate_kbps": 4000, "video_mode": "720p50", "preset": "p1"})
+        for key, value in {
+            "port": 8081, "video_profile": "constrained-baseline", "pixel_format": "NV12",
+            "b_frames": 0, "video_bitrate_kbps": 4000, "max_viewers": 8, "gop_frames": 25,
+        }.items():
+            with self.subTest(key=key), self.assertRaises(ConfigError):
+                schemas.validate_schema(schema, uri, store, {key: value})
 
-    def test_webrtc_existing_bitrate_is_retained_with_nvenc_defaults(self):
-        """Load a prior software config through the hardware settings without changing its bitrate."""
+    def test_webrtc_uses_fixed_browser_profile_with_nvenc_defaults(self):
+        """Keep the configured bitrate and enforce the browser profile and pixel format."""
         worker = load_worker(ROOT, "webrtc-output")(Mock())
-        worker.settings = {"video_bitrate_kbps": 4500, "max_viewers": 8}
+        worker.settings = {"bitrate_kbps": 4500}
         settings = worker.video_settings()
         self.assertEqual(settings["bitrate_kbps"], 4500)
+        self.assertEqual((settings["video_profile"], settings["pixel_format"]), ("constrained-baseline", "NV12"))
         self.assertEqual((settings["hardware_codec"], settings["preset"], settings["tune"]),
                          ("h264", "p1", "ultra-low-latency"))
         self.assertTrue(settings["zerolatency"])
