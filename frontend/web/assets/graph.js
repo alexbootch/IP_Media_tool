@@ -673,7 +673,11 @@ export function initializeGraph({ request, role, notify }) {
         rows.push([resumedOutput ? "Відновлення передачі SRT" : label, formatted]);
       }
       const viewers = detail.status?.metrics?.webrtc_viewers;
-      if (Number.isInteger(viewers)) rows.push(["Глядачі WebRTC", sessionNumber.format(viewers)]);
+      if (Number.isInteger(viewers)) {
+        rows.push(["Глядачі WebRTC", sessionNumber.format(viewers)]);
+        const codec = detail.status.metrics.video_codec;
+        if (codec) rows.push(["Відеокодек", codec]);
+      }
       if (["srt-input", "udp-ts-input"].includes(detail.status?.node_type)) {
         const metrics = detail.status.metrics;
         const listener = SRT_LISTENER_LABELS[metrics?.srt_listener_stage];

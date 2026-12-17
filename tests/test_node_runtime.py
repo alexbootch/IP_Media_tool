@@ -110,8 +110,8 @@ class ShmWakeupTests(unittest.IsolatedAsyncioTestCase):
 
 
 class WebRtcOutputTests(unittest.IsolatedAsyncioTestCase):
-    async def test_viewer_lease_is_scoped_to_the_authenticated_session(self):
-        """A separate login cannot renew or close an existing viewer transport."""
+    async def test_viewer_lease_is_scoped_to_the_private_viewer_key(self):
+        """Another public viewer cannot renew or close an existing transport."""
         worker = load_worker(ROOT, "webrtc-output")(Mock())
         worker.context.status_snapshot.return_value = {"state": "running"}
         worker.pipeline = Mock()
@@ -143,6 +143,19 @@ class WebRtcOutputTests(unittest.IsolatedAsyncioTestCase):
         schemas.validate_schema(schema, uri, store, {"video_bitrate_kbps": 4000, "max_viewers": 8})
         with self.assertRaises(ConfigError):
             schemas.validate_schema(schema, uri, store, {"port": 8081})
+        schemas.validate_schema(schema, uri, store, {"pixel_format": "NV12", "video_mode": "720p50", "preset": "p1"})
+        with self.assertRaises(ConfigError):
+            schemas.validate_schema(schema, uri, store, {"pixel_format": "P010_10LE"})
+
+    def test_webrtc_existing_bitrate_is_retained_with_nvenc_defaults(self):
+        """Load a prior software config through the hardware settings without changing its bitrate."""
+        worker = load_worker(ROOT, "webrtc-output")(Mock())
+        worker.settings = {"video_bitrate_kbps": 4500, "max_viewers": 8}
+        settings = worker.video_settings()
+        self.assertEqual(settings["bitrate_kbps"], 4500)
+        self.assertEqual((settings["hardware_codec"], settings["preset"], settings["tune"]),
+                         ("h264", "p1", "ultra-low-latency"))
+        self.assertTrue(settings["zerolatency"])
 
 
 def node_config():

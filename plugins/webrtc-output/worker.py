@@ -3,7 +3,6 @@
 import asyncio
 from contextlib import ExitStack, suppress
 from dataclasses import replace
-from fractions import Fraction
 import os
 from uuid import uuid4
 
@@ -12,7 +11,8 @@ from converter.node_sdk.capture_wakeup import CaptureWakeup
 from converter.node_sdk.gst_pipeline import check_bus, link_chain, make, play, set_enum
 from converter.node_sdk.gst_shm import gst, to_gst_buffer, video_flag_map, video_slot_wrapper
 from converter.node_sdk.mpegts_audio import select_pcm
-from converter.node_sdk.mpegts_video import linear_deinterlacer
+from converter.node_sdk.mpegts_video import build_video
+from converter.node_sdk.nvenc_video import device_factory
 from converter.node_sdk.pcm import PCM_BYTES
 from converter.node_sdk.shm_wakeup import ShmWakeup
 from converter.runtime.protocol import peer_credentials, read_frame, webrtc_socket, write_frame
@@ -35,7 +35,10 @@ class Worker(NodeWorker):
         self.metrics = dict.fromkeys(("video_buffers", "audio_buffers", "shm_skipped", "late_drops",
                                      "timestamp_drops", "startup_drops"), 0)
         self.settings = self.context.config["settings"]
+        self.name = self.context.config["name"]
         self.Gst = gst()
+        self.nvenc_factory = device_factory(self.Gst, "h264", self.settings.get("gpu_id"))
+        self.metrics["video_codec"] = f"H.264 · NVENC ({self.nvenc_factory})"
         import gi
 
         try:
@@ -70,7 +73,7 @@ class Worker(NodeWorker):
         return app
 
     def build_pipeline(self, contract):
-        """Create one fast H.264 encoder and, when present, one low-delay Opus encoder."""
+        """Create one hardware H.264 encoder and, when present, one low-delay Opus encoder."""
         Gst = self.Gst
         video, audio = contract["video"], contract["audio"]
         if (video is None or video["framerate"] is None or video["width"] % 2 or video["height"] % 2
@@ -79,29 +82,27 @@ class Worker(NodeWorker):
         self.pipeline = Gst.Pipeline.new("webrtc-output")
         self.audio_selection = None
         app = self.make_source(Gst.Caps.from_string(video["caps"]), 2)
-        chain = [app]
-        interlaced = video["interlace_mode"] in {"interleaved", "alternate"}
-        if video["format"] != "I420":
-            features = "(format:Interlaced)" if video["interlace_mode"] == "alternate" else ""
-            caps = Gst.Caps.from_string(f"video/x-raw{features},format=I420")
-            chain.extend((make(Gst, "videoconvert"), make(Gst, "capsfilter", caps=caps)))
-        if interlaced:
-            chain.append(linear_deinterlacer(Gst, alternate=video["interlace_mode"] == "alternate"))
-        rate = video["framerate"]
-        fps = Fraction(rate["fps_num"], rate["fps_den"]) * (2 if interlaced else 1)
-        encoder = make(Gst, "x264enc", bitrate=self.settings.get("video_bitrate_kbps", 4000), bframes=0,
-                       key_int_max=max(1, round(fps / 2)), rc_lookahead=0, sync_lookahead=0, byte_stream=True)
-        set_enum(encoder, "speed-preset", "ultrafast")
-        Gst.util_set_object_arg(encoder, "tune", "zerolatency")
-        encoded = Gst.Caps.from_string("video/x-h264,profile=constrained-baseline,stream-format=byte-stream,alignment=au")
+        settings = self.video_settings()
+        chain = build_video(Gst, video, settings, nvenc_factory=self.nvenc_factory)
         self.tees["video"] = make(Gst, "tee", allow_not_linked=True)
-        link_chain(self.pipeline, *chain, encoder, make(Gst, "capsfilter", caps=encoded),
-                   make(Gst, "h264parse", config_interval=-1), self.tees["video"])
+        link_chain(self.pipeline, app, *chain, self.tees["video"])
         sources = {"video": (video["endpoint_id"], app)}
         if audio:
             track = audio[0]
             sources["audio"] = (track["endpoint_id"], self.add_audio(track))
         return sources
+
+    def video_settings(self):
+        """Apply low-latency defaults and retain the bitrate of an existing software profile."""
+        settings = {
+            "video_profile": "constrained-baseline", "pixel_format": "NV12", "video_mode": "source",
+            "preset": "p1", "tune": "ultra-low-latency", "multi_pass": "disabled", "rate_control": "cbr",
+            "gop_seconds": 0.5, "bitrate_kbps": self.settings.get("video_bitrate_kbps", 4000),
+            **self.settings, "video_codec": "h264", "hardware_codec": "h264",
+        }
+        settings["zerolatency"] = (settings["tune"] in {"low-latency", "ultra-low-latency"}
+                                   and not settings.get("b_frames") and not settings.get("lookahead_frames"))
+        return settings
 
     def add_audio(self, track):
         """Route up to two channels of the first PCM track to 48 kHz Opus."""
@@ -256,7 +257,7 @@ class Worker(NodeWorker):
             self.handlers.discard(task)
 
     async def signal(self, request):
-        """Open, answer, renew or close an individual session owned by this browser login."""
+        """Open, answer, renew or close a connection owned by this player's key."""
         if self.pipeline is None or self.context.status_snapshot()["state"] != "running":
             return {"status": 409, "detail": "Нода WebRTC очікує сигнал."}
         operation, owner = request.get("operation"), request.get("owner")
@@ -284,8 +285,6 @@ class Worker(NodeWorker):
 
     async def open_peer(self, owner):
         """Attach a viewer to the existing encoders and let ICE allocate its UDP sockets."""
-        if len(self.peers) >= self.settings.get("max_viewers", 8):
-            return {"status": 429, "detail": "Досягнуто ліміту глядачів цієї ноди."}
         peer_id = uuid4().hex
 
         def on_failure():
@@ -300,10 +299,10 @@ class Worker(NodeWorker):
         except BaseException:
             self.remove_peer(peer_id)
             raise
-        return {"status": 200, "peer_id": peer_id, "sdp": offer}
+        return {"status": 200, "peer_id": peer_id, "sdp": offer, "name": self.name}
 
     def renew_peer(self, peer_id, peer):
-        """Expire abandoned tabs or expired authenticated sessions without polling media."""
+        """Expire abandoned viewer connections without polling media."""
         if peer.expiry is not None:
             peer.expiry.cancel()
         peer.expiry = asyncio.get_running_loop().call_later(VIEWER_LEASE, self.remove_peer, peer_id)

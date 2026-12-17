@@ -5,9 +5,6 @@ const password = document.querySelector("#password");
 const error = document.querySelector("#login-error");
 const submit = document.querySelector("#login-submit");
 const toggle = document.querySelector("#toggle-password");
-const requestedPage = new URLSearchParams(location.search).get("next");
-const destination = /^\/watch\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(requestedPage ?? "")
-  ? requestedPage : "/app";
 
 toggle.addEventListener("click", () => {
   const visible = password.type === "password";
@@ -24,7 +21,7 @@ form.addEventListener("submit", async (event) => {
   try {
     await api("/api/auth/login", { method: "POST", redirect: false, body: { username: form.username.value.trim(), password: password.value } });
     password.value = "";
-    window.location.replace(destination);
+    window.location.replace("/app");
   } catch (failure) {
     showError(error, failure.message);
     submit.disabled = false;
@@ -37,7 +34,7 @@ async function initialize() {
     document.querySelector("#setup-notice").hidden = setup.admin_ready;
     submit.disabled = !setup.admin_ready;
     if (setup.admin_ready) {
-      try { await api("/api/session", { redirect: false }); window.location.replace(destination); }
+      try { await api("/api/session", { redirect: false }); window.location.replace("/app"); }
       catch { /* A logged-out visitor is expected here. */ }
     }
   } catch (failure) { showError(error, failure.message); }

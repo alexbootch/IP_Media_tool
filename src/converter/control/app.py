@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import os
 from pathlib import Path
+import re
 from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
@@ -303,18 +304,21 @@ def worker_logs(node_id: str, actor=Depends(node_editor)):
 
 
 class WebRtcRequest(BaseModel):
-    """Describe one bounded operation on an authenticated player session."""
+    """Describe one bounded operation on a public player's private connection."""
 
     operation: Literal["offer", "answer", "keepalive", "close"]
+    viewer_key: str = Field(min_length=32, max_length=32)
     peer_id: str | None = Field(default=None, pattern="^[0-9a-f]{32}$")
     sdp: str | None = Field(default=None, min_length=1, max_length=12000)
 
 
 @app.post("/api/nodes/{node_id}/webrtc")
-async def webrtc_signalling(node_id: str, body: WebRtcRequest, current=Depends(identity)):
-    """Exchange SDP and renew a viewer lease over the existing authenticated web port."""
+async def webrtc_signalling(node_id: str, body: WebRtcRequest):
+    """Exchange SDP without login and scope each operation to its own viewer."""
     canonical_id(node_id)
-    if (body.operation != "offer" and body.peer_id is None) or (body.operation == "answer") != (body.sdp is not None):
+    if (re.fullmatch("[0-9a-f]{32}", body.viewer_key) is None
+            or (body.operation != "offer" and body.peer_id is None)
+            or (body.operation == "answer") != (body.sdp is not None)):
         raise HTTPException(400, "Некоректний запит WebRTC.")
     route = await run_in_threadpool(RUNTIME.call, "webrtc_source", node_id=node_id)
     if route["socket"] is None:
@@ -323,7 +327,10 @@ async def webrtc_signalling(node_id: str, body: WebRtcRequest, current=Depends(i
         async with asyncio.timeout(12):
             reader, writer = await asyncio.open_unix_connection(route["socket"])
             try:
-                await write_frame(writer, {**body.dict(), "owner": hashlib.sha256(current[1].encode()).hexdigest()})
+                await write_frame(writer, {
+                    "operation": body.operation, "peer_id": body.peer_id, "sdp": body.sdp,
+                    "owner": hashlib.sha256(body.viewer_key.encode()).hexdigest(),
+                })
                 result = await read_frame(reader, timeout=10)
             finally:
                 writer.close()
@@ -500,13 +507,9 @@ def workspace(request: Request):
 
 
 @app.get("/watch/{node_id}")
-def webrtc_player(node_id: str, request: Request):
+def webrtc_player(node_id: str):
     """Serve the stable player link only for a configured WebRTC output."""
     canonical_id(node_id)
-    try:
-        STORE.identity(request.cookies.get(COOKIE))
-    except AccessError:
-        return RedirectResponse(f"/login?next=/watch/{node_id}", status_code=303)
     if NODES.get(node_id)["type"] != "webrtc-output":
         raise HTTPException(404, "Ноду WebRTC не знайдено.")
     return FileResponse(WEB / "watch.html")

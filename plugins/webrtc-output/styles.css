@@ -12,3 +12,14 @@
   min-width: 0;
   width: 100%;
 }
+
+[data-node-type="webrtc-output"] .node-mpegts-encoder__stepper {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 0.25rem;
+}
+
+[data-node-type="webrtc-output"] .node-mpegts-encoder__stepper > small {
+  grid-column: 1 / -1;
+}

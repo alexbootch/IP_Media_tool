@@ -8,6 +8,13 @@ let active = null;
 let retry = null;
 let leaving = false;
 
+/** Send a public signalling request with a key unique to this playback attempt. */
+function signalPeer(attempt, operation, extra = {}, keepalive = false) {
+  const body = { operation, viewer_key: attempt.key, peer_id: attempt.peerId, ...extra };
+  return api(endpoint, { method: "POST", body, redirect: false, keepalive,
+    signal: keepalive ? undefined : attempt.abort.signal });
+}
+
 /** Wait for the browser's answer to include its automatically gathered ICE candidates. */
 function gatherCandidates(connection, signal) {
   return new Promise((resolve, reject) => {
@@ -50,24 +57,14 @@ function disconnect() {
   attempt.connection.close();
   video.srcObject = null;
   if (attempt.peerId) {
-    void api(endpoint, { method: "POST", body: { operation: "close", peer_id: attempt.peerId },
-      csrf: attempt.csrf, redirect: false, keepalive: true }).catch(() => {});
+    void signalPeer(attempt, "close", {}, true).catch(() => {});
   }
-}
-
-/** Return to the same viewer page after signing in again. */
-function signIn() {
-  location.assign(`/login?next=${encodeURIComponent(location.pathname)}`);
 }
 
 /** Recover a viewer after a source restart or a failed peer without resetting the stream node. */
 function reconnect(attempt, error) {
   if (active !== attempt || leaving) return;
   disconnect();
-  if (error?.status === 401) {
-    signIn();
-    return;
-  }
   status.textContent = error?.message ?? "З’єднання перервано. Повторне підключення…";
   clearTimeout(retry);
   retry = setTimeout(connect, error?.status === 429 ? 5000 : 2000);
@@ -81,7 +78,8 @@ async function connect() {
     return;
   }
   const connection = new RTCPeerConnection({ iceServers: [], bundlePolicy: "max-bundle" });
-  const attempt = { connection, abort: new AbortController(), peerId: null };
+  const key = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const attempt = { connection, key, abort: new AbortController(), peerId: null };
   active = attempt;
   const { signal } = attempt.abort;
   const stream = new MediaStream();
@@ -106,11 +104,10 @@ async function connect() {
     }
   }
 
-  /** Keep this transport open only while its authenticated viewer page remains active. */
+  /** Keep this transport open only while its viewer page remains active. */
   async function renew() {
     try {
-      await api(endpoint, { method: "POST", body: { operation: "keepalive", peer_id: attempt.peerId },
-        csrf: attempt.csrf, signal, redirect: false });
+      await signalPeer(attempt, "keepalive");
       if (active === attempt) attempt.heartbeat = setTimeout(renew, 10000);
     } catch (error) {
       reconnect(attempt, error);
@@ -121,16 +118,13 @@ async function connect() {
   connection.addEventListener("connectionstatechange", onConnection);
   attempt.deadline = setTimeout(() => reconnect(attempt, new Error("WebRTC не підключився вчасно.")), 20000);
   try {
-    const session = await api("/api/session", { signal, redirect: false });
-    attempt.csrf = session.csrf;
-    const offer = await api(endpoint, { method: "POST", body: { operation: "offer" },
-      csrf: attempt.csrf, signal, redirect: false });
+    const offer = await signalPeer(attempt, "offer");
     attempt.peerId = offer.peer_id;
+    document.querySelector("#stream-name").textContent = offer.name;
     await connection.setRemoteDescription({ type: "offer", sdp: offer.sdp });
     await connection.setLocalDescription(await connection.createAnswer());
     await gatherCandidates(connection, signal);
-    await api(endpoint, { method: "POST", body: { operation: "answer", peer_id: attempt.peerId,
-      sdp: connection.localDescription.sdp }, csrf: attempt.csrf, signal, redirect: false });
+    await signalPeer(attempt, "answer", { sdp: connection.localDescription.sdp });
     if (active === attempt) attempt.heartbeat = setTimeout(renew, 10000);
   } catch (error) {
     reconnect(attempt, error);
@@ -153,7 +147,4 @@ function restorePlayer(event) {
 
 window.addEventListener("pagehide", closePlayer);
 window.addEventListener("pageshow", restorePlayer);
-void api(`/api/nodes/${encodeURIComponent(nodeId)}`, { redirect: false })
-  .then((config) => { document.querySelector("#stream-name").textContent = config.name; })
-  .catch(() => {});
 void connect();

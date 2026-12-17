@@ -14,10 +14,10 @@
   ],
   "requirements": {
     "gstreamer_factories": [
-      "appsrc", "videoconvert", "deinterlace", "capsfilter", "x264enc", "h264parse",
+      "appsrc", "videoconvert", "videoconvertscale", "videoscale", "videorate", "deinterlace", "capsfilter", "h264parse",
       "audioconvert", "audioresample", "opusenc", "tee", "queue",
       "rtph264pay", "rtpopuspay", "webrtcbin", "nicesrc", "nicesink"
     ],
-    "capabilities": []
+    "capabilities": [{ "provider": "gpu", "name": "nvenc-h264", "required": true }]
   }
 }

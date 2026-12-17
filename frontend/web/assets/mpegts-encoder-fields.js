@@ -2,7 +2,7 @@ import { appendField, selectField, srtAddressField } from "/assets/node-fields.j
 import { mountNvencSettings } from "/assets/nvenc-encoder-fields.js";
 
 const VIDEO_CODECS = [["h264", "H.264 · x264 (програмний)"], ["jpegxs", "JPEG XS · SVT (програмний)"]];
-const VIDEO_MODES = [
+export const VIDEO_MODES = [
   ["source", "Як у джерела"], ["720p50", "720p50"], ["720p5994", "720p59.94"], ["720p60", "720p60"],
   ["1080i50", "1080i50"], ["1080i5994", "1080i59.94"], ["1080i60", "1080i60"],
   ["1080p2398", "1080p23.98"], ["1080p24", "1080p24"], ["1080p25", "1080p25"],
@@ -53,7 +53,7 @@ const MP2_BITRATES = [64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384];
 const MAX_PAIRS = 32;
 
 /** Create a bounded integer input for a saved setting. */
-function numberInput(min, max) {
+export function numberInput(min, max) {
   const input = document.createElement("input");
   Object.assign(input, { type: "number", min: String(min), max: String(max), step: "1", required: true });
   return input;
@@ -104,7 +104,7 @@ function steppedNumberField(container, { label, min, max, initial, nextValue, re
 }
 
 /** Provide whole-second arrows while accepting an exact fractional GOP interval. */
-function gopField(container, readOnly) {
+export function gopField(container, readOnly) {
   return steppedNumberField(container, {
     label: "Інтервал ключових кадрів, с", min: 0.02, max: 60, initial: 1, readOnly,
     helpText: "Максимальний інтервал. Кількість кадрів розраховується за частотою виходу.",

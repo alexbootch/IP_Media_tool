@@ -18,7 +18,9 @@ const LIMITS = { b_frames: ["B-кадри, максимум", 16], lookahead_fra
 const FLAGS = { spatial_aq: "Просторове адаптивне квантування", temporal_aq: "Часове адаптивне квантування" };
 
 /** Draw the per-device controls using only verified combinations reported by the GPU probe. */
-export function mountNvencSettings(container, { codec, readOnly, modeChoices, numberInput, gopField }) {
+export function mountNvencSettings(container, {
+  codec, readOnly, modeChoices, numberInput, gopField, defaults = {}, filterModes,
+}) {
   const status = document.createElement("small");
   status.className = "field-help";
   status.setAttribute("aria-live", "polite");
@@ -68,7 +70,7 @@ export function mountNvencSettings(container, { codec, readOnly, modeChoices, nu
     const profiles = available?.codec.encoder_modes ?? [];
     const options = available?.codec.encoder_options ?? {};
     showChoices(profile, profiles.map(({ profile: name }) => [name, name]), draft.video_profile,
-      codec === "h264" ? "high" : "main");
+      defaults.video_profile ?? (codec === "h264" ? "high" : "main"));
     const formats = profiles.find((item) => item.profile === profile.value)?.formats ?? [];
     showChoices(format, formats.map(({ format: name }) => [name, FORMATS[name] ?? name]), draft.pixel_format, "NV12");
     const modes = formats.find((item) => item.format === format.value)?.modes ?? [];
@@ -78,7 +80,7 @@ export function mountNvencSettings(container, { codec, readOnly, modeChoices, nu
     for (const [key, field] of Object.entries(enums)) {
       const [, labels, preferred] = TUNING[key];
       const values = options[key] ?? [];
-      showChoices(field, values.map((value) => [value, labels[value] ?? value]), draft[key], preferred);
+      showChoices(field, values.map((value) => [value, labels[value] ?? value]), draft[key], defaults[key] ?? preferred);
       field.parentElement.hidden = !values.length;
     }
     const ultraLow = enums.tune.value === "ultra-low-latency";
@@ -138,10 +140,10 @@ export function mountNvencSettings(container, { codec, readOnly, modeChoices, nu
     /** Apply a saved GPU and tuning draft before loading the capability snapshot. */
     updateConfig(settings) {
       draft = { ...settings };
-      bitrate.value = settings.bitrate_kbps ?? 6000;
+      bitrate.value = settings.bitrate_kbps ?? defaults.bitrate_kbps ?? 6000;
       peak.value = settings.max_bitrate_kbps ?? "";
       quantizer.value = settings.quantizer ?? 23;
-      gop.value = settings.gop_seconds ?? 1;
+      gop.value = settings.gop_seconds ?? defaults.gop_seconds ?? 1;
       for (const [key, field] of Object.entries(integers)) field.value = settings[key] ?? 0;
       for (const [key, field] of Object.entries(flags)) field.checked = settings[key] ?? false;
       this.updateCapabilities(snapshot);
@@ -153,7 +155,9 @@ export function mountNvencSettings(container, { codec, readOnly, modeChoices, nu
       for (const adapter of result?.stale ? [] : result?.adapters ?? []) {
         const entry = adapter.codecs?.find((item) => item.codec === codec && item.encoder_modes?.length &&
           item.encoder_options?.rate_control?.length);
-        if (entry) choices.set(adapter.adapter_id, { adapter, codec: entry });
+        if (!entry) continue;
+        const modes = filterModes ? filterModes(entry.encoder_modes) : entry.encoder_modes;
+        if (modes.length) choices.set(adapter.adapter_id, { adapter, codec: { ...entry, encoder_modes: modes } });
       }
       const saved = draft.gpu_id ?? (choices.size === 1 ? choices.keys().next().value : undefined);
       showChoices(gpu, [...choices].map(([key, { adapter }]) => [key, `${adapter.display_name} · ${adapter.pci_bus_id}`]),

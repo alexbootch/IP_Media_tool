@@ -23,7 +23,7 @@ CQP_PROPERTIES = ("qp-const-i", "qp-const-p", "qp-const-b")
 
 
 def device_factory(Gst, codec, adapter_id):
-    """Resolve a saved NVIDIA UUID to the factory bound to its current CUDA ordinal."""
+    """Resolve a saved NVIDIA UUID or choose the lowest available CUDA ordinal."""
     from gi.repository import GObject
     from converter.hardware.gpu.probe import cuda_devices
 
@@ -31,18 +31,23 @@ def device_factory(Gst, codec, adapter_id):
         devices = cuda_devices()
     except (OSError, RuntimeError, AttributeError) as error:
         raise WorkerDiagnostic("hardware_unavailable", f"CUDA inventory failed: {error}") from None
-    ordinal = next((index for index, device in devices.items()
-                    if f"nvidia:{device['uuid']}".lower() == adapter_id.lower()), None)
-    if ordinal is None:
+    ordinals = {index for index, device in devices.items()
+                if adapter_id is None or f"nvidia:{device['uuid']}".lower() == adapter_id.lower()}
+    if not ordinals:
         raise WorkerDiagnostic("hardware_unavailable", "The selected NVIDIA GPU is unavailable to this worker.")
     factories = Gst.Registry.get().get_feature_list(Gst.ElementFactory)
+    available = []
     for factory in factories:
         if factory.get_plugin_name() != "nvcodec" or not FACTORY[codec].fullmatch(factory.get_name()):
             continue
         element = factory.create(None)
         prop = element.find_property("cuda-device-id") if element is not None else None
-        if prop and not prop.flags & GObject.ParamFlags.WRITABLE and element.get_property("cuda-device-id") == ordinal:
-            return factory.get_name()
+        if prop and not prop.flags & GObject.ParamFlags.WRITABLE:
+            ordinal = element.get_property("cuda-device-id")
+            if ordinal in ordinals:
+                available.append((ordinal, factory.get_name()))
+    if available:
+        return min(available)[1]
     raise WorkerDiagnostic("hardware_unavailable", f"The selected GPU exposes no device-bound NVENC {codec} encoder.")
 
 
@@ -152,6 +157,8 @@ def configure_nvenc(encoder, settings, fps):
             raise ValueError("ultra-low-latency")
         encoder.set_property("gop-size", key_interval_frames(settings, *fps))
         encoder.set_property("repeat-sequence-header", True)
+        if settings.get("zerolatency") and encoder.find_property("zerolatency") is not None:
+            encoder.set_property("zerolatency", True)
         if rate_control == "cqp":
             for property_name in CQP_PROPERTIES:
                 encoder.set_property(property_name, settings.get("quantizer", 23))
