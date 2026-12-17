@@ -15,7 +15,7 @@
       "default": "source"
     },
     "video_profile": { "enum": ["constrained-baseline", "baseline", "main", "high"], "default": "constrained-baseline" },
-    "pixel_format": { "const": "NV12", "default": "NV12" },
+    "pixel_format": { "const": "NV12", "deprecated": true },
     "preset": { "enum": ["p1", "p2", "p3", "p4", "p5", "p6", "p7"], "default": "p1" },
     "tune": { "enum": ["high-quality", "low-latency", "ultra-low-latency"], "default": "ultra-low-latency" },
     "multi_pass": { "enum": ["disabled", "two-pass-quarter", "two-pass"] },

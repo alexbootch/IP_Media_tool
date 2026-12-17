@@ -69,12 +69,6 @@ function gopField(container, readOnly) {
     nextValue(value, direction) { return direction > 0 ? Math.floor(value) + 1 : Math.ceil(value) - 1; },
   });
 }
-/** 
-const FORMATS = {
-  NV12: "4:2:0 · 8 біт (NV12)", P010_10LE: "4:2:0 · 10 біт (P010)",
-  NV16: "4:2:2 · 8 біт (NV16)", P210_10LE: "4:2:2 · 10 біт (P210)", Y444: "4:4:4 · 8 біт (Y444)",
-  Y444_16LE: "4:4:4 · Y444_16LE",
-};*/
 const TUNING = {
   preset: ["Пресет NVENC", {}, "p4"],
   tune: ["Оптимізація", { "high-quality": "Якість", "low-latency": "Низька затримка",
@@ -98,7 +92,6 @@ function mountNvencSettings(container, {
   gpu.required = true;
   container.append(status);
   const profile = appendField(container, "Профіль енкодера", selectField([], ""), { readOnly });
-  /**const format = appendField(container, "Піксельний формат", selectField([], ""), { readOnly });*/
   const mode = appendField(container, "Режим відео", selectField([], ""), { readOnly });
   const rate = appendField(container, "Керування бітрейтом", selectField([], ""), { readOnly });
   const bitrate = appendField(container, "Бітрейт відео, кбіт/с", numberInput(100, 1000000), { readOnly });
@@ -114,7 +107,7 @@ function mountNvencSettings(container, {
     const check = Object.assign(document.createElement("input"), { type: "checkbox" });
     return [key, appendField(container, label, check, { readOnly })];
   }));
-  const linked = [profile, /**format,*/ mode, rate, ...Object.values(enums)];
+  const linked = [profile, mode, rate, ...Object.values(enums)];
   let choices = new Map();
   let snapshot;
   let draft = {};
@@ -141,9 +134,7 @@ function mountNvencSettings(container, {
     const options = available?.codec.encoder_options ?? {};
     showChoices(profile, profiles.map(({ profile: name }) => [name, name]), draft.video_profile,
       defaults.video_profile ?? (codec === "h264" ? "high" : "main"));
-    const formats = profiles.find((item) => item.profile === profile.value)?.formats ?? [];
-    showChoices(format, formats.map(({ format: name }) => [name, FORMATS[name] ?? name]), draft.pixel_format, "NV12");
-    const modes = formats.find((item) => item.format === format.value)?.modes ?? [];
+    const modes = profiles.find((item) => item.profile === profile.value)?.modes ?? [];
     showChoices(mode, modeChoices.filter(([key]) => modes.includes(key)).map(([key, label]) =>
       [key, key === "source" ? "Як у джерела · з деінтерлейсом за потреби" : label]), draft.video_mode, "source");
     showChoices(rate, (options.rate_control ?? []).map((key) => [key, RATES[key]]), draft.rate_control, "cbr");
@@ -182,20 +173,13 @@ function mountNvencSettings(container, {
   function updateField(target) {
     if (target === gpu) {
       draft.gpu_id = gpu.value;
-      for (const key of ["video_profile", /**"pixel_format",*/ "video_mode", "rate_control", ...Object.keys(TUNING)]) delete draft[key];
+      for (const key of ["video_profile", "video_mode", "rate_control", ...Object.keys(TUNING)]) delete draft[key];
       for (const field of Object.values(integers)) field.value = 0;
       for (const field of Object.values(flags)) field.checked = false;
     } else if (target === profile) {
       draft.video_profile = profile.value;
       const next = choices.get(gpu.value)?.codec.encoder_modes.find((item) => item.profile === profile.value);
-      /*const sameFormat = next?.formats.find((item) => item.format === format.value);
-      draft.pixel_format = sameFormat?.format;*/
-      draft.video_mode = sameFormat?.modes.includes(mode.value) ? mode.value : undefined;
-    } else if (target === format) {
-     /**  draft.pixel_format = format.value;*/
-      const selected = choices.get(gpu.value)?.codec.encoder_modes.find((item) => item.profile === profile.value);
-      const current = selected?.formats.find((item) => item.format === format.value);
-      draft.video_mode = current?.modes.includes(mode.value) ? mode.value : undefined;
+      draft.video_mode = next?.modes.includes(mode.value) ? mode.value : undefined;
     } else if (target === mode) draft.video_mode = mode.value;
     else if (target === rate) draft.rate_control = rate.value;
     else {
@@ -248,7 +232,7 @@ function mountNvencSettings(container, {
       if (!choices.has(gpu.value) || linked.some((field) => !field.parentElement.hidden && !field.checkValidity())) {
         throw new Error("Оберіть NVIDIA GPU та доступні для неї параметри відео.");
       }
-      const settings = { gpu_id: gpu.value, video_profile: profile.value, /**pixel_format: format.value,*/
+      const settings = { gpu_id: gpu.value, video_profile: profile.value,
         video_mode: mode.value, rate_control: rate.value, gop_seconds: gop.valueAsNumber };
       if (rate.value === "cqp") settings.quantizer = quantizer.valueAsNumber;
       else settings.bitrate_kbps = bitrate.valueAsNumber;
@@ -262,12 +246,12 @@ function mountNvencSettings(container, {
   };
 }
 
-/** Limit choices to progressive browser-compatible 8-bit 4:2:0 AVC. */
+/** Return the supported video modes for each browser profile at the fixed NV12 format. */
 function browserModes(modes) {
   const profiles = ["constrained-baseline", "baseline", "main", "high"];
   return modes.filter(({ profile }) => profiles.includes(profile))
-    .map(({ profile, formats }) => ({ profile, formats: formats.filter(({ format }) => format === "NV12") }))
-    .filter(({ formats }) => formats.length);
+    .map(({ profile, formats }) => ({ profile, modes: formats.find(({ format }) => format === "NV12")?.modes ?? [] }))
+    .filter(({ modes }) => modes.length);
 }
 
 /** Mount the common NVENC editor with defaults for low-latency playback. */
