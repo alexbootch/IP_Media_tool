@@ -644,6 +644,25 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(caps.get_fraction("framerate"), (True, *expected_rate))
                 self.assertEqual(configure.call_args.args[2], expected_rate)
 
+    def test_nvenc_1080p50_caps_accept_interlaced_1080i50_input(self):
+        """Check upstream caps queries through a linked field-rate conversion chain."""
+        from converter.node_sdk.gst_pipeline import link_chain, make
+
+        Gst = gst()
+        for pixel_format in ("UYVY", "v210"):
+            with self.subTest(pixel_format=pixel_format):
+                raw = Gst.Caps.from_string(
+                    f"video/x-raw,format={pixel_format},width=1920,height=1080,framerate=25/1,"
+                    "interlace-mode=interleaved,field-order=top-field-first"
+                )
+                branch = mpegts_video.nvenc_progressive_input(
+                    Gst, raw, {"format": pixel_format}, (1920, 1080, 25, 1), (1920, 1080, 50, 1), "NV12",
+                )
+                pipeline = Gst.Pipeline.new(None)
+                link_chain(pipeline, *branch, make(Gst, "fakesink"))
+                offered = branch[0].get_static_pad("sink").query_caps(raw)
+                self.assertFalse(offered.is_empty(), f"1080i50 {pixel_format} rejected by the 1080p50 branch")
+
     def test_jpegxs_encoder_interlaced_signals_field_height_to_mux(self):
         """Use the full raster at the encoder input and the codestream field height at the mux."""
         from converter.node_sdk.gst_shm import gst

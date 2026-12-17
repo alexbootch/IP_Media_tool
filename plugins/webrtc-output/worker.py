@@ -65,9 +65,9 @@ class Worker(NodeWorker):
             self.reader = self.context.open_shm(contract)
             self.task = asyncio.create_task(self.consume(contract))
 
-    def make_source(self, caps, maximum):
+    def make_source(self, caps, maximum, kind):
         """Keep the live appsrc backlog short when an encoder falls behind."""
-        app = make(self.Gst, "appsrc", caps=caps, is_live=True, format=self.Gst.Format.TIME,
+        app = make(self.Gst, "appsrc", name=f"webrtc-{kind}-source", caps=caps, is_live=True, format=self.Gst.Format.TIME,
                    block=False, max_bytes=0, max_buffers=maximum)
         set_enum(app, "leaky-type", "downstream")
         return app
@@ -81,7 +81,7 @@ class Worker(NodeWorker):
             raise WorkerDiagnostic("unsupported_format", "WebRTC needs fixed-rate video with even dimensions.")
         self.pipeline = Gst.Pipeline.new("webrtc-output")
         self.audio_selection = None
-        app = self.make_source(Gst.Caps.from_string(video["caps"]), 2)
+        app = self.make_source(Gst.Caps.from_string(video["caps"]), 2, "video")
         settings = self.video_settings()
         chain = build_video(Gst, video, settings, nvenc_factory=self.nvenc_factory)
         self.tees["video"] = make(Gst, "tee", allow_not_linked=True)
@@ -115,7 +115,7 @@ class Worker(NodeWorker):
                + (",channel-mask=(bitmask)0x3" if channels == 2 else ""))
         if count > channels:
             self.audio_selection = (PCM_BYTES[sample_format], count, (0, 1))
-        app = self.make_source(Gst.Caps.from_string(raw), 8)
+        app = self.make_source(Gst.Caps.from_string(raw), 8, "audio")
         chain = [app]
         if sample_format != "S16LE":
             chain.append(make(Gst, "audioconvert"))

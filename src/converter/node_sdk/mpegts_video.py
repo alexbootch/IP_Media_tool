@@ -150,10 +150,10 @@ def key_interval_frames(settings, fps_num, fps_den):
     return max(1, round(seconds * Fraction(fps_num, fps_den)))
 
 
-def linear_deinterlacer(Gst, *, alternate=False):
+def linear_deinterlacer(Gst, *, strict=False):
     """Convert both fields to full progressive frames at their original cadence."""
     element = make(Gst, "deinterlace")
-    set_enum(element, "mode", "auto-strict" if alternate else "interlaced")
+    set_enum(element, "mode", "auto-strict" if strict else "interlaced")
     set_enum(element, "fields", "all")
     set_enum(element, "method", "linear")
     return element
@@ -168,7 +168,10 @@ def nvenc_progressive_input(Gst, raw, description, source, target, pixel_format)
         field_caps = raw.copy()
         field_caps.set_value("format", intermediate)
         chain.extend((make(Gst, "videoconvert"), make(Gst, "capsfilter", caps=field_caps)))
-    chain.append(linear_deinterlacer(Gst, alternate=description["interlace_mode"] == "alternate"))
+    # Forced mode propagates fixed progressive caps upstream without halving the
+    # field rate. Auto-strict transforms the query while the output filter
+    # below requires progressive video at the negotiated rate.
+    chain.append(linear_deinterlacer(Gst, strict=True))
     if intermediate != pixel_format or source[:2] != target[:2]:
         converter = "videoconvertscale" if source[:2] != target[:2] else "videoconvert"
         chain.append(make(Gst, converter))
