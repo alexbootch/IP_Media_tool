@@ -188,7 +188,7 @@ def wait_for_audio(events, deadline):
 
 def run(node_id, runtime_socket):
     """Follow SHM generation changes and produce up to five thumbnails per second."""
-    root = Path(__file__).resolve().parents[2]
+    root = Path.cwd()
     client = RuntimeClient(runtime_socket, root.name, timeout=1)
     schemas = SchemaRegistry(root / "schemas" / "v1")
     active = None

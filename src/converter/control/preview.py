@@ -6,11 +6,11 @@ from functools import partial
 import json
 import logging
 import os
+from pathlib import Path
 import struct
 import sys
 
 from converter.config.validation import ConfigError
-from converter.runtime.protocol import PREVIEW_NODE_TYPES
 
 
 LOGGER = logging.getLogger("ip-media-tool.preview")
@@ -28,6 +28,7 @@ VIEWER_TIMEOUT = 3
 class Preview:
     """Keep only the newest preview frame and meter readings for one producer."""
 
+    worker_path: Path
     viewers: int = 0
     task: asyncio.Task | None = None
     closing: bool = False
@@ -36,7 +37,6 @@ class Preview:
     peaks: list = field(default_factory=list)
     image: bytes = b""
     sequence: int = 0
-    node_type: str | None = None
 
     def update(self, state, peaks, image=b""):
         """Publish a replacement snapshot and wake connected viewers."""
@@ -67,7 +67,7 @@ class PreviewPool:
         self.sessions = {}
         self.viewers = {}
 
-    async def acquire(self, node_id, *, node_type=None):
+    async def acquire(self, node_id, *, worker_path):
         """Admit a viewer without racing an encoder that is still shutting down."""
         while (session := self.sessions.get(node_id)) is not None and session.closing:
             await asyncio.wait({session.task})
@@ -77,7 +77,7 @@ class PreviewPool:
                 or (session is None and len(self.sessions) >= MAX_SOURCES)):
             raise ConfigError("resource_busy", "Досягнуто ліміту одночасних прев’ю.", 503)
         if session is None:
-            session = self.sessions[node_id] = Preview(node_type=node_type)
+            session = self.sessions[node_id] = Preview(worker_path=worker_path)
             session.task = asyncio.create_task(self._run(node_id, session))
             session.task.add_done_callback(partial(self._finished, node_id, session))
         session.viewers += 1
@@ -128,11 +128,8 @@ class PreviewPool:
         """Read bounded binary packets from the dedicated SHM preview process."""
         process = None
         try:
-            if session.node_type not in PREVIEW_NODE_TYPES:
-                raise ValueError("Unsupported preview node type")
-            plugin = self.root / "plugins" / session.node_type
-            worker = plugin / "preview_worker.py"
-            if plugin.is_symlink() or worker.is_symlink() or not worker.is_file():
+            worker = session.worker_path
+            if worker.resolve(strict=True) != worker or not worker.is_file():
                 raise ValueError("Invalid preview worker path")
             spawn = asyncio.create_task(asyncio.create_subprocess_exec(
                 sys.executable, str(worker), node_id, self.runtime_socket,
@@ -172,11 +169,11 @@ class PreviewPool:
                         pass
                     await process.communicate()
 
-    async def stream(self, key, authorized, *, node_type=None):
+    async def stream(self, key, authorized, *, worker_path):
         """Serve JPEG parts and discard intermediate frames for slow HTTP clients."""
         node_id = key[0]
         try:
-            session = await self.acquire(node_id, node_type=node_type)
+            session = await self.acquire(node_id, worker_path=worker_path)
         except ConfigError:
             yield f"--{BOUNDARY}--\r\n".encode("ascii")
             return

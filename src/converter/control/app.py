@@ -24,7 +24,7 @@ from converter.config.modules import ModuleRegistry
 from converter.config.store import NodeConfigStore
 from converter.ndi.discovery import discover_sources
 from converter.runtime.client import RuntimeClient
-from converter.runtime.protocol import PREVIEW_NODE_TYPES, read_frame, write_frame
+from converter.runtime.protocol import read_frame, write_frame
 from converter.control.preview import BOUNDARY, PreviewPool
 from converter.control.update import UpdateError, request_update, update_status
 
@@ -346,7 +346,8 @@ async def webrtc_signalling(node_id: str, body: WebRtcRequest):
 async def node_preview(node_id: str, request: Request, viewer: PreviewViewerId, current=Depends(identity)):
     """Stream an authenticated input preview as multipart in-memory JPEG frames."""
     config = await run_in_threadpool(NODES.get, node_id)
-    if config["type"] not in PREVIEW_NODE_TYPES:
+    preview = MODULES.get_preview(config["type"])
+    if preview is None:
         raise HTTPException(404, "Ця нода не підтримує прев’ю.")
 
     async def authorized():
@@ -357,7 +358,8 @@ async def node_preview(node_id: str, request: Request, viewer: PreviewViewerId, 
             return False
         return True
 
-    return PreviewResponse(PREVIEWS.stream((node_id, current[0]["username"], viewer), authorized, node_type=config["type"]),
+    return PreviewResponse(PREVIEWS.stream((node_id, current[0]["username"], viewer), authorized,
+                                           worker_path=preview["worker_path"]),
                            media_type=f"multipart/x-mixed-replace; boundary={BOUNDARY}",
                            headers={"X-Accel-Buffering": "no"})
 

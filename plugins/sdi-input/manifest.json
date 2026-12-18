@@ -10,6 +10,7 @@
     "path": "worker.py",
     "class_name": "Worker"
   },
+  "preview": { "worker_path": "preview_worker.py", "source_port_id": "out" },
   "ui": {
     "path": "ui.js",
     "stylesheet": "styles.css"

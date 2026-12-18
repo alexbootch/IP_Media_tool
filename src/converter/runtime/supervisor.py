@@ -22,7 +22,7 @@ from converter.node_sdk.worker import TRANSITIONS, utc_now
 from converter.node_sdk.media import validate_contract
 from converter.runtime.diagnostics import exception_details
 from converter.runtime.node_logs import FORMATTER, NodeLogs, node_log_record, preview_line
-from converter.runtime.protocol import MAX_STATUS, PREVIEW_NODE_TYPES, encode_frame, envelope, read_frame, webrtc_socket, write_frame
+from converter.runtime.protocol import MAX_STATUS, encode_frame, envelope, read_frame, webrtc_socket, write_frame
 
 
 RETRY_LIMIT = 3
@@ -39,21 +39,6 @@ SESSION_COUNTERS = (
     "encoder_backpressure_drops", "encoder_video_backpressure_drops", "encoder_audio_backpressure_drops",
     "srt_socket_errors", "srt_peer_disconnects",
 )
-CAPTURE_RESET_REASONS = {
-    "video_timeout": "Відеосигнал зник",
-    "audio_timeout": "Аудіосигнал зник",
-    "av_timeline_timeout": "Відео й аудіо не узгодилися. Повторно відкриваємо декодер.",
-    "source_eos": "Джерело завершило потік",
-    "audio_joined": "З’явилася аудіодоріжка",
-    "video_format_changed": "Змінився формат відео",
-    "audio_format_changed": "Змінився формат аудіо",
-    "video_timestamp_reset": "Часові мітки відео тривало не просуваються",
-    "audio_timestamp_reset": "Часові мітки аудіо тривало не просуваються",
-    "video_receive_time": "Часові мітки відео зависли, перемикаємо аудіо й відео на час прийому",
-    "audio_receive_time": "Часові мітки аудіо зависли, перемикаємо аудіо й відео на час прийому",
-    "program_changed": "Оновлюємо програму MPEG-TS",
-    "decoder_changed": "Підбираємо інший декодер",
-}
 LOGGER = logging.getLogger("ip-media-tool.runtime")
 
 
@@ -285,9 +270,13 @@ class Supervisor:
         if operation == "preview_source":
             node_id = canonical_id(arguments["node_id"])
             entry = self.entries.get(node_id)
-            contract = self.contracts.get((node_id, "out"))
-            if (entry is None or entry.config["type"] not in PREVIEW_NODE_TYPES or not entry.desired_running
-                    or entry.status["state"] != "running" or contract is None):
+            if entry is None or not entry.desired_running or entry.status["state"] != "running":
+                return {"contract": None}
+            preview = self.modules.get_preview(entry.config["type"])
+            if preview is None:
+                return {"contract": None}
+            contract = self.contracts.get((node_id, preview["source_port_id"]))
+            if contract is None:
                 return {"contract": None}
             return {"contract": contract, "media_root": str(self.media_root)}
         if operation == "logs":
@@ -708,9 +697,7 @@ class Supervisor:
             entry.last_worker_revision = status["status_revision"]
             entry.last_seen = time.monotonic()
             if state != previous:
-                reason = status["metrics"].get("capture_reset_reason") if state == "waiting_signal" else None
-                self._log(entry, "worker.state." + state, error=status["error"],
-                          message=transition_message or CAPTURE_RESET_REASONS.get(reason))
+                self._log(entry, "worker.state." + state, error=status["error"], message=transition_message)
             if state == "error":
                 return
 

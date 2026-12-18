@@ -42,8 +42,19 @@ class ModuleRegistry:
                 required_directions = {"input": {"output"}, "output": {"input"}, "processor": {"input", "output"}}
                 if directions != required_directions[manifest["kind"]]:
                     raise ConfigError("invalid_module", "Port directions do not match plugin kind.")
+                preview = manifest.get("preview")
+                if preview is not None:
+                    port = ports.get(preview["source_port_id"], {})
+                    if port.get("direction") != "output" or port.get("contract_type") != "raw_av":
+                        raise ConfigError("invalid_module", "Preview requires a declared raw A/V output port.")
+                    worker_path = directory / preview["worker_path"]
+                    resolved = worker_path.resolve()
+                    if worker_path.is_symlink() or not resolved.is_relative_to(directory) or not resolved.is_file():
+                        raise ConfigError("invalid_module", "Preview worker file is absent or unsafe.")
+                    preview = {**preview, "worker_path": resolved}
                 schema, uri, store = self.schemas.plugin_schema(directory)
-                modules[manifest["type"]] = {"manifest": manifest, "ports": ports, "schema": schema, "uri": uri, "store": store}
+                modules[manifest["type"]] = {"manifest": manifest, "ports": ports, "schema": schema, "uri": uri,
+                                             "store": store, "preview": preview}
             except Exception as error:
                 diagnostics.append(issue(getattr(error, "code", "invalid_module"), directory.name, "Plugin could not be registered."))
         self.modules, self.diagnostics = modules, diagnostics
@@ -57,6 +68,10 @@ class ModuleRegistry:
         if node_type not in self.modules:
             raise ConfigError("module_unavailable", "Node module is not registered.", 409)
         return self.modules[node_type]
+
+    def get_preview(self, node_type):
+        """Return the registered preview entry and source port, if available."""
+        return self.modules.get(node_type, {}).get("preview")
 
     def validate_config(self, config):
         """Check the base config, canonical IDs and plugin-specific settings schema."""

@@ -20,6 +20,14 @@
       "required": ["path", "class_name"],
       "properties": { "path": { "const": "worker.py" }, "class_name": { "const": "Worker" } }
     },
+    "preview": {
+      "type": "object", "additionalProperties": false,
+      "required": ["worker_path", "source_port_id"],
+      "properties": {
+        "worker_path": { "type": "string", "maxLength": 256, "pattern": "^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)*[A-Za-z0-9_][A-Za-z0-9_.-]*\\.py$" },
+        "source_port_id": { "$ref": "common.schema.json#/$defs/identifier" }
+      }
+    },
     "ui": {
       "type": "object", "additionalProperties": false,
       "required": ["path", "stylesheet"],

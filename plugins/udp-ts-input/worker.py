@@ -13,6 +13,16 @@ from converter.node_sdk.shm import HEADER, MAX_BYTES, SLOT, PackedRows, PlanarRo
 
 VIDEO_SAMPLES = 4
 AUDIO_SAMPLES = 16
+CAPTURE_RESET_MESSAGES = {
+    "video_timeout": "Відеосигнал зник",
+    "audio_timeout": "Аудіосигнал зник",
+    "av_timeline_timeout": "Відео й аудіо не узгодилися. Повторно відкриваємо декодер.",
+    "video_format_changed": "Змінився формат відео",
+    "audio_format_changed": "Змінився формат аудіо",
+    "program_changed": "Оновлюємо програму MPEG-TS",
+    "decoder_changed": "Підбираємо інший декодер",
+    "jpegxs_decode_error": "Помилка декодування JPEG XS. Повторно відкриваємо декодер.",
+}
 
 
 async def drain_capture(wakeup, sink_items, ingest, now):
@@ -634,7 +644,7 @@ class ContainerInputWorker(NodeWorker):
             status = self.context.status_snapshot()
             if status["state"] == "running":
                 status.update(state="waiting_signal", metrics=dict(self.metrics))
-                await self.context.publish_status(status)
+                await self.context.publish_status(status, transition_message=CAPTURE_RESET_MESSAGES.get(reason))
 
     def close_pipeline(self):
         """Stop the decoder and release its GStreamer branch references."""

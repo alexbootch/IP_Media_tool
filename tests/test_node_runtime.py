@@ -84,6 +84,7 @@ class PreviewLifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def test_last_viewer_expires_while_mjpeg_iterator_is_suspended(self):
         """Keep the shared encoder for the other viewer and release it even during a stalled send."""
         pool = PreviewPool(ROOT, "unused.sock")
+        worker_path = ROOT / "plugins" / "sdi-input" / "preview_worker.py"
         first_key = (NODE_ID, "viewer", "1" * 32)
         last_key = (NODE_ID, "viewer", "2" * 32)
 
@@ -93,8 +94,8 @@ class PreviewLifecycleTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.Event().wait()
 
         with patch.object(pool, "_run", side_effect=run_preview):
-            first = pool.stream(first_key, AsyncMock(return_value=True))
-            last = pool.stream(last_key, AsyncMock(return_value=True))
+            first = pool.stream(first_key, AsyncMock(return_value=True), worker_path=worker_path)
+            last = pool.stream(last_key, AsyncMock(return_value=True), worker_path=worker_path)
             try:
                 self.assertIn(b"jpeg", await anext(first))
                 self.assertIn(b"jpeg", await anext(last))

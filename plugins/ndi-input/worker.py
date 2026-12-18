@@ -50,6 +50,18 @@ TIMESTAMP_RESET_SECONDS = 0.5
 MAX_START_SKEW = 250_000_000
 AUDIO_RING = (16, 512 * 1024)
 DISCOVERY_FIELDS = ("discovery_server_enabled", "discovery_servers", "receive_groups")
+CAPTURE_RESET_MESSAGES = {
+    "video_timeout": "Відеосигнал зник",
+    "audio_timeout": "Аудіосигнал зник",
+    "source_eos": "Джерело завершило потік",
+    "audio_joined": "З’явилася аудіодоріжка",
+    "video_format_changed": "Змінився формат відео",
+    "audio_format_changed": "Змінився формат аудіо",
+    "video_timestamp_reset": "Часові мітки відео тривало не просуваються",
+    "audio_timestamp_reset": "Часові мітки аудіо тривало не просуваються",
+    "video_receive_time": "Часові мітки відео зависли, перемикаємо аудіо й відео на час прийому",
+    "audio_receive_time": "Часові мітки аудіо зависли, перемикаємо аудіо й відео на час прийому",
+}
 
 
 def discovery_settings(settings):
@@ -355,7 +367,7 @@ class Worker(NodeWorker):
         if self.context.status_snapshot()["state"] != "waiting_signal":
             status = self.context.status_snapshot()
             status.update(state="waiting_signal", metrics={**self.metrics, "capture_reset_reason": reason})
-            await self.context.publish_status(status)
+            await self.context.publish_status(status, transition_message=CAPTURE_RESET_MESSAGES.get(reason))
 
     def close_pipeline(self):
         """Release the native receiver and both sinks."""

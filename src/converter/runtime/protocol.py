@@ -12,7 +12,6 @@ from converter.config.validation import ConfigError, decode_json
 MAX_FRAME = 65536
 MAX_STATUS = 48 * 1024
 IO_TIMEOUT = 5
-PREVIEW_NODE_TYPES = frozenset({"sdi-input", "ndi-input", "srt-input", "udp-ts-input"})
 
 
 def webrtc_socket(media_root, instance_id):
