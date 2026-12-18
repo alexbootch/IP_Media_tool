@@ -50,7 +50,7 @@ async def commands(reader, worker, context, subscriptions, changed):
         if message["node_id"] != context.node_id or message["instance_id"] != context.instance_id:
             raise ConfigError("invalid_message", "Worker session mismatch.")
         if message["kind"] == "ack":
-            context.acknowledge_media(message["request_id"])
+            context.acknowledge_media(message["request_id"], message["payload"]["accepted"])
             continue
         if message["kind"] == "media_subscription":
             payload = message["payload"]

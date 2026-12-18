@@ -3,6 +3,7 @@
 import ast
 import asyncio
 import copy
+from contextlib import ExitStack
 from importlib import import_module
 import json
 from pathlib import Path
@@ -1047,6 +1048,69 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         validate_contract(self.schemas, ROOT, reserved)
         with self.assertRaises(ConfigError):
             validate_contract(self.schemas, ROOT, {**contract, "audio": [{}]})
+
+    async def test_shm_references_verify_the_owner_and_retire_across_a_chain(self):
+        """Read a physical ring through two aliases, then reject retired or forged references."""
+        output = {"id": "out", "direction": "output", "contract_type": "mpeg_ts"}
+        modules = Mock()
+        modules.schemas = self.schemas
+        modules.get.return_value = {"manifest": {"ports": [output]}}
+
+        with TemporaryDirectory() as root, ExitStack() as cleanup:
+            supervisor = Supervisor(ROOT, modules, None, root)
+
+            def add_worker(suffix, upstream=None):
+                """Register a fixture instance with at most one configured input."""
+                config = {**node_config(), "id": NODE_ID[:-1] + suffix}
+                if upstream is not None:
+                    config["connections"] = {"in": {"source_node_id": upstream.node_id, "source_port_id": "out"}}
+                context = WorkerContext(config, INSTANCE_ID[:-1] + suffix, [], MemoryWriter(), self.schemas)
+                context.media_root = Path(root)
+                context.ports = [output]
+                (context.media_root / context.instance_id).mkdir()
+                supervisor.entries[context.node_id] = WorkerEntry(
+                    config=config, instance_id=context.instance_id, writer=MemoryWriter())
+                cleanup.callback(context.close_media)
+                return context
+
+            async def publish(context, contract):
+                """Return the runtime acknowledgement without spawning a worker."""
+                entry = supervisor.entries[context.node_id]
+                await supervisor._media_event(entry, {"kind": "contract", "request_id": NODE_ID, "payload": contract})
+                return json.loads(entry.writer.frames[-1][4:])["payload"]["accepted"]
+
+            owner = add_worker("1")
+            first = add_worker("2", owner)
+            second = add_worker("3", first)
+            unconnected = add_worker("4")
+            generation = owner.create_shm_generation("out", mpeg_ts={"endpoint_id": "ts", "packet_size": 188},
+                                                     buffers={"ts": (2, 188)})
+            source = generation._contract
+            self.assertTrue(await publish(owner, source))
+            first_alias = first.create_shm_reference_generation("out", {"relay": ("in", source, "ts")})._contract
+            forged = copy.deepcopy(first_alias)
+            forged["endpoints"][0]["reference"]["owner"]["instance_id"] = second.instance_id
+            with self.assertRaisesRegex(ConfigError, "differs from the active source"):
+                await publish(first, forged)
+            with self.assertRaisesRegex(ConfigError, "requires a connected input"):
+                await publish(unconnected, {**first_alias, "source_node_id": unconnected.node_id,
+                                            "instance_id": unconnected.instance_id})
+            self.assertTrue(await publish(first, first_alias))
+            second_alias = second.create_shm_reference_generation("out", {"relay2": ("in", first_alias, "relay")})._contract
+            self.assertTrue(await publish(second, second_alias))
+
+            self.assertTrue(generation.write("ts", MediaFrame(b"\x47" + bytes(187), 1, 1)))
+            reader = second.open_shm(second_alias)
+            try:
+                self.assertEqual(reader.read("relay2").data, b"\x47" + bytes(187))
+            finally:
+                reader.close()
+
+            supervisor._revoke_media(supervisor.entries[owner.node_id])
+            self.assertFalse(supervisor.contracts)
+            self.assertFalse(supervisor.contract_dependencies)
+            self.assertFalse(await publish(first, {**first_alias, "contract_revision": 2}))
+            self.assertEqual(supervisor.entries[first.node_id].contract_revisions["out"], 1)
 
     async def test_live_media_withdrawal_has_a_correlated_request(self):
         """Withdraw a published generation while the worker is still running."""

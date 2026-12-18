@@ -68,7 +68,7 @@
         "properties": {
           "payload": {
             "type": "object", "additionalProperties": false, "required": ["accepted"],
-            "properties": { "accepted": { "const": true } }
+            "properties": { "accepted": { "type": "boolean" } }
           }
         }
       }

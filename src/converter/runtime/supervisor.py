@@ -19,7 +19,7 @@ from uuid import uuid4
 from converter.config.validation import ConfigError, canonical_id, decode_json
 from converter.hardware.resource_usage import GPU_INTERVAL, HOST_INTERVAL, process_counters, process_gpu_usage
 from converter.node_sdk.worker import TRANSITIONS, utc_now
-from converter.node_sdk.media import validate_contract
+from converter.node_sdk.media import GenerationRetired, endpoint_owner, endpoint_streams, validate_contract
 from converter.runtime.diagnostics import exception_details
 from converter.runtime.node_logs import FORMATTER, NodeLogs, node_log_record, preview_line
 from converter.runtime.protocol import MAX_STATUS, encode_frame, envelope, read_frame, worker_socket_path, write_frame
@@ -84,6 +84,7 @@ class WorkerEntry:
     media_pending: dict = field(default_factory=dict)
     media_changed: object = None
     contract_revisions: dict = field(default_factory=dict)
+    retired_reference_ports: set = field(default_factory=set)
 
 
 class Supervisor:
@@ -101,6 +102,7 @@ class Supervisor:
         self.closing = False
         self.media_root = Path(media_root) if media_root is not None else None
         self.contracts = {}
+        self.contract_dependencies = {}
         self.events = OrderedDict()
         self.node_logs = NodeLogs(log_dir) if log_dir is not None else None
         self.process_usage = {}
@@ -596,6 +598,7 @@ class Supervisor:
         entry.media_pending.clear()
         entry.media_changed = asyncio.Event()
         entry.contract_revisions.clear()
+        entry.retired_reference_ports.clear()
         entry.status = {"schema_version": 1, "node_id": entry.config["id"], "node_type": entry.config["type"], "instance_id": entry.instance_id, "config_revision": entry.config["revision"], "status_revision": 1, "state": "starting", "updated_at": utc_now(), "error": None, "metrics": {}}
         try:
             entry.launch_stage = "shm_directory"
@@ -652,8 +655,58 @@ class Supervisor:
         """Invalidate every live output of this exact producer instance."""
         for key, contract in list(self.contracts.items()):
             if contract["instance_id"] == entry.instance_id:
-                del self.contracts[key]
+                self._withdraw_media(key)
+
+    def _withdraw_media(self, source, *, replacing=False):
+        """Retire the source and all outputs derived from that publication."""
+        pending = [source]
+        while pending:
+            key = pending.pop()
+            contract = self.contracts.pop(key, None)
+            if contract is None:
+                continue
+            self.contract_dependencies.pop(key, None)
+            pending.extend(output for output, inputs in self.contract_dependencies.items() if key in inputs)
+            if key != source:
+                entry = self.entries.get(key[0])
+                if entry is not None and entry.instance_id == contract["instance_id"]:
+                    entry.retired_reference_ports.add(key[1])
+            if key != source or not replacing:
                 self._fan_out(key, None)
+
+    def _reference_dependencies(self, entry, contract):
+        """Verify that each alias matches a current endpoint on this worker's configured inputs."""
+        streams = endpoint_streams(contract)
+        inputs = {}
+        for endpoint in contract["endpoints"]:
+            reference = endpoint["reference"]
+            local = reference["input_port_id"]
+            if local not in inputs:
+                connection = entry.config["connections"].get(local)
+                if connection is None:
+                    raise ConfigError("transport_error", "SHM reference requires a connected input port.")
+                source = (connection["source_node_id"], connection["source_port_id"])
+                upstream = self.contracts.get(source)
+                if upstream is None:
+                    raise GenerationRetired
+                inputs[local] = (source, upstream, {item["endpoint_id"]: item for item in upstream["endpoints"]},
+                                 endpoint_streams(upstream))
+            _, upstream, upstream_endpoints, upstream_streams = inputs[local]
+            if upstream["transport_generation"] != reference["transport_generation"]:
+                raise GenerationRetired
+            original = upstream_endpoints.get(reference["endpoint_id"])
+            if (original is None or reference["owner"] != endpoint_owner(upstream, original)
+                    or endpoint["descriptor_version"] != original["descriptor_version"]
+                    or endpoint["descriptor"] != original["descriptor"] or contract["timing"] != upstream["timing"]):
+                raise ConfigError("transport_error", "SHM reference differs from the active source endpoint.")
+            kind, stream = streams[endpoint["endpoint_id"]]
+            original_kind, description = upstream_streams[reference["endpoint_id"]]
+            expected = {**description, "endpoint_id": stream["endpoint_id"]}
+            if "stream_id" in expected:
+                expected["stream_id"] = stream.get("stream_id")
+            if kind != original_kind or stream != expected:
+                raise ConfigError("transport_error", "SHM reference cannot change the source stream format.")
+        return {source for source, _, _, _ in inputs.values()}
 
     def _cleanup_media(self, entry):
         """Delete only the runtime-created directory of a reaped worker instance."""
@@ -684,25 +737,36 @@ class Supervisor:
         source = (node_id, port_id)
         previous = self.contracts.get(source)
         publishing = message["kind"] == "contract"
+        dependencies = set()
         if publishing:
             port = next(port for port in manifest["ports"] if port["id"] == port_id)
             if port["contract_type"] != ("mpeg_ts" if "mpeg_ts" in payload else "raw_av"):
                 raise ConfigError("transport_error", "Media contract type does not match the publisher port.")
             if previous is not None and previous["transport_generation"] == payload["transport_generation"]:
                 raise ConfigError("transport_error", "Media replacement requires a new generation.")
-            validate_contract(self.modules.schemas, self.media_root, payload, inspect_rings=True)
+            references = any("reference" in endpoint for endpoint in payload["endpoints"])
+            validate_contract(self.modules.schemas, self.media_root, payload, inspect_rings=not references)
             # Allow enough space for the subscriber wrapper as well as the publisher frame.
             if len(encode_frame(payload)) > 60 * 1024:
                 raise ConfigError("transport_error", "Media contract exceeds its IPC budget.")
+            if references:
+                try:
+                    dependencies = self._reference_dependencies(entry, payload)
+                except GenerationRetired:
+                    await write_frame(entry.writer, envelope(node_id, entry.instance_id, "ack", {"accepted": False}, message["request_id"]))
+                    return
         elif previous is not None and previous["transport_generation"] != payload["transport_generation"]:
             raise ConfigError("transport_error", "Withdrawal refers to a different media generation.")
         entry.contract_revisions[port_id] = payload["contract_revision"]
+        entry.retired_reference_ports.discard(port_id)
         if entry.desired_running and publishing:
+            self._withdraw_media(source, replacing=True)
             self.contracts[source] = payload
+            if dependencies:
+                self.contract_dependencies[source] = dependencies
             self._fan_out(source, payload)
         elif not publishing:
-            self.contracts.pop(source, None)
-            self._fan_out(source, None)
+            self._withdraw_media(source)
         await write_frame(entry.writer, envelope(node_id, entry.instance_id, "ack", {"accepted": True}, message["request_id"]))
 
     async def _command(self, entry, command):
@@ -721,6 +785,8 @@ class Supervisor:
             if message["node_id"] != entry.config["id"] or message["instance_id"] != entry.instance_id:
                 raise ConfigError("invalid_status", "Worker session identity mismatch.")
             if message["kind"] == "ack":
+                if not message["payload"]["accepted"]:
+                    raise ConfigError("invalid_status", "Unexpected worker command acknowledgement.")
                 continue
             if message["kind"] == "journal":
                 event = message["payload"]
@@ -745,7 +811,9 @@ class Supervisor:
             if state != previous and state not in TRANSITIONS.get(previous, set()):
                 raise ConfigError("invalid_status", "Worker state transition is invalid.")
             if state == "running" and previous != "running" and entry.desired_running:
-                if any(port["direction"] == "output" and port["required"] and (entry.config["id"], port["id"]) not in self.contracts
+                # A verified alias can be retired while its worker receives the upstream withdrawal.
+                if any(port["direction"] == "output" and port["required"] and port["id"] not in entry.retired_reference_ports
+                       and (entry.config["id"], port["id"]) not in self.contracts
                        for port in manifest["ports"]):
                     raise ConfigError("transport_error", "Required output is not published.")
             if (previous == "running" and state in {"waiting_source", "waiting_signal"}) or state in {"error", "stopping", "stopped"}:

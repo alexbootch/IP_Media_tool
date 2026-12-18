@@ -32,6 +32,29 @@ def media_layouts(contract):
     return validate_caps(contract["video"], contract["audio"])
 
 
+def endpoint_streams(contract):
+    """Index endpoint descriptions together with their media kind."""
+    streams = {item["endpoint_id"]: ("audio", item) for item in contract["audio"]}
+    for kind in ("video", "mpeg_ts"):
+        if item := contract.get(kind):
+            streams[item["endpoint_id"]] = (kind, item)
+    return streams
+
+
+def endpoint_owner(contract, endpoint):
+    """Return the physical ring identity, independent of its local alias."""
+    if reference := endpoint.get("reference"):
+        return reference["owner"]
+    return {"instance_id": contract["instance_id"], "transport_generation": contract["transport_generation"],
+            "endpoint_id": endpoint["endpoint_id"]}
+
+
+def endpoint_path(root, contract, endpoint):
+    """Derive a pathname from the physical ring identity without accepting a path from IPC."""
+    owner = endpoint_owner(contract, endpoint)
+    return ring_path(root, owner["instance_id"], owner["transport_generation"], owner["endpoint_id"])
+
+
 def validate_contract(schemas, root, contract, *, inspect_rings=False):
     """Validate stream topology and ABI; optionally inspect owned ring headers."""
     schemas.validate("media-contract", contract)
@@ -47,8 +70,12 @@ def validate_contract(schemas, root, contract, *, inspect_rings=False):
         labels = stream["channel_labels"]
         if labels is not None and len(labels) != stream["channels"]:
             raise ConfigError("invalid_config", "Audio label count must match channel count.")
-    if contract["timing"]["clock_domain_id"] != contract["transport_generation"]:
+    referenced = sum("reference" in item for item in endpoints)
+    if referenced and referenced != len(endpoints):
+        raise ConfigError("invalid_config", "SHM reference generations cannot include writable rings.")
+    if not referenced and contract["timing"]["clock_domain_id"] != contract["transport_generation"]:
         raise ConfigError("invalid_config", "SHM v1 uses its generation as the running-time domain ID.")
+    allocated = set()
     size = 0
     for item in endpoints:
         descriptor = item["descriptor"]
@@ -59,10 +86,13 @@ def validate_contract(schemas, root, contract, *, inspect_rings=False):
         supported_abi = RESERVED_RING_ABI if reserved else RING_ABI
         if (not reserved and version != RING_VERSION) or descriptor.keys() != {"abi", "slots", "slot_bytes"} or descriptor["abi"] != supported_abi:
             raise ConfigError("unsupported_format", "Unsupported SHM descriptor.")
-        size += ring_size(descriptor["slots"], descriptor["slot_bytes"], reserved=reserved)
-        if size > MAX_BYTES:
-            raise ConfigError("unsupported_format", "SHM generation exceeds 128 MiB.")
-        path = ring_path(root, contract["instance_id"], contract["transport_generation"], item["endpoint_id"])
+        path = endpoint_path(root, contract, item)
+        capacity = ring_size(descriptor["slots"], descriptor["slot_bytes"], reserved=reserved)
+        if path not in allocated:
+            allocated.add(path)
+            size += capacity
+            if size > MAX_BYTES:
+                raise ConfigError("unsupported_format", "SHM generation exceeds 128 MiB.")
         if inspect_rings:
             if path.parent.is_symlink() or path.parent.parent.is_symlink():
                 raise ConfigError("transport_error", "Invalid SHM directory.")
@@ -150,8 +180,59 @@ class ShmGeneration:
         self.closed = True
         for ring in self.rings.values():
             ring.close()
-        shutil.rmtree(self.directory, ignore_errors=True)
+        if self.directory is not None:
+            shutil.rmtree(self.directory, ignore_errors=True)
         self.context.generations.pop(self.generation, None)
+
+
+class ShmReferenceGeneration(ShmGeneration):
+    """Publish metadata for connected input rings without allocating or owning them."""
+
+    def __init__(self, context, source_port_id, selections):
+        """Select aliases in output order from (input port, contract, endpoint) tuples."""
+        self.context, self.port_id = context, source_port_id
+        self.generation = str(uuid4())
+        self.directory = None
+        self.rings = {}
+        self.closed = self.published = False
+        timing = video = mpeg_ts = None
+        audio, endpoints = [], []
+        for alias, (input_port, upstream, endpoint_id) in selections.items():
+            if timing is not None and timing != upstream["timing"]:
+                raise ConfigError("unsupported_format", "SHM references require one clock domain.")
+            timing = upstream["timing"]
+            source = next((item for item in upstream["endpoints"] if item["endpoint_id"] == endpoint_id), None)
+            if source is None:
+                raise ConfigError("invalid_config", "Referenced SHM endpoint does not exist.")
+            kind, stream = endpoint_streams(upstream)[endpoint_id]
+            stream = {**stream, "endpoint_id": alias}
+            if kind != "mpeg_ts":
+                stream["stream_id"] = alias
+            if kind == "audio":
+                audio.append(stream)
+            elif kind == "video" and video is None:
+                video = stream
+            elif kind == "mpeg_ts" and mpeg_ts is None:
+                mpeg_ts = stream
+            else:
+                raise ConfigError("invalid_config", "A reference generation requires a unique video or TS stream.")
+            endpoints.append({**source, "endpoint_id": alias, "reference": {
+                "input_port_id": input_port, "transport_generation": upstream["transport_generation"],
+                "endpoint_id": endpoint_id, "owner": endpoint_owner(upstream, source),
+            }})
+        contract = {
+            "schema_version": 1, "source_node_id": context.node_id, "source_port_id": source_port_id,
+            "instance_id": context.instance_id, "contract_revision": 1, "transport_generation": self.generation,
+            "state": "ready", "video": video, "audio": audio, "endpoints": endpoints, "timing": timing,
+        }
+        if mpeg_ts is not None:
+            contract["mpeg_ts"] = mpeg_ts
+        self._contract = copy.deepcopy(contract)
+        validate_contract(context.schemas, context.media_root, self._contract)
+
+    def write(self, endpoint_id, frame):
+        """Reject writes to rings owned by another generation."""
+        raise ConfigError("transport_error", "Referenced SHM rings are read-only.")
 
 
 class ShmReader:
@@ -166,7 +247,7 @@ class ShmReader:
         with ExitStack() as pending:
             for item in contract["endpoints"]:
                 endpoint = item["endpoint_id"]
-                path = ring_path(context.media_root, contract["instance_id"], contract["transport_generation"], endpoint)
+                path = endpoint_path(context.media_root, contract, item)
                 descriptor = item["descriptor"]
                 try:
                     ring = Ring(path, descriptor["slots"], descriptor["slot_bytes"],

@@ -10,7 +10,7 @@ from types import MappingProxyType
 from uuid import uuid4
 
 from converter.config.validation import ConfigError
-from converter.node_sdk.media import ShmGeneration, ShmReader
+from converter.node_sdk.media import GenerationRetired, ShmGeneration, ShmReader, ShmReferenceGeneration
 from converter.runtime.protocol import MAX_STATUS, encode_frame, envelope, worker_socket_path, write_frame
 
 
@@ -135,13 +135,24 @@ class WorkerContext:
         async with self._write_lock:
             await write_frame(self.writer, message)
 
-    def create_shm_generation(self, source_port_id, *, video=None, audio=(), buffers, mpeg_ts=None):
-        """Allocate rings for an output port using actual negotiated stream metadata."""
+    def _check_generation_slot(self, source_port_id):
+        """Require a declared output and bound the number of draft generations."""
         if self.media_root is None or self.cancelled.is_set() or not any(port["id"] == source_port_id and port["direction"] == "output" for port in self.ports):
             raise ConfigError("invalid_config", "SHM generation requires a declared output port.")
         if len(self.generations) >= 64 or sum(item.port_id == source_port_id for item in self.generations.values()) >= 2:
             raise ConfigError("transport_error", "Close unused generations before allocating new rings.")
+
+    def create_shm_generation(self, source_port_id, *, video=None, audio=(), buffers, mpeg_ts=None):
+        """Allocate rings for an output port using actual negotiated stream metadata."""
+        self._check_generation_slot(source_port_id)
         generation = ShmGeneration(self, source_port_id, video, list(audio), buffers, mpeg_ts)
+        self.generations[generation.generation] = generation
+        return generation
+
+    def create_shm_reference_generation(self, source_port_id, selections):
+        """Select read-only rings by output alias from this worker's connected input contracts."""
+        self._check_generation_slot(source_port_id)
+        generation = ShmReferenceGeneration(self, source_port_id, selections)
         self.generations[generation.generation] = generation
         return generation
 
@@ -157,7 +168,11 @@ class WorkerContext:
                 raise ConfigError("transport_error", "Publication requires an owned, unpublished SHM generation.")
             revision = self.contract_revisions.get(source_port_id, 0) + 1
             payload = {**generation._contract, "contract_revision": revision}
-            await self._send_media("contract", payload)
+            try:
+                await self._send_media("contract", payload)
+            except GenerationRetired:
+                generation._close()
+                raise
             old = self.live_generations.get(source_port_id)
             self.live_generations[source_port_id] = generation
             self.contract_revisions[source_port_id] = revision
@@ -186,17 +201,18 @@ class WorkerContext:
         self._media_acks[request_id] = reply
         try:
             await self.send(kind, payload, request_id)
-            await asyncio.wait_for(reply, 5)
+            if not await asyncio.wait_for(reply, 5):
+                raise GenerationRetired
         except ConfigError as error:
             raise WorkerDiagnostic("transport_error", f"Cannot send the media IPC message ({kind}).") from error
         finally:
             self._media_acks.pop(request_id, None)
 
-    def acknowledge_media(self, request_id):
+    def acknowledge_media(self, request_id, accepted=True):
         """Resolve only a pending publication on this authenticated worker channel."""
         reply = self._media_acks.get(request_id)
         if reply is not None and not reply.done():
-            reply.set_result(None)
+            reply.set_result(accepted)
 
     def close_media(self):
         """Drop local producer allocations even when the control channel is broken."""

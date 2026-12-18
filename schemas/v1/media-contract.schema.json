@@ -31,7 +31,25 @@
           "endpoint_id": { "$ref": "common.schema.json#/$defs/identifier" },
           "transport": { "const": "shm" },
           "descriptor_version": { "$ref": "common.schema.json#/$defs/revision" },
-          "descriptor": { "type": "object", "description": "Transport implementation must additionally validate ABI, bounds, ownership and endpoint paths. Not a process pointer." }
+          "descriptor": { "type": "object", "description": "Transport implementation must additionally validate ABI, bounds, ownership and endpoint paths. Not a process pointer." },
+          "reference": {
+            "type": "object", "additionalProperties": false,
+            "required": ["input_port_id", "transport_generation", "endpoint_id", "owner"],
+            "properties": {
+              "input_port_id": { "$ref": "common.schema.json#/$defs/identifier" },
+              "transport_generation": { "$ref": "common.schema.json#/$defs/uuid" },
+              "endpoint_id": { "$ref": "common.schema.json#/$defs/identifier" },
+              "owner": {
+                "type": "object", "additionalProperties": false,
+                "required": ["instance_id", "transport_generation", "endpoint_id"],
+                "properties": {
+                  "instance_id": { "$ref": "common.schema.json#/$defs/uuid" },
+                  "transport_generation": { "$ref": "common.schema.json#/$defs/uuid" },
+                  "endpoint_id": { "$ref": "common.schema.json#/$defs/identifier" }
+                }
+              }
+            }
+          }
         }
       }
     },
