@@ -148,20 +148,31 @@ export function initializeGraph({ request, role, notify }) {
   /** Return the configured port or a placeholder for a missing module. */
   function findPort(config, portId, direction) {
     const module = modules.get(config?.type);
-    return module?.ports.find((port) => port.id === portId && port.direction === direction)
+    return configuredPorts(config, module).find((port) => port.id === portId && port.direction === direction)
       ?? module?.generated_outputs?.find((port) => port.id === portId && port.direction === direction);
+  }
+
+  /** Resolve the input handles enabled by this instance's configured counts. */
+  function configuredPorts(config, module) {
+    const declared = module?.ports ?? [];
+    if (!module?.generated_inputs?.length) return declared;
+    return [...declared, ...module.generated_inputs.filter((port) => {
+      const count = config?.settings?.[port.count_setting] ?? port.default_count;
+      return Number.isInteger(count) && port.index <= count;
+    })];
   }
 
   /** Show generated ports once published and keep the anchors of saved connections. */
   function visiblePorts(config, module) {
-    if (!module?.generated_outputs?.length) return module?.ports ?? [];
+    const declared = configuredPorts(config, module);
+    if (!module?.generated_outputs?.length) return declared;
     const visible = new Set(workers.get(config.id)?.published_output_ports ?? []);
     for (const consumer of nodes.values()) {
       for (const link of Object.values(consumer.connections)) {
         if (link.source_node_id === config.id) visible.add(link.source_port_id);
       }
     }
-    return [...module.ports, ...module.generated_outputs.filter((port) => visible.has(port.id))];
+    return [...declared, ...module.generated_outputs.filter((port) => visible.has(port.id))];
   }
 
   /** Refresh worker state and permissions without replacing cards or the open form. */
@@ -324,6 +335,12 @@ export function initializeGraph({ request, role, notify }) {
     paintControls();
   }
 
+  /** Keep connected edges attached to the group when its handles are collapsed. */
+  function edgeAnchor(card, key) {
+    const group = card?.portGroups.get(key);
+    return group && !group.details.open ? group.anchor : card?.anchors.get(key);
+  }
+
   /** Size the scroll surface and draw links between measured port positions. */
   function drawEdges() {
     if (frame) cancelAnimationFrame(frame);
@@ -341,7 +358,7 @@ export function initializeGraph({ request, role, notify }) {
     const paths = document.createDocumentFragment();
     for (const config of nodes.values()) {
       for (const [targetId, link] of Object.entries(config.connections)) {
-        const output = cards.get(link.source_node_id)?.anchors.get(`output:${link.source_port_id}`);
+        const output = edgeAnchor(cards.get(link.source_node_id), `output:${link.source_port_id}`);
         const input = cards.get(config.id)?.anchors.get(`input:${targetId}`);
         if (!output || !input || input.classList.contains("is-unresolved")) continue;
         paths.append(selectableEdge(portPoint(output, bounds), portPoint(input, bounds), config, targetId, link));
@@ -374,7 +391,7 @@ export function initializeGraph({ request, role, notify }) {
   }
 
   /** Create a labeled port with an unresolved indicator and a stable edge anchor. */
-  function appendPort(card, config, port) {
+  function appendPort(card, config, port, container = card.portList) {
     const link = port.direction === "input" ? config.connections[port.id] : null;
     const upstream = nodes.get(link?.source_node_id);
     const source = findPort(upstream, link?.source_port_id, "output");
@@ -401,7 +418,7 @@ export function initializeGraph({ request, role, notify }) {
       disconnect.setAttribute("aria-label", `Роз’єднати ${port.name}`);
       row.append(disconnect);
     }
-    card.portList.append(row);
+    container.append(row);
     card.ports.push({ id: port.id, direction: port.direction, contractType: port.contract_type, button: item, disconnect });
     card.anchors.set(`${port.direction}:${port.id}`, item);
     if (port.direction === "output") {
@@ -416,13 +433,50 @@ export function initializeGraph({ request, role, notify }) {
     }
   }
 
+  /** Add a collapsible output group with a shared anchor for its hidden handles. */
+  function appendPortGroup(card, { id, name }) {
+    const details = element("details", "", "graph-output-group");
+    const summary = element("summary", name, "graph-output-group-summary");
+    const anchor = element("span", "", "graph-output-group-anchor");
+    anchor.setAttribute("aria-hidden", "true");
+    summary.append(anchor);
+    details.append(summary);
+    details.open = card.portGroupStates.get(id) ?? true;
+    /** Retain the current view when the card is rebuilt and redraw its linked edges. */
+    details.addEventListener("toggle", () => {
+      if (!details.isConnected) return;
+      card.portGroupStates.set(id, details.open);
+      queueEdges();
+    });
+    card.portList.append(details);
+    return { id, details, anchor };
+  }
+
+  /** Preserve each group's view when status or configuration rebuilds the handles. */
+  function rememberPortGroups(card) {
+    for (const { id, details } of card.portGroups.values()) card.portGroupStates.set(id, details.open);
+  }
+
   /** Rebuild route handles while leaving the module body and any stream in place. */
   function renderPorts(card, config, module, ports = visiblePorts(config, module)) {
+    rememberPortGroups(card);
     card.portList.replaceChildren();
     card.ports.length = 0;
     card.anchors.clear();
+    card.portGroups.clear();
     card.renderedPortIds = ports.map((port) => port.id).join(",");
-    for (const port of ports) appendPort(card, config, port);
+    const groups = new Map();
+    for (const port of ports) {
+      if (!port.collapse_group) {
+        appendPort(card, config, port);
+        continue;
+      }
+      const { id } = port.collapse_group;
+      if (!groups.has(id)) groups.set(id, appendPortGroup(card, port.collapse_group));
+      const group = groups.get(id);
+      card.portGroups.set(`output:${port.id}`, group);
+      appendPort(card, config, port, group.details);
+    }
     for (const id of Object.keys(config.connections)) {
       if (!card.anchors.has(`input:${id}`)) appendPort(card, config, { id, name: id, direction: "input" });
     }
@@ -460,6 +514,7 @@ export function initializeGraph({ request, role, notify }) {
         continue;
       }
       if (previous) {
+        rememberPortGroups(previous);
         previous.controls?.unmount();
         resize.unobserve(previous.root);
         previous.root.remove();
@@ -491,7 +546,8 @@ export function initializeGraph({ request, role, notify }) {
       if (canEdit) actions.append(iconButton("≡", "Журнал", () => openNodeLog(config)));
       header.append(dot, name, actions);
       root.append(header, controlsHost, body, portList);
-      const card = { root, header, dot, status, resources, portList, edit, start, stop, config, module, ports: [], anchors: new Map() };
+      const card = { root, header, dot, status, resources, portList, edit, start, stop, config, module, ports: [], anchors: new Map(),
+        portGroups: new Map(), portGroupStates: previous?.portGroupStates ?? new Map() };
       cards.set(config.id, card);
       renderPorts(card, config, module);
       header.addEventListener("pointerdown", (event) => beginDrag(event, config, card));
@@ -1084,7 +1140,7 @@ export function initializeGraph({ request, role, notify }) {
     ui.settings.value = JSON.stringify(config?.settings ?? {}, null, 2);
     const module = modules.get(type);
     const usesEdges = module?.kind === "output" || module?.kind === "processor";
-    const inputs = usesEdges ? [] : (module?.ports ?? []).filter((port) => port.direction === "input");
+    const inputs = usesEdges ? [] : configuredPorts(config, module).filter((port) => port.direction === "input");
     if (config && !usesEdges) {
       for (const id of Object.keys(config.connections)) {
         if (!inputs.some((port) => port.id === id)) inputs.push({ id, name: id });

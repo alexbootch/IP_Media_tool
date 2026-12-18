@@ -6,15 +6,32 @@ from pathlib import Path
 from converter.config.validation import ConfigError, canonical_id, issue, read_json
 
 
-def expand_output_groups(groups):
-    """Expand numbered output templates into stable, optional graph ports."""
-    if sum(group["count"] for group in groups) > 256:
-        raise ConfigError("invalid_module", "Output groups exceed the 256-port limit.")
-    return [
-        {"id": f"{group['id_prefix']}{index:02d}", "name": f"{group['name']} {index}",
-         "direction": "output", "contract_type": group["contract_type"], "required": False}
-        for group in groups for index in range(1, group["count"] + 1)
-    ]
+def expand_port_groups(groups, direction):
+    """Expand numbered templates into stable graph ports and attach their group metadata."""
+    ports = []
+    for group in groups:
+        for index in range(1, group["count"] + 1):
+            port = {"id": f"{group['id_prefix']}{index:02d}", "name": f"{group['name']} {index}",
+                    "direction": direction, "contract_type": group["contract_type"], "required": direction == "input"}
+            if direction == "input":
+                port.update(index=index, count_setting=group["count_setting"], default_count=group["default_count"])
+            if group.get("collapsible"):
+                port["collapse_group"] = {"id": group["id_prefix"], "name": group["name"]}
+            ports.append(port)
+    return ports
+
+
+def configured_ports(module, config):
+    """Return all outputs and only the inputs enabled by the saved settings."""
+    if not module["generated_inputs"]:
+        return module["ports"]
+    settings = config.get("settings", {})
+    ports = {port["id"]: port for port in [*module["manifest"]["ports"], *module["generated_outputs"]]}
+    for port in module["generated_inputs"]:
+        count = settings.get(port["count_setting"], port["default_count"])
+        if type(count) is int and port["index"] <= count:
+            ports[port["id"]] = port
+    return ports
 
 
 class ModuleRegistry:
@@ -49,8 +66,17 @@ class ModuleRegistry:
                     path = directory / name
                     if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(directory):
                         raise ConfigError("invalid_module", "Required plugin file is absent or unsafe.")
-                generated_outputs = expand_output_groups(manifest.get("output_port_groups", ()))
-                declared = [*manifest["ports"], *generated_outputs]
+                output_groups = manifest.get("output_port_groups", ())
+                input_groups = manifest.get("input_port_groups", ())
+                if sum(group["count"] for group in output_groups) > 256:
+                    raise ConfigError("invalid_module", "Output groups exceed the 256-port limit.")
+                if any(group["default_count"] > group["count"] for group in input_groups):
+                    raise ConfigError("invalid_module", "Default input group size exceeds its limit.")
+                generated_outputs = expand_port_groups(output_groups, "output")
+                generated_inputs = expand_port_groups(input_groups, "input")
+                declared = [*manifest["ports"], *generated_inputs, *generated_outputs]
+                if sum(port["direction"] == "input" for port in declared) > 64:
+                    raise ConfigError("invalid_module", "Inputs exceed the 64-connection limit.")
                 ports = {port["id"]: port for port in declared}
                 if len(ports) != len(declared):
                     raise ConfigError("invalid_module", "Duplicate plugin port ID.")
@@ -70,7 +96,8 @@ class ModuleRegistry:
                     preview = {**preview, "worker_path": resolved}
                 schema, uri, store = self.schemas.plugin_schema(directory)
                 modules[manifest["type"]] = {"manifest": manifest, "ports": ports, "schema": schema, "uri": uri,
-                                             "store": store, "preview": preview, "generated_outputs": generated_outputs}
+                                             "store": store, "preview": preview, "generated_outputs": generated_outputs,
+                                             "generated_inputs": generated_inputs}
             except Exception as error:
                 diagnostics.append(issue(getattr(error, "code", "invalid_module"), directory.name, "Plugin could not be registered."))
         self.modules, self.diagnostics = modules, diagnostics
@@ -80,8 +107,9 @@ class ModuleRegistry:
         catalog = []
         for module in self.modules.values():
             metadata = copy.deepcopy(module["manifest"])
-            if module["generated_outputs"]:
-                metadata["generated_outputs"] = copy.deepcopy(module["generated_outputs"])
+            for group in ("generated_inputs", "generated_outputs"):
+                if module[group]:
+                    metadata[group] = copy.deepcopy(module[group])
             catalog.append(metadata)
         return {"modules": catalog, "diagnostics": copy.deepcopy(self.diagnostics), "capabilities_verified": False}
 
@@ -112,17 +140,25 @@ class ModuleRegistry:
         if config["settings_version"] != module["manifest"]["settings_version"]:
             raise ConfigError("incompatible_version", "Plugin settings require an explicit migration.", 409)
         self.schemas.validate_schema(module["schema"], module["uri"], module["store"], config["settings"])
+        for group in module["manifest"].get("input_port_groups", ()):
+            count = config["settings"].get(group["count_setting"], group["default_count"])
+            if type(count) is not int or not 0 <= count <= group["count"]:
+                raise ConfigError("invalid_config", "Input group size exceeds its declared range.")
+        ports = configured_ports(module, config)
         for port_id in config["connections"]:
             if module["ports"].get(port_id, {}).get("direction") != "input":
                 raise ConfigError("invalid_connection", "Connection key is not a declared input port.")
+            if port_id not in ports:
+                raise ConfigError("invalid_connection", "Спочатку роз’єднайте вхідні порти, які хочете прибрати.")
 
     def validate_graph(self, configs):
         """Report unresolved sources and missing inputs; reject invalid edges and cycles."""
         issues, edges = [], {node_id: set() for node_id in configs}
         for node_id, config in configs.items():
             module = self.modules.get(config["type"])
+            ports = configured_ports(module, config) if module is not None else {}
             if module is not None:
-                for port in module["ports"].values():
+                for port in ports.values():
                     if port["direction"] == "input" and port["required"] and port["id"] not in config["connections"]:
                         issues.append(issue("missing_connection", f"/{node_id}/connections/{port['id']}", "Required input is not connected; start is blocked.", "warning"))
             for port_id, connection in config["connections"].items():
@@ -139,7 +175,7 @@ class ModuleRegistry:
                 if module is None or source_module is None:
                     issues.append(issue("module_unavailable", path, "Endpoint module is unavailable; start is blocked.", "warning"))
                     continue
-                local = module["ports"].get(port_id)
+                local = ports.get(port_id)
                 source = source_module["ports"].get(connection["source_port_id"])
                 if not local or local["direction"] != "input" or not source or source["direction"] != "output" or local["contract_type"] != source["contract_type"]:
                     issues.append(issue("invalid_connection", path, "Ports or contract types are incompatible."))

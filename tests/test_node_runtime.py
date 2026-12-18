@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, call, patch
 
-from converter.config.modules import ModuleRegistry
+from converter.config.modules import ModuleRegistry, configured_ports
 from converter.config.validation import ConfigError, SchemaRegistry
 from converter.control.preview import PreviewPool
 from converter.node_sdk.capture_wakeup import CaptureWakeup
@@ -122,6 +122,8 @@ class AudioDemuxTests(unittest.IsolatedAsyncioTestCase):
         modules = ModuleRegistry(ROOT / "plugins", schemas)
         modules.scan()
         demux = modules.get("audio-demux")
+        self.assertEqual(demux["ports"]["audio-01"]["name"], "Audio 1")
+        self.assertEqual(demux["ports"]["audio-01"]["collapse_group"]["name"], "Audio")
         self.assertEqual(demux["ports"]["audio-256"]["contract_type"], "raw_av")
         self.assertFalse(demux["ports"]["audio-256"]["required"])
         source, target = "capture", "consumer"
@@ -162,6 +164,68 @@ class AudioDemuxTests(unittest.IsolatedAsyncioTestCase):
         for generation in generations:
             generation.publish.assert_awaited_once()
             generation.close.assert_awaited_once()
+
+
+class AudioMuxTests(unittest.IsolatedAsyncioTestCase):
+    def test_only_enabled_audio_inputs_are_required_and_can_be_connected(self):
+        """Use the same configured handles for graph readiness and config validation."""
+        modules = ModuleRegistry(ROOT / "plugins", SchemaRegistry(ROOT / "schemas" / "v1"))
+        modules.scan()
+        module = modules.get("audio-mux")
+        config = {"schema_version": 1, "id": NODE_ID, "type": "audio-mux", "revision": 1,
+                  "settings_version": 1, "name": "Mux", "position": {"x": 0, "y": 0},
+                  "settings": {}, "connections": {}, "secret_refs": {}}
+        modules.validate_config(config)
+        self.assertEqual(list(configured_ports(module, config)), ["video", "out", "audio-01", "audio-02"])
+        self.assertEqual([item["path"].rsplit("/", 1)[-1] for item in modules.validate_graph({NODE_ID: config})],
+                         ["video", "audio-01", "audio-02"])
+        config["settings"]["audio_channels"] = 0
+        self.assertEqual(list(configured_ports(module, config)), ["video", "out"])
+        config["connections"]["audio-01"] = {"source_node_id": INSTANCE_ID, "source_port_id": "audio-02"}
+        with self.assertRaises(ConfigError) as error:
+            modules.validate_config(config)
+        self.assertEqual(error.exception.code, "invalid_connection")
+
+    async def test_waits_for_matching_clock_and_uses_slot_order_without_reading_media(self):
+        """Combine arrivals in slot order, then retire the output on input loss or clock mismatch."""
+        context = Mock(ports=[{"id": f"audio-{index:02d}", "direction": "input", "name": f"Audio {index}"}
+                              for index in (1, 2)])
+        context.set_state = AsyncMock()
+        context.publish_status = AsyncMock()
+        context.status_snapshot.return_value = {}
+        first = SimpleNamespace(publish=AsyncMock(), close=AsyncMock())
+        second = SimpleNamespace(publish=AsyncMock(), close=AsyncMock())
+        context.create_shm_reference_generation.side_effect = [first, second]
+        video = {"video": {"endpoint_id": "picture"}, "timing": {"clock_domain_id": "first"}}
+        left = {"audio": [{"endpoint_id": "left", "channels": 1}], "timing": video["timing"]}
+        right = {"audio": [{"endpoint_id": "right", "channels": 1}], "timing": video["timing"]}
+        different = {**right, "timing": {"clock_domain_id": "second"}}
+        worker = load_worker(ROOT, "audio-mux")(context)
+        await worker.start()
+        await worker.on_contract("audio-02", left)
+        await worker.on_contract("video", video)
+        context.create_shm_reference_generation.assert_not_called()
+        await worker.on_contract("audio-01", right)
+        port, aliases = context.create_shm_reference_generation.call_args.args
+        self.assertEqual(port, "out")
+        self.assertEqual(list(aliases.items()), [
+            ("video", ("video", video, "picture")),
+            ("audio-01", ("audio-01", right, "right")),
+            ("audio-02", ("audio-02", left, "left")),
+        ])
+        first.publish.assert_awaited_once()
+        await worker.on_contract("audio-01", different)
+        first.close.assert_awaited_once()
+        context.publish_status.assert_awaited_once()
+        self.assertEqual(context.publish_status.call_args.args[0]["state"], "waiting_signal")
+        self.assertEqual(context.create_shm_reference_generation.call_count, 1)
+        await worker.on_contract("audio-01", right)
+        second.publish.assert_awaited_once()
+        await worker.on_contract("video", None)
+        second.close.assert_awaited_once()
+        context.set_state.assert_awaited_with("waiting_source")
+        context.open_shm.assert_not_called()
+        context.create_shm_generation.assert_not_called()
 
 
 class ShmWakeupTests(unittest.IsolatedAsyncioTestCase):

@@ -68,7 +68,23 @@
           "id_prefix": { "type": "string", "maxLength": 60, "pattern": "^[a-z][a-z0-9_-]*-$" },
           "name": { "type": "string", "minLength": 1, "maxLength": 74 },
           "contract_type": { "enum": ["raw_av", "mpeg_ts"] },
-          "count": { "type": "integer", "minimum": 1, "maximum": 256 }
+          "count": { "type": "integer", "minimum": 1, "maximum": 256 },
+          "collapsible": { "type": "boolean" }
+        }
+      }
+    },
+    "input_port_groups": {
+      "type": "array", "maxItems": 4, "uniqueItems": true,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id_prefix", "name", "contract_type", "count", "count_setting", "default_count"],
+        "properties": {
+          "id_prefix": { "type": "string", "maxLength": 60, "pattern": "^[a-z][a-z0-9_-]*-$" },
+          "name": { "type": "string", "minLength": 1, "maxLength": 74 },
+          "contract_type": { "enum": ["raw_av", "mpeg_ts"] },
+          "count": { "type": "integer", "minimum": 1, "maximum": 64 },
+          "count_setting": { "$ref": "common.schema.json#/$defs/identifier" },
+          "default_count": { "type": "integer", "minimum": 0, "maximum": 64 }
         }
       }
     },

@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "type": "audio-mux",
+  "version": "1.0.0",
+  "sdk_version": 1,
+  "settings_version": 1,
+  "name": "Audio Mux",
+  "kind": "processor",
+  "worker": { "path": "worker.py", "class_name": "Worker" },
+  "ui": { "path": "ui.js", "stylesheet": "styles.css" },
+  "config_schema": "config.schema.json",
+  "ports": [
+    { "id": "video", "name": "Відео", "direction": "input", "contract_type": "raw_av", "required": true },
+    { "id": "out", "name": "Відео й аудіо", "direction": "output", "contract_type": "raw_av", "required": true }
+  ],
+  "input_port_groups": [
+    { "id_prefix": "audio-", "name": "Audio", "contract_type": "raw_av", "count": 63,
+      "count_setting": "audio_channels", "default_count": 2 }
+  ],
+  "requirements": { "gstreamer_factories": [], "capabilities": [] }
+}

@@ -16,6 +16,8 @@ Python lifecycle API реалізований у `src/converter/node_sdk/`; supe
 
 SDK context надає `publish_status(status)`, `set_state(state, error=None)`, `create_shm_generation(...)` та `open_shm(contract)`. Публікація й відкликання контракту виконуються через покоління кільця. Producer із required output оголошує `running` після підтвердженої публікації. Consumer отримує `on_contract(local_port_id, contract)` або `None` при відкликанні. `config` та `status_snapshot()` повертають detached копії; `cancelled` — asyncio Event, `logger.event(event_code)` — журнал подій. `get_secret(secret_ref)` повертає `dependency_unavailable`, доки broker не реалізовано. [Опис SHM та ручна перевірка](../docs/SHM_TRANSPORT.uk.md).
 
+`input_port_groups` у manifest задає нумеровані обов’язкові входи. Кількість визначається полем налаштувань `count_setting` або значенням `default_count` і не перевищує `count`. `context.ports` містить лише ввімкнені входи. Для `output_port_groups` параметр `collapsible` дозволяє згортати групу виходів у графі зі збереженням з’єднань.
+
 Resource leases надає runtime через context після центральної перевірки; worker не має власної глобальної таблиці бронювань. У `resource_bindings` для DeckLink модуль може оголосити `"profile": { "setting": "profile", "default": "two-sub-devices-half" }`. Runtime читає значення з вказаного поля конфігу, застосовує профіль перед запуском і бронює порт за persistent ID. Значення `default` залишає активний профіль плати. Контракт та status — immutable snapshots для споживачів. Worker не змінює вкладені об’єкти вже опублікованого snapshot.
 
 ## Стани

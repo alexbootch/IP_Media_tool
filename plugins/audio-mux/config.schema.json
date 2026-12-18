@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Audio Mux settings v1",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "audio_channels": { "type": "integer", "minimum": 0, "maximum": 63, "default": 2 }
+  }
+}

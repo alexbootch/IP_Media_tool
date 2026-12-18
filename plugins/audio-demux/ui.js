@@ -2,7 +2,7 @@
 export function mount(container) {
   const hint = document.createElement("p");
   hint.className = "node-audio-demux__hint muted";
-  hint.textContent = "Моноканали з’являться після отримання сигналу від підключеного входу.";
+  hint.textContent = "Виходи Audio 1, Audio 2 та наступні з’являться після отримання сигналу.";
   container.append(hint);
   return {
     /** Return the empty settings supported by this node. */

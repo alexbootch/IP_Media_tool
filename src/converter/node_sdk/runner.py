@@ -14,7 +14,7 @@ import socket
 import traceback
 from types import MappingProxyType
 
-from converter.config.modules import ModuleRegistry
+from converter.config.modules import ModuleRegistry, configured_ports
 from converter.config.validation import ConfigError, SchemaRegistry, canonical_id
 from converter.node_sdk.media import GenerationRetired
 from converter.node_sdk.worker import NodeWorker, WorkerContext, WorkerDiagnostic
@@ -171,7 +171,7 @@ async def run(descriptor):
         context = WorkerContext(bootstrap["config"], bootstrap["instance_id"], bootstrap["leases"], writer, schemas)
         context.media_root = Path(bootstrap["media_root"])
         module = modules.get(context.config["type"])
-        context.ports = tuple(module["ports"].values())
+        context.ports = tuple(configured_ports(module, context.config).values())
         context.worker_sockets = MappingProxyType(module["manifest"]["worker"].get("sockets", {}))
         loop = asyncio.get_running_loop()
         loop.add_signal_handler(signal.SIGTERM, context.cancelled.set)

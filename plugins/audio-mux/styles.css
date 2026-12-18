@@ -1,0 +1,9 @@
+[data-node-type="audio-mux"] .node-audio-mux__channels {
+  display: grid;
+  gap: 6px;
+  width: fit-content;
+}
+
+[data-node-type="audio-mux"] .node-audio-mux__hint {
+  margin: 8px 0 0;
+}
