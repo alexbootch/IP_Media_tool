@@ -471,6 +471,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         from gi.repository import GstVideo
 
         worker.GstVideo = GstVideo
+        worker.metrics = {"video_frames": 0, "shm_drops": 0}
         frame = MediaFrame(b"", 0, 20_000_000)
         for fmt, planes, chroma_height in (
             ("NV12", (4, 4), 2), ("I420", (4, 2, 2), 2), ("P010_10LE", (8, 8), 2),
@@ -504,6 +505,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                     """Copy borrowed planes before the GStreamer mapping closes."""
                     self.assertIsInstance(payload, PlanarRows)
                     payload.copy_into(result, 0)
+                    return True
 
                 with (
                     patch.object(worker, "commit_frame", side_effect=write_direct) as commit,
@@ -517,6 +519,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 def write_repacked(endpoint, written_frame, payload):
                     """Compare the fallback bytes while the repacked buffer is mapped."""
                     self.assertEqual(bytes(payload), bytes(expected))
+                    return True
 
                 worker.video_layout = ()
                 with patch.object(worker, "commit_frame", side_effect=write_repacked) as commit:
@@ -597,7 +600,49 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 caps = Gst.Caps.from_string(media_caps)
                 worker.audio_chain(caps.get_structure(0))
                 self.assertEqual([call.args[1] for call in make.call_args_list],
-                                 [*factories, "audioconvert", "capsfilter"])
+                                 [*factories, "audioconvert", "audioresample", "capsfilter"])
+
+    def test_network_inputs_keep_mono_bindings_to_the_decoded_tracks(self):
+        """Check per-channel provenance, ordering, timestamps and ring-local discontinuities."""
+        old_tracks = ("audio-0101", "audio-0102")
+        for node_type in ("srt-input", "udp-ts-input"):
+            with self.subTest(node_type=node_type):
+                worker = load_worker(ROOT, node_type)(self.context)
+                worker.Gst = Mock()
+                worker.streams = {key: (None, {"channels": 2}) for key in old_tracks}
+                worker.audio_endpoints = {}
+                worker.generation = Mock()
+                worker.discontinuous = {old_tracks[0]}
+                worker.generation.write.side_effect = [True, False, True, True, True, True]
+                plugin = sys.modules[type(worker).__module__]
+                with patch.object(plugin, "describe_caps", side_effect=lambda caps, endpoint, video: {"endpoint_id": endpoint}):
+                    audio, buffers = worker.build_mono_outputs(old_tracks)
+
+                endpoints = [f"{track}-ch-{index:02d}" for track in old_tracks for index in (1, 2)]
+                self.assertEqual(list(buffers), endpoints)
+                self.assertEqual([stream["endpoint_id"] for stream in audio], endpoints)
+                self.assertEqual([stream["source_track"] for stream in audio], [
+                    {"track_id": track, "channel_index": index, "channel_count": 2}
+                    for track in old_tracks for index in (1, 2)
+                ])
+                worker.Gst.Caps.from_string.assert_called_once_with(
+                    "audio/x-raw,format=F32LE,rate=48000,channels=1,layout=interleaved")
+                payload = struct.pack("<4f", 0.25, -0.5, 0.75, -1.0)
+                self.assertFalse(worker.write_audio(old_tracks[0], MediaFrame(b"", 100, 100, 90), payload))
+                self.assertTrue(worker.write_audio(old_tracks[1], MediaFrame(b"", 100, 100, 90), payload))
+                self.assertTrue(worker.write_audio(old_tracks[0], MediaFrame(b"", 200, 100, 190), payload))
+                first, second, other_left, other_right, next_left, next_right = [
+                    item.args for item in worker.generation.write.call_args_list
+                ]
+                self.assertEqual([first[0], second[0], other_left[0], other_right[0]], endpoints)
+                self.assertEqual(first[1].data, struct.pack("<2f", 0.25, 0.75))
+                self.assertEqual(second[1].data, struct.pack("<2f", -0.5, -1.0))
+                self.assertTrue(first[1].flags & DISCONT)
+                self.assertTrue(second[1].flags & DISCONT)
+                self.assertFalse(other_left[1].flags & DISCONT)
+                self.assertFalse(next_left[1].flags & DISCONT)
+                self.assertTrue(next_right[1].flags & DISCONT)
+                self.assertEqual((next_right[1].pts, next_right[1].dts, next_right[1].duration), (200, 190, 100))
 
     def test_srt_mpegts_links_the_socket_directly_to_the_decode_pipeline(self):
         """Use native transport buffers for TS and retain an appsrc for Matroska."""

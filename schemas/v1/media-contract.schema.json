@@ -116,7 +116,16 @@
         "channels": { "type": "integer", "minimum": 1 },
         "layout": { "enum": ["interleaved", "non-interleaved"] },
         "channel_labels": { "anyOf": [{ "type": "null" }, { "type": "array", "items": { "type": ["string", "null"], "maxLength": 80 } }] },
-        "channel_mask": { "type": ["string", "null"], "pattern": "^0x[0-9a-fA-F]{1,16}$", "description": "String preserves 64-bit precision in JavaScript; null means unknown." }
+        "channel_mask": { "type": ["string", "null"], "pattern": "^0x[0-9a-fA-F]{1,16}$", "description": "String preserves 64-bit precision in JavaScript; null means unknown." },
+        "source_track": {
+          "type": "object", "additionalProperties": false,
+          "required": ["track_id", "channel_index", "channel_count"],
+          "properties": {
+            "track_id": { "$ref": "common.schema.json#/$defs/identifier" },
+            "channel_index": { "type": "integer", "minimum": 1 },
+            "channel_count": { "type": "integer", "minimum": 1 }
+          }
+        }
       }
     }
   }

@@ -70,6 +70,9 @@ def validate_contract(schemas, root, contract, *, inspect_rings=False):
         labels = stream["channel_labels"]
         if labels is not None and len(labels) != stream["channels"]:
             raise ConfigError("invalid_config", "Audio label count must match channel count.")
+        source_track = stream.get("source_track")
+        if source_track is not None and (stream["channels"] != 1 or source_track["channel_index"] > source_track["channel_count"]):
+            raise ConfigError("invalid_config", "Source-track channel metadata requires a valid mono channel.")
     referenced = sum("reference" in item for item in endpoints)
     if referenced and referenced != len(endpoints):
         raise ConfigError("invalid_config", "SHM reference generations cannot include writable rings.")
