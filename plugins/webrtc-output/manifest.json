@@ -6,6 +6,9 @@
   "settings_version": 1,
   "name": "WebRTC Output",
   "kind": "output",
+  "session_counters": [
+    "video_buffers", "audio_buffers", "shm_skipped", "startup_drops", "late_drops", "timestamp_drops"
+  ],
   "worker": { "path": "worker.py", "class_name": "Worker" },
   "ui": { "path": "ui.js", "stylesheet": "styles.css" },
   "config_schema": "config.schema.json",

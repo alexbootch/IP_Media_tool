@@ -6,6 +6,9 @@
   "settings_version": 1,
   "name": "SDI Input · DeckLink",
   "kind": "input",
+  "session_counters": [
+    "video_frames", "audio_buffers", "shm_drops", "capture_discontinuities", "signal_losses"
+  ],
   "worker": {
     "path": "worker.py",
     "class_name": "Worker"

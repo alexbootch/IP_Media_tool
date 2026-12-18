@@ -6,6 +6,10 @@
   "settings_version": 1,
   "name": "NDI Input",
   "kind": "input",
+  "session_counters": [
+    "video_frames", "audio_buffers", "shm_drops", "capture_discontinuities", "signal_losses",
+    "timestamp_drops", "format_drops"
+  ],
   "worker": { "path": "worker.py", "class_name": "Worker" },
   "preview": { "worker_path": "preview_worker.py", "source_port_id": "out" },
   "ui": { "path": "ui.js", "stylesheet": "styles.css" },

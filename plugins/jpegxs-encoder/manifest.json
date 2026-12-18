@@ -6,6 +6,11 @@
   "settings_version": 1,
   "name": "JPEG XS Encoder",
   "kind": "processor",
+  "session_counters": [
+    "video_buffers", "audio_buffers", "shm_borrowed_video", "shm_drops", "shm_skipped", "startup_drops",
+    "late_drops", "timestamp_drops", "encoder_backpressure_drops", "encoder_video_backpressure_drops",
+    "encoder_audio_backpressure_drops"
+  ],
   "worker": {
     "path": "worker.py",
     "class_name": "Worker"

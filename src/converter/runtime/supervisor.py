@@ -31,13 +31,6 @@ STOP_TIMEOUT = 8
 EXIT_GRACE = 2
 LOG_NODE_LIMIT = 128
 LOG_EVENT_LIMIT = 24
-SESSION_COUNTERS = (
-    "video_frames", "video_buffers", "audio_buffers", "shm_drops", "shm_skipped", "shm_borrowed_video",
-    "startup_drops", "late_drops", "capture_discontinuities", "signal_losses",
-    "timestamp_drops", "format_drops", "srt_reconnects", "decoder_fallbacks",
-    "encoder_backpressure_drops", "encoder_video_backpressure_drops", "encoder_audio_backpressure_drops",
-    "srt_socket_errors", "srt_peer_disconnects",
-)
 LOGGER = logging.getLogger("ip-media-tool.runtime")
 
 
@@ -173,9 +166,9 @@ class Supervisor:
         return {"workers": [self.snapshot(key) for key in self.entries], "application_revision": self.root.name, "autostart": False}
 
     @staticmethod
-    def _record_session_counters(entry, metrics):
-        """Accumulate known worker counters across heartbeats and process restarts."""
-        for key in SESSION_COUNTERS:
+    def _record_session_counters(entry, counters, metrics):
+        """Accumulate declared worker counters across heartbeats and process restarts."""
+        for key in counters:
             value = metrics.get(key)
             if type(value) is not int or value < 0:
                 continue
@@ -704,6 +697,8 @@ class Supervisor:
 
     async def _events(self, entry, reader):
         """Accept only monotonic status from the authenticated inherited worker channel."""
+        manifest = self.modules.get(entry.config["type"])["manifest"]
+        counters = manifest.get("session_counters", ())
         while True:
             message = await read_frame(reader, HEARTBEAT_TIMEOUT)
             self.modules.schemas.validate("ipc-message", message)
@@ -734,13 +729,13 @@ class Supervisor:
             if state != previous and state not in TRANSITIONS.get(previous, set()):
                 raise ConfigError("invalid_status", "Worker state transition is invalid.")
             if state == "running" and previous != "running" and entry.desired_running:
-                ports = self.modules.get(entry.config["type"])["manifest"]["ports"]
-                if any(port["direction"] == "output" and port["required"] and (entry.config["id"], port["id"]) not in self.contracts for port in ports):
+                if any(port["direction"] == "output" and port["required"] and (entry.config["id"], port["id"]) not in self.contracts
+                       for port in manifest["ports"]):
                     raise ConfigError("transport_error", "Required output is not published.")
             if (previous == "running" and state in {"waiting_source", "waiting_signal"}) or state in {"error", "stopping", "stopped"}:
                 self._revoke_media(entry)
             entry.status = status
-            self._record_session_counters(entry, status["metrics"])
+            self._record_session_counters(entry, counters, status["metrics"])
             entry.last_worker_revision = status["status_revision"]
             entry.last_seen = time.monotonic()
             if state != previous:
