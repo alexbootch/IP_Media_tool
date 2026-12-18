@@ -10,7 +10,6 @@ from uuid import UUID
 from converter.config.validation import ConfigError
 
 
-DEFAULT_PROFILE = "two-sub-devices-half"
 PROFILE_IDS = {
     "one-sub-device-full": b"1dfd",
     "one-sub-device-half": b"1dhd",

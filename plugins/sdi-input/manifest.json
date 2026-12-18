@@ -29,7 +29,8 @@
     {
       "provider": "decklink",
       "setting": "persistent_id",
-      "direction": "input"
+      "direction": "input",
+      "profile": { "setting": "profile", "default": "two-sub-devices-half" }
     }
   ],
   "requirements": {

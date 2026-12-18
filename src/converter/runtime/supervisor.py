@@ -16,7 +16,6 @@ import time
 from uuid import uuid4
 
 from converter.config.validation import ConfigError, canonical_id, decode_json
-from converter.hardware.decklink.profile import DEFAULT_PROFILE
 from converter.hardware.resource_usage import GPU_INTERVAL, HOST_INTERVAL, process_counters, process_gpu_usage
 from converter.node_sdk.worker import TRANSITIONS, utc_now
 from converter.node_sdk.media import validate_contract
@@ -101,6 +100,7 @@ class Supervisor:
         self.root, self.modules, self.nodes = Path(root).resolve(), modules, nodes
         self.entries = {}
         self.resource_owners = {}
+        self.decklink_assignments = {}
         self.decklink_lock = asyncio.Lock()
         self.control_locks = {}
         self.launch_tasks = {}
@@ -195,12 +195,37 @@ class Supervisor:
         """Serialize one node without blocking stop commands for unrelated workers."""
         return self.control_locks.setdefault(node_id, asyncio.Lock())
 
-    async def initialize_logs(self):
-        """Provision named files for the configurations already present after an update."""
-        if self.node_logs is not None:
-            inventory = await asyncio.to_thread(self.nodes.snapshot)
-            for config in inventory["nodes"]:
+    async def initialize_configs(self):
+        """Index saved DeckLink assignments and provision node logs at startup."""
+        inventory = await asyncio.to_thread(self.nodes.snapshot)
+        for config in inventory["nodes"]:
+            self._index_decklink_settings(config)
+            if self.node_logs is not None:
                 self.node_logs.prepare(config)
+
+    def _index_decklink_settings(self, config):
+        """Cache configured ports independently of whether those ports are leased."""
+        manifest = self.modules.modules.get(config["type"], {}).get("manifest", {})
+        ports = set()
+        for binding in manifest.get("resource_bindings", ()):
+            port = config["settings"].get(binding["setting"])
+            if binding["provider"] == "decklink" and isinstance(port, str):
+                ports.add(port)
+        if ports:
+            self.decklink_assignments[config["id"]] = ports
+        else:
+            self.decklink_assignments.pop(config["id"], None)
+
+    def decklink_port_usage(self, node_id, port_ids):
+        """Overlay live leases on saved claims from other nodes for the requested ports."""
+        configured = set().union(*(ports for owner, ports in self.decklink_assignments.items() if owner != node_id))
+        usage = dict.fromkeys(port_ids, "free")
+        for port_id in usage:
+            if "decklink:" + port_id in self.resource_owners:
+                usage[port_id] = "active"
+            elif port_id in configured:
+                usage[port_id] = "assigned"
+        return usage
 
     def _log(self, entry, event_code, *, error=None, message=None, title=None):
         """Retain bounded lifecycle events and mirror them to the system journal."""
@@ -261,6 +286,14 @@ class Supervisor:
                     "application_revision": self.root.name, "autostart": False}
         if operation == "status":
             return self.snapshot(arguments["node_id"], include_session=True)
+        if operation == "decklink_port_usage":
+            node_id = canonical_id(arguments.get("node_id"))
+            port_ids = arguments.get("port_ids")
+            if not isinstance(port_ids, list) or len(port_ids) > 1024 or any(
+                    not isinstance(port, str) or len(port) > 10 or not port.isascii() or not port.isdigit()
+                    for port in port_ids):
+                raise ConfigError("invalid_message", "Invalid DeckLink port list.")
+            return {"ports": self.decklink_port_usage(node_id, port_ids)}
         if operation == "webrtc_source":
             entry = self.entries.get(canonical_id(arguments["node_id"]))
             if (entry is None or entry.config["type"] != "webrtc-output" or not entry.desired_running
@@ -368,7 +401,16 @@ class Supervisor:
 
     async def _store_write(self, method, *arguments):
         """Keep the node lock until a disk transaction ends, even after RPC cancellation."""
-        transaction = asyncio.create_task(asyncio.to_thread(method, *arguments))
+        async def commit():
+            """Keep the usage cache consistent even if a caller disconnects during the write."""
+            result = await asyncio.to_thread(method, *arguments)
+            if result is None:
+                self.decklink_assignments.pop(arguments[0], None)
+            else:
+                self._index_decklink_settings(result["node"])
+            return result
+
+        transaction = asyncio.create_task(commit())
         try:
             return await asyncio.shield(transaction)
         except asyncio.CancelledError:
@@ -442,13 +484,18 @@ class Supervisor:
             if any(lease["resource_id"] == resource_id for lease in leases):
                 raise ConfigError("invalid_config", "One worker cannot request the same DeckLink endpoint twice.")
             if key in self.resource_owners and self.resource_owners[key] != config["id"]:
-                raise ConfigError("resource_busy", "DeckLink port is reserved by another node.", 409)
+                owner = self.resource_owners[key]
+                other = self.entries.get(owner)
+                name = other.config["name"] if other else owner
+                direction = "Вхід" if binding["direction"] == "input" else "Вихід"
+                raise ConfigError("resource_busy", f"{direction} DeckLink ({resource_id}) використовує нода «{name}».", 409)
             leases.append({"provider": "decklink", "resource_id": resource_id, "direction": binding["direction"]})
 
-        if config["type"] in {"sdi-input", "sdi-output"}:
-            profile = settings.get("profile", DEFAULT_PROFILE)
-            if profile != "default":
-                for lease in leases:
+        for binding, lease in zip(bindings, leases):
+            profile_binding = binding.get("profile")
+            if profile_binding is not None:
+                profile = settings.get(profile_binding["setting"], profile_binding["default"])
+                if profile != "default":
                     await self._apply_decklink_profile(entry, lease["resource_id"], profile)
 
         entry.launch_stage = "decklink_inventory"

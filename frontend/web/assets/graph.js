@@ -1085,7 +1085,7 @@ export function initializeGraph({ request, role, notify }) {
       if (typeof mount !== "function" || revision !== settingsRevision || !ui.dialog.open || ui.settings.value !== initialJSON) return;
       const container = document.createElement("div");
       container.dataset.nodeType = type;
-      const controller = mount(container, { nodeId: formNodeId, readOnly, request });
+      const controller = mount(container, { nodeId: formNodeId, readOnly, request, manifest: module });
       controller.updateConfig(config);
       ensureModuleStyle(module);
       ui.moduleSettings.replaceChildren(container);
@@ -1094,7 +1094,16 @@ export function initializeGraph({ request, role, notify }) {
       updateModuleSource();
       let capabilities = null;
       if (module.requirements.capabilities.some(({ provider }) => provider === "decklink")) {
-        capabilities = await request("/api/hardware/decklink-capabilities", { signal: AbortSignal.timeout(7000) }).catch(() => null);
+        do {
+          capabilities = await request("/api/hardware/decklink-capabilities", { signal: AbortSignal.timeout(7000) }).catch(() => null);
+          if (revision !== settingsRevision || !ui.dialog.open) return;
+          controller.updateCapabilities(capabilities);
+          if (capabilities?.query_running) {
+            /** Give the current startup scan time to finish without starting a new one. */
+            await new Promise((resolve) => setTimeout(resolve, 1200));
+          }
+        } while (capabilities?.query_running && revision === settingsRevision && ui.dialog.open);
+        return;
       }
       if (module.requirements.capabilities.some(({ provider }) => provider === "gpu")) {
         do {

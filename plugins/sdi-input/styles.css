@@ -3,6 +3,10 @@
   gap: var(--node-field-gap);
 }
 
+[data-node-type="sdi-input"] [data-port-usage="active"] { color: var(--danger); }
+[data-node-type="sdi-input"] [data-port-usage="assigned"] { color: var(--warning, #e4bd76); }
+[data-node-type="sdi-input"] [data-port-usage="free"] { color: var(--accent); }
+
 [data-node-type="sdi-input"] .node-sdi-input__preview-panel {
   padding: 6px 9px;
   border-bottom: 1px solid var(--line);

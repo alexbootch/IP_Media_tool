@@ -1133,6 +1133,32 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             startup.cancel()
             await asyncio.gather(startup, return_exceptions=True)
 
+    async def test_decklink_saved_assignments_do_not_block_manifest_profile_or_port_lease(self):
+        """Only live leases prevent a second node from starting on the same connector."""
+        binding = {"provider": "decklink", "setting": "connector", "direction": "input",
+                   "profile": {"setting": "duplex", "default": "two-sub-devices-half"}}
+        modules = SimpleNamespace(modules={"fixture-input": {"manifest": {"resource_bindings": [binding]}}})
+        supervisor = Supervisor(ROOT, modules, MemoryStore())
+        supervisor._apply_decklink_profile = AsyncMock()
+        supervisor._probe = AsyncMock(return_value={"ports": [
+            {"persistent_id": "17", "identity_status": "persistent", "has_input": True},
+        ]})
+        config = {**node_config(), "settings": {"connector": "17", "duplex": "one-sub-device-half"}}
+        other = {**config, "id": INSTANCE_ID, "name": "Other"}
+        supervisor._index_decklink_settings(config)
+        supervisor._index_decklink_settings(other)
+        self.assertEqual(supervisor.decklink_port_usage(NODE_ID, ["17", "18"]), {"17": "assigned", "18": "free"})
+        owner = supervisor.entries[NODE_ID] = WorkerEntry(config=config)
+        await supervisor._reserve_decklink(owner, [binding])
+        supervisor._apply_decklink_profile.assert_awaited_once_with(owner, "17", "one-sub-device-half")
+        self.assertEqual(supervisor.decklink_port_usage(INSTANCE_ID, ["17"]), {"17": "active"})
+        with self.assertRaises(ConfigError) as failure:
+            await supervisor._reserve_decklink(WorkerEntry(config=other), [binding])
+        self.assertEqual(failure.exception.code, "resource_busy")
+        self.assertIn("Fixture", str(failure.exception))
+        supervisor._release(owner)
+        self.assertEqual(supervisor.decklink_port_usage(INSTANCE_ID, ["17"]), {"17": "assigned"})
+
     async def test_stop_cancels_recovery_and_releases_own_lease(self):
         """A queued retry cannot resurrect a manually stopped worker."""
         supervisor = Supervisor(ROOT, None, MemoryStore())

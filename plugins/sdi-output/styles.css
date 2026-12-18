@@ -2,3 +2,7 @@
   display: grid;
   gap: var(--node-field-gap);
 }
+
+[data-node-type="sdi-output"] [data-port-usage="active"] { color: var(--danger); }
+[data-node-type="sdi-output"] [data-port-usage="assigned"] { color: var(--warning, #e4bd76); }
+[data-node-type="sdi-output"] [data-port-usage="free"] { color: var(--accent); }

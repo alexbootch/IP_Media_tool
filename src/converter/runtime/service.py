@@ -18,7 +18,7 @@ from converter.runtime.supervisor import Supervisor
 
 
 LOGGER = logging.getLogger("ip-media-tool.runtime")
-OPERATIONS = {"start", "stop", "status", "list", "logs", "preview_source", "webrtc_source", "save_config", "delete_config", "move_node"}
+OPERATIONS = {"start", "stop", "status", "list", "logs", "preview_source", "webrtc_source", "save_config", "delete_config", "move_node", "decklink_port_usage"}
 
 
 class RuntimeServer:
@@ -60,7 +60,7 @@ class RuntimeServer:
             result = await asyncio.wait_for(self.supervisor.dispatch(operation, arguments), 85)
             phase = "reply"
             await write_frame(writer, {"schema_version": 1, "request_id": request_id, "ok": True, "result": result})
-            if operation not in {"logs", "preview_source", "webrtc_source"}:
+            if operation not in {"logs", "preview_source", "webrtc_source", "decklink_port_usage"}:
                 LOGGER.info("runtime.command operation=%s request_id=%s", operation, request_id)
         except ConfigError as error:
             if operation in {"start", "stop", "save_config", "delete_config", "move_node"}:
@@ -117,7 +117,7 @@ async def serve():
         media = tempfile.TemporaryDirectory(prefix="media-", dir=path.parent)
         log_dir = os.environ.get("IP_MEDIA_TOOL_LOG_DIR")
         supervisor = Supervisor(root, modules, nodes, media.name, Path(log_dir) / "nodes" if log_dir else None)
-        await supervisor.initialize_logs()
+        await supervisor.initialize_configs()
         endpoint = RuntimeServer(supervisor)
         server = await asyncio.start_unix_server(endpoint.handle, path=path, limit=65540, backlog=32)
         os.chmod(path, 0o600)

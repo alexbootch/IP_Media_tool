@@ -56,7 +56,14 @@
         "properties": {
           "provider": { "const": "decklink" },
           "setting": { "$ref": "common.schema.json#/$defs/identifier" },
-          "direction": { "enum": ["input", "output"] }
+          "direction": { "enum": ["input", "output"] },
+          "profile": {
+            "type": "object", "additionalProperties": false, "required": ["setting", "default"],
+            "properties": {
+              "setting": { "$ref": "common.schema.json#/$defs/identifier" },
+              "default": { "$ref": "common.schema.json#/$defs/identifier" }
+            }
+          }
         }
       }
     },

@@ -6,60 +6,137 @@ function setOptions(select, options, value) {
   select.value = value;
 }
 
-/** Refresh the discovered ports for one direction, retaining a saved unavailable ID. */
-function updateDeckLinkPorts(select, direction, capabilities, currentId = select.value) {
-  const label = capabilities === undefined ? "Завантаження портів…" : capabilities ? "Оберіть порт DeckLink" : "Перелік портів недоступний";
-  const options = [["", label]];
-  const boards = capabilities?.boards ?? [];
-  const boardNumbers = new Map(boards.map((board, index) => [board.board_id, index + 1]));
-  for (const port of capabilities?.ports ?? []) {
-    if (!port[`has_${direction}`] || port.identity_status !== "persistent") continue;
-    const number = boardNumbers.get(port.board_id);
-    const portName = port.display_name || port.model_name;
-    const boardName = boards.length > 1 && number ? `${port.model_name} №${number}` : port.model_name;
-    const description = boardName === portName || (boardName === port.model_name && portName.startsWith(boardName))
-      ? portName : `${boardName} · ${portName}`;
-    options.push([port.persistent_id, `${description} (${port.persistent_id})`]);
-  }
-  if (currentId && !options.some(([id]) => id === currentId)) options.push([currentId, `Збережений ID ${currentId}`]);
-  setOptions(select, options, currentId);
-}
+const UNGROUPED_BOARD = "unresolved";
+const PORT_USAGE = {
+  active: ["🔴", "Використовується"],
+  assigned: ["🟡", "Призначено іншій ноді"],
+  free: ["🟢", "Вільний"],
+};
 
-/** Isolate the editable draft and release the form on close. */
-function settingsController(container, fields, { port, direction, readSettings, applySettings }) {
+/** Keep the saved port and draft independent of inventory and usage updates. */
+function settingsController(container, fields, { board, port, hint, direction, nodeId, request, readSettings, applySettings, onPortChange }) {
   let dirty = false;
   let capabilities;
+  let usage = null;
+  let portIds = "";
+  let usageTimer;
+  let usageRequest;
+
+  /** Return identified connectors usable in this direction from the cached board inventory. */
+  function availablePorts() {
+    return (capabilities?.ports ?? []).filter((entry) =>
+      entry.identity_status === "persistent" && entry[`has_${direction}`]);
+  }
+
+  /** Rebuild both selectors without substituting an unavailable saved connector. */
+  function refreshChoices(currentId = port.value) {
+    const ports = availablePorts();
+    const boardIds = new Set(ports.map((entry) => entry.board_id ?? UNGROUPED_BOARD));
+    const boards = capabilities?.boards ?? [];
+    const choices = boards.flatMap((entry, index) => boardIds.has(entry.board_id)
+      ? [[entry.board_id, boards.length > 1 ? `${entry.model_name} №${index + 1}` : entry.model_name]] : []);
+    if (boardIds.has(UNGROUPED_BOARD)) choices.push([UNGROUPED_BOARD, "Плата не визначена"]);
+    const knownPort = ports.find((entry) => entry.persistent_id === currentId);
+    const selectedBoard = knownPort ? knownPort.board_id ?? UNGROUPED_BOARD
+      : boardIds.has(board.value) ? board.value : !currentId && choices.length === 1 ? choices[0][0] : "";
+    const prompt = capabilities === undefined || capabilities?.query_running ? "Завантаження плат…"
+      : choices.length ? "Оберіть плату DeckLink" : "Плати DeckLink недоступні";
+    setOptions(board, [["", prompt], ...choices], selectedBoard);
+
+    const connectorOptions = ports.filter((entry) => (entry.board_id ?? UNGROUPED_BOARD) === selectedBoard)
+      .map((entry) => {
+        const id = entry.persistent_id;
+        const [icon] = PORT_USAGE[usage?.[id]] ?? [];
+        return [id, `${icon ? `${icon} ` : ""}${entry.display_name || entry.model_name} (${id})`];
+      });
+    if (currentId && !knownPort) connectorOptions.push([currentId, `Збережений ID ${currentId}`]);
+    const connectorPrompt = selectedBoard ? "Оберіть роз’єм DeckLink" : "Спочатку оберіть плату DeckLink";
+    setOptions(port, [["", connectorPrompt], ...connectorOptions], currentId);
+    refreshUsageHint();
+  }
+
+  /** Explain the selected connector's status even when the browser styles native options. */
+  function refreshUsageHint() {
+    const state = usage?.[port.value];
+    hint.dataset.portUsage = state ?? "";
+    hint.textContent = !port.value ? "" : PORT_USAGE[state]?.[1] ??
+      (availablePorts().some((entry) => entry.persistent_id === port.value)
+        ? "Статус використання недоступний" : "Роз’єм відсутній у кеші");
+    hint.hidden = !hint.textContent;
+  }
+
+  /** Reuse the runtime's usage cache while this settings form remains open. */
+  async function pollUsage() {
+    const active = new AbortController();
+    usageRequest = active;
+    const query = new URLSearchParams({ node_id: nodeId, port_ids: portIds });
+    const result = await request(`/api/hardware/decklink-port-usage?${query}`, {
+      signal: AbortSignal.any([active.signal, AbortSignal.timeout(3000)]),
+    }).catch(() => null);
+    if (active.signal.aborted) return;
+    const next = result?.ports ?? null;
+    if (JSON.stringify(next) !== JSON.stringify(usage)) {
+      usage = next;
+      refreshChoices();
+    }
+    usageTimer = setTimeout(pollUsage, 1500);
+  }
 
   /** Preserve edited values if the control plane publishes another snapshot. */
   function markDirty() {
     dirty = true;
   }
+
+  /** Leave the connector unselected when the operator switches boards. */
+  function changeBoard() {
+    refreshChoices("");
+    onPortChange?.();
+  }
+
+  /** Update the selected status and any mode choices dependent on this connector. */
+  function changePort() {
+    refreshUsageHint();
+    onPortChange?.();
+  }
+
   fields.addEventListener("change", markDirty);
   fields.addEventListener("input", markDirty);
+  board.addEventListener("change", changeBoard);
+  port.addEventListener("change", changePort);
   return {
     readSettings,
     /** Apply a config snapshot only while the form is untouched. */
     updateConfig(config) {
       if (dirty) return;
       const settings = config?.settings ?? {};
-      updateDeckLinkPorts(port, direction, capabilities, settings.persistent_id ?? "");
+      refreshChoices(settings.persistent_id ?? "");
       applySettings(settings);
     },
-    /** Update the port choices without resetting this node's draft. */
+    /** Refresh the board inventory and subscribe to usage for its persistent connectors. */
     updateCapabilities(snapshot) {
       capabilities = snapshot;
-      updateDeckLinkPorts(port, direction, capabilities);
+      const nextIds = availablePorts().map((entry) => entry.persistent_id).join(",");
+      if (nextIds !== portIds) {
+        portIds = nextIds;
+        usage = null;
+        usageRequest?.abort();
+        clearTimeout(usageTimer);
+        if (portIds) void pollUsage();
+      }
+      refreshChoices();
     },
-    /** Remove the instance's own listeners and controls. */
+    /** Stop reading usage as soon as this form is closed. */
     unmount() {
+      usageRequest?.abort();
+      clearTimeout(usageTimer);
+      board.removeEventListener("change", changeBoard);
+      port.removeEventListener("change", changePort);
       fields.removeEventListener("change", markDirty);
       fields.removeEventListener("input", markDirty);
       container.replaceChildren();
     },
   };
 }
-
-const DEFAULT_DECKLINK_PROFILE = "two-sub-devices-half";
 
 const DECKLINK_PROFILES = [
   ["default", "default — зберегти поточний профіль"],
@@ -71,8 +148,8 @@ const DECKLINK_PROFILES = [
 ];
 
 /** Select the exact driver profile to apply when starting this SDI node. */
-function deckLinkProfileField(container, readOnly) {
-  return appendField(container, "Профіль DeckLink", selectField(DECKLINK_PROFILES, DEFAULT_DECKLINK_PROFILE), {
+function deckLinkProfileField(container, readOnly, defaultProfile) {
+  return appendField(container, "Профіль DeckLink", selectField(DECKLINK_PROFILES, defaultProfile), {
     readOnly, help: "Застосовується під час запуску. Підтримка профілю залежить від плати.",
   });
 }
@@ -93,13 +170,18 @@ const DEINTERLACE_METHODS = [
 ];
 
 /** Build one SDI playout form and return its settings collector. */
-export function mount(container, { readOnly }) {
+export function mount(container, { readOnly, nodeId, request, manifest }) {
   const fields = document.createElement("div");
   fields.className = "node-sdi-output__fields";
   container.append(fields);
-  const port = appendField(fields, "Порт DeckLink", document.createElement("select"), { readOnly });
+  const board = appendField(fields, "Плата DeckLink", document.createElement("select"), { readOnly });
+  const port = appendField(fields, "Роз’єм DeckLink", document.createElement("select"), { readOnly });
   port.required = true;
-  const profile = deckLinkProfileField(fields, readOnly);
+  const hint = document.createElement("small");
+  hint.className = "field-help";
+  port.parentElement.append(hint);
+  const defaultProfile = manifest.resource_bindings.find(({ provider }) => provider === "decklink")?.profile?.default;
+  const profile = deckLinkProfileField(fields, readOnly, defaultProfile);
   const mode = appendField(fields, "Режим SDI", document.createElement("select"), { readOnly });
   mode.required = true;
   const format = appendField(fields, "Формат відео",
@@ -154,14 +236,15 @@ export function mount(container, { readOnly }) {
 
   /** Load the saved playout parameters into an untouched form. */
   function applySettings(settings) {
-    profile.value = settings.profile ?? DEFAULT_DECKLINK_PROFILE;
+    profile.value = settings.profile ?? defaultProfile;
     refreshModes(settings.mode ?? "");
     format.value = settings.video_format ?? "UYVY";
     deinterlaceMethod.value = settings.deinterlace_method ?? DEFAULT_DEINTERLACE_METHOD;
     delay.value = settings.playout_delay_ms ?? 0;
   }
-  const controller = settingsController(container, fields, { port, direction: "output", readSettings, applySettings });
-  port.addEventListener("change", onPortChange);
+  const controller = settingsController(container, fields, {
+    board, port, hint, direction: "output", nodeId, request, readSettings, applySettings, onPortChange,
+  });
   return {
     ...controller,
     /** Refresh choices from the latest DeckLink inventory. */
@@ -169,11 +252,6 @@ export function mount(container, { readOnly }) {
       capabilities = snapshot;
       controller.updateCapabilities(snapshot);
       refreshModes(mode.value);
-    },
-    /** Release the port listener and the common settings form. */
-    unmount() {
-      port.removeEventListener("change", onPortChange);
-      controller.unmount();
     },
   };
 }

@@ -431,6 +431,12 @@ def decklink_capabilities(current=Depends(identity)):
     return DECKLINK.snapshot()
 
 
+@app.get("/api/hardware/decklink-port-usage")
+def decklink_port_usage(node_id: str, port_ids: Annotated[str, Query(max_length=11264)], current=Depends(identity)):
+    """Read the runtime's saved assignments and live leases without probing the card."""
+    return RUNTIME.call("decklink_port_usage", node_id=canonical_id(node_id), port_ids=port_ids.split(",") if port_ids else [])
+
+
 @app.post("/api/hardware/decklink-capabilities/refresh", status_code=202)
 def refresh_decklink_capabilities(current=Depends(identity)):
     if current[0]["role"] not in {"admin", "operator"}:
