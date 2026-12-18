@@ -31,6 +31,9 @@ class ModuleRegistry:
                 self.schemas.validate("node-manifest", manifest)
                 if manifest["type"] != directory.name:
                     raise ConfigError("invalid_module", "Plugin type must match its directory name.")
+                sockets = manifest["worker"].get("sockets", {})
+                if len(set(sockets.values())) != len(sockets):
+                    raise ConfigError("invalid_module", "Worker sockets must have distinct filenames.")
                 for name in ("worker.py", "ui.js", "styles.css", "README.md", "config.schema.json"):
                     path = directory / name
                     if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(directory):
@@ -72,6 +75,13 @@ class ModuleRegistry:
     def get_preview(self, node_type):
         """Return the registered preview entry and source port, if available."""
         return self.modules.get(node_type, {}).get("preview")
+
+    def get_worker_socket(self, node_type, endpoint):
+        """Return the declared socket filename for this endpoint, if available."""
+        module = self.modules.get(node_type)
+        if module is None:
+            return None
+        return module["manifest"]["worker"].get("sockets", {}).get(endpoint)
 
     def validate_config(self, config):
         """Check the base config, canonical IDs and plugin-specific settings schema."""

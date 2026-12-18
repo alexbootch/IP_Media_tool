@@ -14,9 +14,9 @@ MAX_STATUS = 48 * 1024
 IO_TIMEOUT = 5
 
 
-def webrtc_socket(media_root, instance_id):
-    """Address the private signalling socket within the worker's runtime directory."""
-    return Path(media_root) / instance_id / "webrtc.sock"
+def worker_socket_path(media_root, instance_id, filename):
+    """Address a manifest-declared socket within the worker's runtime directory."""
+    return Path(media_root) / instance_id / filename
 
 
 def encode_frame(value):

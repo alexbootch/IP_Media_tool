@@ -9,7 +9,11 @@
   "session_counters": [
     "video_buffers", "audio_buffers", "shm_skipped", "startup_drops", "late_drops", "timestamp_drops"
   ],
-  "worker": { "path": "worker.py", "class_name": "Worker" },
+  "worker": {
+    "path": "worker.py",
+    "class_name": "Worker",
+    "sockets": { "webrtc-signalling": "webrtc.sock" }
+  },
   "ui": { "path": "ui.js", "stylesheet": "styles.css" },
   "config_schema": "config.schema.json",
   "ports": [

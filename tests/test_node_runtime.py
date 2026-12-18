@@ -186,7 +186,7 @@ class WebRtcOutputTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(module["ports"]["in"]["contract_type"], "raw_av")
         self.assertTrue(module["ports"]["in"]["required"])
         schema, uri, store = (module[name] for name in ("schema", "uri", "store"))
-        schemas.validate_schema(schema, uri, store, {"bitrate_kbps": 4000, "video_mode": "720p50", "preset": "p1"})
+        schemas.validate_schema(schema, uri, store, {"bitrate_kbps": 4000, "video_mode": "720p", "preset": "p1"})
         for key, value in {
             "port": 8081, "video_profile": "constrained-baseline", "pixel_format": "NV12",
             "b_frames": 0, "video_bitrate_kbps": 4000, "max_viewers": 8, "gop_frames": 25,
@@ -194,6 +194,36 @@ class WebRtcOutputTests(unittest.IsolatedAsyncioTestCase):
         }.items():
             with self.subTest(key=key), self.assertRaises(ConfigError):
                 schemas.validate_schema(schema, uri, store, {key: value})
+
+    async def test_worker_socket_requires_a_declaration_and_running_worker(self):
+        """Resolve a declared Unix socket only while the owning worker is running."""
+        import socket
+
+        schemas = SchemaRegistry(ROOT / "schemas" / "v1")
+        modules = ModuleRegistry(ROOT / "plugins", schemas)
+        modules.scan()
+        endpoint = "webrtc-signalling"
+        filename = modules.get_worker_socket("webrtc-output", endpoint)
+        self.assertIsNotNone(filename)
+        with TemporaryDirectory() as media_root:
+            supervisor = Supervisor(ROOT, modules, None, media_root)
+            entry = WorkerEntry(config={**node_config(), "type": "webrtc-output"}, instance_id=INSTANCE_ID,
+                                status={"state": "running"}, process=SimpleNamespace(returncode=None))
+            supervisor.entries[NODE_ID] = entry
+            directory = Path(media_root) / INSTANCE_ID
+            directory.mkdir()
+            path = directory / filename
+            path.touch()
+            arguments = {"node_id": NODE_ID, "endpoint": endpoint}
+            self.assertEqual(await supervisor.dispatch("worker_socket", arguments), {"socket": None})
+            path.unlink()
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+                listener.bind(str(path))
+                self.assertEqual(await supervisor.dispatch("worker_socket", arguments), {"socket": str(path)})
+                self.assertEqual(await supervisor.dispatch("worker_socket", {**arguments, "endpoint": "undeclared"}),
+                                 {"socket": None})
+                entry.status["state"] = "waiting_source"
+                self.assertEqual(await supervisor.dispatch("worker_socket", arguments), {"socket": None})
 
     def test_webrtc_uses_fixed_browser_profile_with_nvenc_defaults(self):
         """Keep the configured bitrate and enforce the browser profile and pixel format."""

@@ -10,6 +10,7 @@ from pathlib import Path
 import signal
 import shutil
 import socket
+import stat
 import sys
 import tempfile
 import time
@@ -21,7 +22,7 @@ from converter.node_sdk.worker import TRANSITIONS, utc_now
 from converter.node_sdk.media import validate_contract
 from converter.runtime.diagnostics import exception_details
 from converter.runtime.node_logs import FORMATTER, NodeLogs, node_log_record, preview_line
-from converter.runtime.protocol import MAX_STATUS, encode_frame, envelope, read_frame, webrtc_socket, write_frame
+from converter.runtime.protocol import MAX_STATUS, encode_frame, envelope, read_frame, worker_socket_path, write_frame
 
 
 RETRY_LIMIT = 3
@@ -287,12 +288,27 @@ class Supervisor:
                     for port in port_ids):
                 raise ConfigError("invalid_message", "Invalid DeckLink port list.")
             return {"ports": self.decklink_port_usage(node_id, port_ids)}
-        if operation == "webrtc_source":
+        if operation == "worker_socket":
             entry = self.entries.get(canonical_id(arguments["node_id"]))
-            if (entry is None or entry.config["type"] != "webrtc-output" or not entry.desired_running
-                    or entry.status["state"] != "running"):
+            endpoint = arguments.get("endpoint")
+            if not isinstance(endpoint, str) or not 1 <= len(endpoint) <= 64:
+                raise ConfigError("invalid_message", "Invalid worker socket endpoint.")
+            if (entry is None or not entry.desired_running or entry.status["state"] != "running"
+                    or entry.process is None or entry.process.returncode is not None):
                 return {"socket": None}
-            return {"socket": str(webrtc_socket(self.media_root, entry.instance_id))}
+            filename = self.modules.get_worker_socket(entry.config["type"], endpoint)
+            if filename is None:
+                return {"socket": None}
+            path = worker_socket_path(self.media_root, entry.instance_id, filename)
+            try:
+                if path.parent.is_symlink():
+                    return {"socket": None}
+                info = path.lstat()
+            except OSError:
+                return {"socket": None}
+            if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.geteuid():
+                return {"socket": None}
+            return {"socket": str(path)}
         if operation == "preview_source":
             node_id = canonical_id(arguments["node_id"])
             entry = self.entries.get(node_id)

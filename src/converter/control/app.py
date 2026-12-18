@@ -31,6 +31,7 @@ from converter.control.update import UpdateError, request_update, update_status
 
 ROOT = Path(__file__).resolve().parents[3]
 WEB = ROOT / "frontend" / "web"
+WEBRTC_SIGNALLING = "webrtc-signalling"
 COOKIE = "ip_media_tool_session"
 LOG_DIR = os.environ.get("IP_MEDIA_TOOL_LOG_DIR")
 STORE = IdentityStore(os.environ.get("IP_MEDIA_TOOL_SECURITY_DIR", "/var/lib/ip-media-tool/security"),
@@ -320,7 +321,7 @@ async def webrtc_signalling(node_id: str, body: WebRtcRequest):
             or (body.operation != "offer" and body.peer_id is None)
             or (body.operation == "answer") != (body.sdp is not None)):
         raise HTTPException(400, "Некоректний запит WebRTC.")
-    route = await run_in_threadpool(RUNTIME.call, "webrtc_source", node_id=node_id)
+    route = await run_in_threadpool(RUNTIME.call, "worker_socket", node_id=node_id, endpoint=WEBRTC_SIGNALLING)
     if route["socket"] is None:
         raise HTTPException(409, "Нода WebRTC очікує сигнал або зупинена.")
     try:
@@ -516,9 +517,9 @@ def workspace(request: Request):
 
 @app.get("/watch/{node_id}")
 def webrtc_player(node_id: str):
-    """Serve the stable player link only for a configured WebRTC output."""
+    """Serve the stable player link for a node that declares WebRTC signalling."""
     canonical_id(node_id)
-    if NODES.get(node_id)["type"] != "webrtc-output":
+    if MODULES.get_worker_socket(NODES.get(node_id)["type"], WEBRTC_SIGNALLING) is None:
         raise HTTPException(404, "Ноду WebRTC не знайдено.")
     return FileResponse(WEB / "watch.html")
 

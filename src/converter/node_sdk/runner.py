@@ -12,6 +12,7 @@ from pathlib import Path
 import signal
 import socket
 import traceback
+from types import MappingProxyType
 
 from converter.config.modules import ModuleRegistry
 from converter.config.validation import ConfigError, SchemaRegistry, canonical_id
@@ -169,7 +170,9 @@ async def run(descriptor):
         modules.validate_config(bootstrap["config"])
         context = WorkerContext(bootstrap["config"], bootstrap["instance_id"], bootstrap["leases"], writer, schemas)
         context.media_root = Path(bootstrap["media_root"])
-        context.ports = modules.get(context.config["type"])["manifest"]["ports"]
+        manifest = modules.get(context.config["type"])["manifest"]
+        context.ports = manifest["ports"]
+        context.worker_sockets = MappingProxyType(manifest["worker"].get("sockets", {}))
         loop = asyncio.get_running_loop()
         loop.add_signal_handler(signal.SIGTERM, context.cancelled.set)
         loop.add_signal_handler(signal.SIGINT, context.cancelled.set)

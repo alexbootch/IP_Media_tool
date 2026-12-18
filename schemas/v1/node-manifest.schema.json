@@ -22,7 +22,14 @@
     "worker": {
       "type": "object", "additionalProperties": false,
       "required": ["path", "class_name"],
-      "properties": { "path": { "const": "worker.py" }, "class_name": { "const": "Worker" } }
+      "properties": {
+        "path": { "const": "worker.py" }, "class_name": { "const": "Worker" },
+        "sockets": {
+          "type": "object", "maxProperties": 16,
+          "propertyNames": { "$ref": "common.schema.json#/$defs/identifier" },
+          "additionalProperties": { "type": "string", "maxLength": 32, "pattern": "^[a-z][a-z0-9_-]*\\.sock$" }
+        }
+      }
     },
     "preview": {
       "type": "object", "additionalProperties": false,

@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from converter.config.validation import ConfigError
 from converter.node_sdk.media import ShmGeneration, ShmReader
-from converter.runtime.protocol import MAX_STATUS, encode_frame, envelope, write_frame
+from converter.runtime.protocol import MAX_STATUS, encode_frame, envelope, worker_socket_path, write_frame
 
 
 TRANSITIONS = {
@@ -65,6 +65,7 @@ class WorkerContext:
         self._write_lock = asyncio.Lock()
         self._journal = deque(maxlen=64)
         self.media_root = None
+        self.worker_sockets = MappingProxyType({})
         self.generations = {}
         self.live_generations = {}
         self.contract_revisions = {}
@@ -80,6 +81,13 @@ class WorkerContext:
     def status_snapshot(self):
         """Return a detached status without hardware access or live dict exposure."""
         return copy.deepcopy(self._status)
+
+    def socket_path(self, endpoint):
+        """Resolve a declared private socket owned by this worker instance."""
+        filename = self.worker_sockets.get(endpoint)
+        if filename is None or self.media_root is None:
+            raise WorkerDiagnostic("invalid_config", "Worker socket endpoint is not available.")
+        return worker_socket_path(self.media_root, self.instance_id, filename)
 
     async def publish_status(self, status, *, transition_message=None):
         """Validate identity, revision and state before publishing a new snapshot."""

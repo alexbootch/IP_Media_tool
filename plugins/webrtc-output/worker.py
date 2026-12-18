@@ -11,7 +11,7 @@ from converter.node_sdk.capture_wakeup import CaptureWakeup
 from converter.node_sdk.gst_pipeline import check_bus, link_chain, make, play, set_enum
 from converter.node_sdk.gst_shm import gst, to_gst_buffer, video_flag_map, video_slot_wrapper
 from converter.node_sdk.shm_wakeup import ShmWakeup
-from converter.runtime.protocol import peer_credentials, read_frame, webrtc_socket, write_frame
+from converter.runtime.protocol import peer_credentials, read_frame, write_frame
 
 from .nvenc_settings import device_factory
 from .peer import Peer
@@ -22,6 +22,7 @@ PCM_BYTES = {"S16LE": 2, "S32LE": 4, "F32LE": 4}
 SIGNAL_TIMEOUT = 5
 VIEWER_LEASE = 30
 MAX_START_SKEW = 150_000_000
+SIGNALLING_ENDPOINT = "webrtc-signalling"
 
 
 def select_pcm(data, sample_bytes, channel_count, slots):
@@ -68,7 +69,7 @@ class Worker(NodeWorker):
             raise WorkerDiagnostic("dependency_unavailable", "GstSdp and GstWebRTC GI bindings are required.") from error
         self.GstSdp, self.GstWebRTC = GstSdp, GstWebRTC
         self.flags, self.wrap_video = video_flag_map(), video_slot_wrapper()
-        path = webrtc_socket(self.context.media_root, self.context.instance_id)
+        path = self.context.socket_path(SIGNALLING_ENDPOINT)
         try:
             self.server = await asyncio.start_unix_server(self.handle_signalling, path, backlog=16)
             path.chmod(0o600)
@@ -386,5 +387,5 @@ class Worker(NodeWorker):
                 handler.cancel()
             await asyncio.gather(*handlers, return_exceptions=True)
             with suppress(FileNotFoundError):
-                webrtc_socket(self.context.media_root, self.context.instance_id).unlink()
+                self.context.socket_path(SIGNALLING_ENDPOINT).unlink()
         await self.close_media()
