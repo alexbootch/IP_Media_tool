@@ -115,6 +115,55 @@ class PreviewLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 await pool.close()
 
 
+class AudioDemuxTests(unittest.IsolatedAsyncioTestCase):
+    def test_audio_demux_registers_stable_generated_ports(self):
+        """Allow saved routes to numbered audio ports before the worker publishes them."""
+        schemas = SchemaRegistry(ROOT / "schemas" / "v1")
+        modules = ModuleRegistry(ROOT / "plugins", schemas)
+        modules.scan()
+        demux = modules.get("audio-demux")
+        self.assertEqual(demux["ports"]["audio-256"]["contract_type"], "raw_av")
+        self.assertFalse(demux["ports"]["audio-256"]["required"])
+        source, target = "capture", "consumer"
+        configs = {
+            source: {"type": "sdi-input", "connections": {}},
+            NODE_ID: {"type": "audio-demux", "connections": {
+                "in": {"source_node_id": source, "source_port_id": "out"},
+            }},
+            target: {"type": "webrtc-output", "connections": {
+                "in": {"source_node_id": NODE_ID, "source_port_id": "audio-02"},
+            }},
+        }
+        self.assertEqual(modules.validate_graph(configs), [])
+
+    async def test_audio_demux_publishes_and_withdraws_only_endpoint_references(self):
+        """Use the declared channel order and withdraw old aliases on signal loss."""
+        context = Mock()
+        context.set_state = AsyncMock()
+        generations = [SimpleNamespace(publish=AsyncMock(), close=AsyncMock()) for _ in range(3)]
+        context.create_shm_reference_generation.side_effect = generations
+        worker = load_worker(ROOT, "audio-demux")(context)
+        contract = {"video": {"endpoint_id": "picture"}, "audio": [
+            {"endpoint_id": "right", "channels": 1},
+            {"endpoint_id": "left", "channels": 1},
+        ]}
+        await worker.start()
+        await worker.on_contract("in", contract)
+        self.assertEqual(context.create_shm_reference_generation.call_args_list, [
+            call("video", {"video": ("in", contract, "picture")}),
+            call("audio-01", {"audio-01": ("in", contract, "right")}),
+            call("audio-02", {"audio-02": ("in", contract, "left")}),
+        ])
+        context.open_shm.assert_not_called()
+        context.create_shm_generation.assert_not_called()
+        context.set_state.assert_awaited_with("running")
+        await worker.on_contract("in", None)
+        context.set_state.assert_awaited_with("waiting_source")
+        for generation in generations:
+            generation.publish.assert_awaited_once()
+            generation.close.assert_awaited_once()
+
+
 class ShmWakeupTests(unittest.IsolatedAsyncioTestCase):
     def test_preview_waits_only_for_audio_commits_or_its_deadline(self):
         """Keep video publications from waking the preview between thumbnails."""
@@ -1099,7 +1148,7 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         output = {"id": "out", "direction": "output", "contract_type": "mpeg_ts"}
         modules = Mock()
         modules.schemas = self.schemas
-        modules.get.return_value = {"manifest": {"ports": [output]}}
+        modules.get.return_value = {"manifest": {"ports": [output]}, "ports": {"out": output}}
 
         with TemporaryDirectory() as root, ExitStack() as cleanup:
             supervisor = Supervisor(ROOT, modules, None, root)

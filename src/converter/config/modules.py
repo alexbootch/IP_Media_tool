@@ -6,6 +6,17 @@ from pathlib import Path
 from converter.config.validation import ConfigError, canonical_id, issue, read_json
 
 
+def expand_output_groups(groups):
+    """Expand numbered output templates into stable, optional graph ports."""
+    if sum(group["count"] for group in groups) > 256:
+        raise ConfigError("invalid_module", "Output groups exceed the 256-port limit.")
+    return [
+        {"id": f"{group['id_prefix']}{index:02d}", "name": f"{group['name']} {index}",
+         "direction": "output", "contract_type": group["contract_type"], "required": False}
+        for group in groups for index in range(1, group["count"] + 1)
+    ]
+
+
 class ModuleRegistry:
     """Keep validated module metadata and plugin-local settings schemas in memory."""
 
@@ -38,8 +49,10 @@ class ModuleRegistry:
                     path = directory / name
                     if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(directory):
                         raise ConfigError("invalid_module", "Required plugin file is absent or unsafe.")
-                ports = {port["id"]: port for port in manifest["ports"]}
-                if len(ports) != len(manifest["ports"]):
+                generated_outputs = expand_output_groups(manifest.get("output_port_groups", ()))
+                declared = [*manifest["ports"], *generated_outputs]
+                ports = {port["id"]: port for port in declared}
+                if len(ports) != len(declared):
                     raise ConfigError("invalid_module", "Duplicate plugin port ID.")
                 directions = {port["direction"] for port in ports.values()}
                 required_directions = {"input": {"output"}, "output": {"input"}, "processor": {"input", "output"}}
@@ -57,14 +70,20 @@ class ModuleRegistry:
                     preview = {**preview, "worker_path": resolved}
                 schema, uri, store = self.schemas.plugin_schema(directory)
                 modules[manifest["type"]] = {"manifest": manifest, "ports": ports, "schema": schema, "uri": uri,
-                                             "store": store, "preview": preview}
+                                             "store": store, "preview": preview, "generated_outputs": generated_outputs}
             except Exception as error:
                 diagnostics.append(issue(getattr(error, "code", "invalid_module"), directory.name, "Plugin could not be registered."))
         self.modules, self.diagnostics = modules, diagnostics
 
     def snapshot(self):
         """Return detached metadata, never schema internals or executable workers."""
-        return {"modules": [copy.deepcopy(module["manifest"]) for module in self.modules.values()], "diagnostics": copy.deepcopy(self.diagnostics), "capabilities_verified": False}
+        catalog = []
+        for module in self.modules.values():
+            metadata = copy.deepcopy(module["manifest"])
+            if module["generated_outputs"]:
+                metadata["generated_outputs"] = copy.deepcopy(module["generated_outputs"])
+            catalog.append(metadata)
+        return {"modules": catalog, "diagnostics": copy.deepcopy(self.diagnostics), "capabilities_verified": False}
 
     def get(self, node_type):
         """Look up an available type without importing its worker or probing hardware."""

@@ -258,17 +258,24 @@ class Supervisor:
             keys = list(self.entries)
             workers = []
             page_bytes = 0
+            publications = {}
+            for (node_id, port_id), contract in self.contracts.items():
+                publications.setdefault(node_id, {})[port_id] = contract
             for key in keys[offset:offset + 16]:
                 summary = self.snapshot(key)
                 status = summary.pop("status")
                 summary.update({name: status[name] for name in ("instance_id", "config_revision", "status_revision", "updated_at", "error")})
                 summary["metrics"] = status["metrics"]
                 if summary["state"] == "running":
-                    contract = self.contracts.get((key, "out"))
-                    if contract is not None:
-                        if contract["video"] is not None:
-                            summary["video_signal"] = video_signal_label(contract["video"])
-                        summary["audio_channels_by_port"] = {"out": sum(track["channels"] for track in contract["audio"])}
+                    outputs = publications.get(key, {})
+                    if outputs:
+                        summary["published_output_ports"] = list(outputs)
+                        summary["audio_channels_by_port"] = {
+                            port: sum(track["channels"] for track in contract["audio"])
+                            for port, contract in outputs.items()
+                        }
+                    if (main := outputs.get("out")) is not None and main["video"] is not None:
+                        summary["video_signal"] = video_signal_label(main["video"])
                 if summary["error"] is not None:
                     summary["error_message_truncated"] = len(summary["error"]["message"]) > 256
                     summary["error"] = {**summary["error"], "message": summary["error"]["message"][:256]}
@@ -729,8 +736,8 @@ class Supervisor:
         """Register or withdraw a validated generation from its owning worker only."""
         payload = message["payload"]
         node_id, port_id = payload["source_node_id"], payload["source_port_id"]
-        manifest = self.modules.get(entry.config["type"])["manifest"]
-        if node_id != entry.config["id"] or payload["instance_id"] != entry.instance_id or not any(port["id"] == port_id and port["direction"] == "output" for port in manifest["ports"]):
+        port = self.modules.get(entry.config["type"])["ports"].get(port_id, {})
+        if node_id != entry.config["id"] or payload["instance_id"] != entry.instance_id or port.get("direction") != "output":
             raise ConfigError("transport_error", "Contract publisher does not own this output.")
         if payload["contract_revision"] != entry.contract_revisions.get(port_id, 0) + 1:
             raise ConfigError("transport_error", "Out-of-order media contract revision.")
@@ -739,7 +746,6 @@ class Supervisor:
         publishing = message["kind"] == "contract"
         dependencies = set()
         if publishing:
-            port = next(port for port in manifest["ports"] if port["id"] == port_id)
             if port["contract_type"] != ("mpeg_ts" if "mpeg_ts" in payload else "raw_av"):
                 raise ConfigError("transport_error", "Media contract type does not match the publisher port.")
             if previous is not None and previous["transport_generation"] == payload["transport_generation"]:
@@ -777,8 +783,8 @@ class Supervisor:
 
     async def _events(self, entry, reader):
         """Accept only monotonic status from the authenticated inherited worker channel."""
-        manifest = self.modules.get(entry.config["type"])["manifest"]
-        counters = manifest.get("session_counters", ())
+        module = self.modules.get(entry.config["type"])
+        counters = module["manifest"].get("session_counters", ())
         while True:
             message = await read_frame(reader, HEARTBEAT_TIMEOUT)
             self.modules.schemas.validate("ipc-message", message)
@@ -814,7 +820,7 @@ class Supervisor:
                 # A verified alias can be retired while its worker receives the upstream withdrawal.
                 if any(port["direction"] == "output" and port["required"] and port["id"] not in entry.retired_reference_ports
                        and (entry.config["id"], port["id"]) not in self.contracts
-                       for port in manifest["ports"]):
+                       for port in module["ports"].values()):
                     raise ConfigError("transport_error", "Required output is not published.")
             if (previous == "running" and state in {"waiting_source", "waiting_signal"}) or state in {"error", "stopping", "stopped"}:
                 self._revoke_media(entry)

@@ -170,9 +170,9 @@ async def run(descriptor):
         modules.validate_config(bootstrap["config"])
         context = WorkerContext(bootstrap["config"], bootstrap["instance_id"], bootstrap["leases"], writer, schemas)
         context.media_root = Path(bootstrap["media_root"])
-        manifest = modules.get(context.config["type"])["manifest"]
-        context.ports = manifest["ports"]
-        context.worker_sockets = MappingProxyType(manifest["worker"].get("sockets", {}))
+        module = modules.get(context.config["type"])
+        context.ports = tuple(module["ports"].values())
+        context.worker_sockets = MappingProxyType(module["manifest"]["worker"].get("sockets", {}))
         loop = asyncio.get_running_loop()
         loop.add_signal_handler(signal.SIGTERM, context.cancelled.set)
         loop.add_signal_handler(signal.SIGINT, context.cancelled.set)

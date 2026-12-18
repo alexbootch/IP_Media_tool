@@ -139,12 +139,14 @@ class WorkerContext:
         """Require a declared output and bound the number of draft generations."""
         if self.media_root is None or self.cancelled.is_set() or not any(port["id"] == source_port_id and port["direction"] == "output" for port in self.ports):
             raise ConfigError("invalid_config", "SHM generation requires a declared output port.")
-        if len(self.generations) >= 64 or sum(item.port_id == source_port_id for item in self.generations.values()) >= 2:
+        if sum(item.port_id == source_port_id for item in self.generations.values()) >= 2:
             raise ConfigError("transport_error", "Close unused generations before allocating new rings.")
 
     def create_shm_generation(self, source_port_id, *, video=None, audio=(), buffers, mpeg_ts=None):
         """Allocate rings for an output port using actual negotiated stream metadata."""
         self._check_generation_slot(source_port_id)
+        if sum(item.directory is not None for item in self.generations.values()) >= 64:
+            raise ConfigError("transport_error", "Close unused generations before allocating new rings.")
         generation = ShmGeneration(self, source_port_id, video, list(audio), buffers, mpeg_ts)
         self.generations[generation.generation] = generation
         return generation

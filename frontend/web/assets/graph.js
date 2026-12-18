@@ -147,7 +147,21 @@ export function initializeGraph({ request, role, notify }) {
 
   /** Return the configured port or a placeholder for a missing module. */
   function findPort(config, portId, direction) {
-    return modules.get(config?.type)?.ports.find((port) => port.id === portId && port.direction === direction);
+    const module = modules.get(config?.type);
+    return module?.ports.find((port) => port.id === portId && port.direction === direction)
+      ?? module?.generated_outputs?.find((port) => port.id === portId && port.direction === direction);
+  }
+
+  /** Show generated ports once published and keep the anchors of saved connections. */
+  function visiblePorts(config, module) {
+    if (!module?.generated_outputs?.length) return module?.ports ?? [];
+    const visible = new Set(workers.get(config.id)?.published_output_ports ?? []);
+    for (const consumer of nodes.values()) {
+      for (const link of Object.values(consumer.connections)) {
+        if (link.source_node_id === config.id) visible.add(link.source_port_id);
+      }
+    }
+    return [...module.ports, ...module.generated_outputs.filter((port) => visible.has(port.id))];
   }
 
   /** Refresh worker state and permissions without replacing cards or the open form. */
@@ -403,14 +417,29 @@ export function initializeGraph({ request, role, notify }) {
   }
 
   /** Rebuild route handles while leaving the module body and any stream in place. */
-  function renderPorts(card, config, module) {
+  function renderPorts(card, config, module, ports = visiblePorts(config, module)) {
     card.portList.replaceChildren();
     card.ports.length = 0;
     card.anchors.clear();
-    for (const port of module?.ports ?? []) appendPort(card, config, port);
+    card.renderedPortIds = ports.map((port) => port.id).join(",");
+    for (const port of ports) appendPort(card, config, port);
     for (const id of Object.keys(config.connections)) {
       if (!card.anchors.has(`input:${id}`)) appendPort(card, config, { id, name: id, direction: "input" });
     }
+  }
+
+  /** Refresh live output handles without rebuilding cards or interrupting a wire drag. */
+  function refreshPublishedPorts() {
+    if (drag || bankDrag || wire) return;
+    let changed = false;
+    for (const card of cards.values()) {
+      if (!card.module?.generated_outputs?.length) continue;
+      const ports = visiblePorts(card.config, card.module);
+      if (card.renderedPortIds === ports.map((port) => port.id).join(",")) continue;
+      renderPorts(card, card.config, card.module, ports);
+      changed = true;
+    }
+    if (changed) drawEdges();
   }
 
   /** Build cards only when configuration changes, keeping polling non-disruptive. */
@@ -561,6 +590,7 @@ export function initializeGraph({ request, role, notify }) {
         updateModuleSource();
         runtimeReady = true;
         ui.runtime.hidden = true;
+        refreshPublishedPorts();
       } catch (failure) {
         if (generation !== pollGeneration) return;
         runtimeReady = false;
@@ -987,7 +1017,7 @@ export function initializeGraph({ request, role, notify }) {
       const saved = link ? JSON.stringify([link.source_node_id, link.source_port_id]) : "";
       for (const upstream of nodes.values()) {
         if (upstream.id === config.id) continue;
-        for (const output of modules.get(upstream.type)?.ports ?? []) {
+        for (const output of visiblePorts(upstream, modules.get(upstream.type))) {
           if (output.direction === "output" && output.contract_type === port.contract_type) {
             select.add(new Option(`${upstream.name} / ${output.name}`, JSON.stringify([upstream.id, output.id])));
           }
