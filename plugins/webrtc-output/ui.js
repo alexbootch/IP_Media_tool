@@ -17,7 +17,7 @@ function numberInput(min, max) {
 }
 
 /** Add custom arrows while accepting manually typed values across the full range. */
-function steppedNumberField(container, { label, min, max, initial, nextValue, readOnly, helpText }) {
+function steppedNumberField(container, { label, min, max, initial, nextValue, readOnly }) {
   const row = document.createElement("div");
   row.className = "node-webrtc-output__stepper";
   const input = appendField(row, label, numberInput(min, max), { readOnly });
@@ -49,22 +49,14 @@ function steppedNumberField(container, { label, min, max, initial, nextValue, re
     adjust(event.key === "ArrowUp" ? 1 : -1);
   };
   row.append(buttons);
-  let help;
-  if (helpText) {
-    help = document.createElement("small");
-    help.className = "field-help";
-    help.textContent = helpText;
-    row.append(help);
-  }
   container.append(row);
-  return { input, help };
+  return input;
 }
 
 /** Provide whole-second arrows while accepting an exact fractional GOP interval. */
 function gopField(container, readOnly) {
   return steppedNumberField(container, {
-    label: "Інтервал ключових кадрів, с", min: 0.02, max: 60, initial: 1, readOnly,
-    helpText: "Максимальний інтервал. Кількість кадрів розраховується за частотою виходу.",
+    label: "Макс. інтервал GOP, с", min: 0.02, max: 60, initial: 1, readOnly,
     /** Step to the next whole second in the requested direction. */
     nextValue(value, direction) { return direction > 0 ? Math.floor(value) + 1 : Math.ceil(value) - 1; },
   });
@@ -73,12 +65,19 @@ const TUNING = {
   preset: ["Пресет NVENC", {}, "p4"],
   tune: ["Оптимізація", { "high-quality": "Якість", "low-latency": "Низька затримка",
     "ultra-low-latency": "Мінімальна затримка" }, "high-quality"],
-  multi_pass: ["Багатопрохідний аналіз", { disabled: "Вимкнено", "two-pass-quarter": "Два проходи · ¼ роздільності",
-    "two-pass": "Два проходи · повна роздільність" }, "disabled"],
 };
-const RATES = { cbr: "Постійний бітрейт (CBR)", vbr: "Змінний бітрейт (VBR)", cqp: "Постійний квантизатор (CQP)" };
+const RATES = { cbr: "CBR · постійний", vbr: "VBR · змінний", cqp: "CQP · фіксований QP" };
 const LIMITS = { lookahead_frames: ["Аналіз наперед, кадрів", 64],
   vbv_kbits: ["Буфер VBV, кбіт", 1000000] };
+
+/** Add a row of related settings to the WebRTC form. */
+function fieldRow(container, compact = false) {
+  const row = document.createElement("div");
+  row.className = "node-webrtc-output__row";
+  if (compact) row.classList.add("node-webrtc-output__row--three");
+  container.append(row);
+  return row;
+}
 
 /** Draw the per-device controls using only verified combinations reported by the GPU probe. */
 function mountNvencSettings(container, {
@@ -87,20 +86,27 @@ function mountNvencSettings(container, {
   const status = document.createElement("small");
   status.className = "field-help";
   status.setAttribute("aria-live", "polite");
-  const gpu = appendField(container, "Відеокарта NVIDIA", selectField([], ""), { readOnly });
+  const video = fieldRow(container);
+  const gpu = appendField(video, "Відеокарта NVIDIA", selectField([], ""), { readOnly });
   gpu.required = true;
+  const mode = appendField(video, "Режим відео", selectField([], ""), { readOnly });
   container.append(status);
-  const mode = appendField(container, "Режим відео", selectField([], ""), { readOnly });
-  const rate = appendField(container, "Керування бітрейтом", selectField([], ""), { readOnly });
-  const bitrate = appendField(container, "Бітрейт відео, кбіт/с", numberInput(100, 1000000), { readOnly });
-  const peak = appendField(container, "Максимальний бітрейт VBR, кбіт/с", numberInput(100, 1000000), { readOnly });
-  peak.required = false;
-  const quantizer = appendField(container, "QP", numberInput(0, 51), { readOnly });
-  const { input: gop } = gopField(container, readOnly);
+  const encoder = fieldRow(container);
   const enums = Object.fromEntries(Object.entries(TUNING).map(([key, [label]]) =>
-    [key, appendField(container, label, selectField([], ""), { readOnly })]));
-  const integers = Object.fromEntries(Object.entries(LIMITS).map(([key, [label, max]]) =>
-    [key, appendField(container, label, numberInput(0, max), { readOnly })]));
+    [key, appendField(encoder, label, selectField([], ""), { readOnly })]));
+  const rates = fieldRow(container);
+  const rate = appendField(rates, "Керування бітрейтом", selectField([], ""), { readOnly });
+  const bitrate = appendField(rates, "Бітрейт, кбіт/с", numberInput(100, 1000000), { readOnly });
+  const limits = fieldRow(container, true);
+  const peak = appendField(limits, "Макс. VBR, кбіт/с", numberInput(100, 1000000), { readOnly });
+  peak.required = false;
+  const quantizer = appendField(limits, "QP", numberInput(0, 51), { readOnly });
+  const frames = fieldRow(container);
+  const gop = gopField(frames, readOnly);
+  const integers = {};
+  for (const [key, [label, max]] of Object.entries(LIMITS)) {
+    integers[key] = appendField(key === "vbv_kbits" ? limits : frames, label, numberInput(0, max), { readOnly });
+  }
   const linked = [mode, rate, ...Object.values(enums)];
   let choices = new Map();
   let snapshot;
@@ -126,14 +132,12 @@ function mountNvencSettings(container, {
     const available = choices.get(gpu.value);
     const options = available?.codec.encoder_options ?? {};
     const modes = available?.modes ?? [];
-    showChoices(mode, modeChoices.filter(([key]) => modes.includes(key)).map(([key, label]) =>
-      [key, key === "source" ? "Як у джерела · з деінтерлейсом за потреби" : label]), draft.video_mode, "source");
+    showChoices(mode, modeChoices.filter(([key]) => modes.includes(key)), draft.video_mode, "source");
     showChoices(rate, (options.rate_control ?? []).map((key) => [key, RATES[key]]), draft.rate_control, "cbr");
     for (const [key, field] of Object.entries(enums)) {
       const [, labels, preferred] = TUNING[key];
       const values = options[key] ?? [];
       showChoices(field, values.map((value) => [value, labels[value] ?? value]), draft[key], defaults[key] ?? preferred);
-      field.parentElement.hidden = !values.length;
     }
     const ultraLow = enums.tune.value === "ultra-low-latency";
     for (const [key, field] of Object.entries(integers)) {
@@ -141,12 +145,10 @@ function mountNvencSettings(container, {
       const restricted = ultraLow && key === "lookahead_frames";
       field.max = max;
       field.disabled = readOnly || !max || restricted;
-      field.parentElement.hidden = !max || restricted;
     }
-    for (const [field, visible] of [[bitrate, Boolean(available) && rate.value !== "cqp"],
+    for (const [field, applicable] of [[bitrate, Boolean(available) && rate.value !== "cqp"],
       [peak, rate.value === "vbr"], [quantizer, rate.value === "cqp"]]) {
-      field.disabled = readOnly || !visible;
-      field.parentElement.hidden = !visible;
+      field.disabled = readOnly || !applicable;
     }
     peak.setCustomValidity(peak.value && peak.valueAsNumber < bitrate.valueAsNumber
       ? "Максимальний бітрейт має бути не меншим за цільовий." : "");
@@ -195,8 +197,8 @@ function mountNvencSettings(container, {
         if (modes.length) choices.set(adapter.adapter_id, { adapter, codec: entry, modes });
       }
       const saved = draft.gpu_id ?? (choices.size === 1 ? choices.keys().next().value : undefined);
-      showChoices(gpu, [...choices].map(([key, { adapter }]) => [key, `${adapter.display_name} · ${adapter.pci_bus_id}`]),
-        saved, null, true);
+      showChoices(gpu, [...choices].map(([key, { adapter }]) => [key, choices.size > 1
+        ? `${adapter.display_name} · ${adapter.pci_bus_id}` : adapter.display_name]), saved, null, true);
       refresh();
     },
     /** Update dependent controls after an operator edit within the hardware section. */
@@ -205,7 +207,7 @@ function mountNvencSettings(container, {
     },
     /** Serialize only supported and applicable NVENC controls. */
     readSettings() {
-      if (!choices.has(gpu.value) || linked.some((field) => !field.parentElement.hidden && !field.checkValidity())) {
+      if (!choices.has(gpu.value) || !mode.value || !rate.value || linked.some((field) => !field.checkValidity())) {
         throw new Error("Оберіть NVIDIA GPU та доступні для неї параметри відео.");
       }
       const settings = { gpu_id: gpu.value,
@@ -228,7 +230,7 @@ function browserModes(profiles) {
   return profile?.formats.find(({ format }) => format === "NV12")?.modes ?? [];
 }
 
-/** Mount the common NVENC editor with defaults for low-latency playback. */
+/** Mount the WebRTC NVENC editor with defaults for low-latency playback. */
 export function mount(container, { readOnly }) {
   const fields = document.createElement("div");
   fields.className = "node-webrtc-output__fields";

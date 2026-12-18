@@ -16,7 +16,6 @@
     },
     "preset": { "enum": ["p1", "p2", "p3", "p4", "p5", "p6", "p7"], "default": "p1" },
     "tune": { "enum": ["high-quality", "low-latency", "ultra-low-latency"], "default": "ultra-low-latency" },
-    "multi_pass": { "enum": ["disabled", "two-pass-quarter", "two-pass"] },
     "rate_control": { "enum": ["cbr", "vbr", "cqp"], "default": "cbr" },
     "bitrate_kbps": { "type": "integer", "minimum": 100, "maximum": 1000000, "default": 4000 },
     "max_bitrate_kbps": { "type": "integer", "minimum": 100, "maximum": 1000000 },

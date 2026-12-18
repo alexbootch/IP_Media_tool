@@ -109,7 +109,7 @@ class Worker(NodeWorker):
         """Apply low-latency defaults and fix the WebRTC video profile and pixel format."""
         settings = {
             "video_mode": "source",
-            "preset": "p1", "tune": "ultra-low-latency", "multi_pass": "disabled", "rate_control": "cbr",
+            "preset": "p1", "tune": "ultra-low-latency", "rate_control": "cbr",
             "gop_seconds": 0.5, "bitrate_kbps": 4000,
             **self.settings, "video_codec": "h264", "hardware_codec": "h264",
             "video_profile": "constrained-baseline", "pixel_format": "NV12",

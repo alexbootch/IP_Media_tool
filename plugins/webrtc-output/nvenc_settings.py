@@ -15,7 +15,6 @@ RATE_MODES = {"cbr": "cbr", "vbr": "vbr", "cqp": "constqp"}
 ENUM_SETTINGS = {
     "preset": ("preset", ("p1", "p2", "p3", "p4", "p5", "p6", "p7")),
     "tune": ("tune", ("high-quality", "low-latency", "ultra-low-latency")),
-    "multi_pass": ("multi-pass", ("disabled", "two-pass-quarter", "two-pass")),
 }
 INTEGER_SETTINGS = {"lookahead_frames": "rc-lookahead", "vbv_kbits": "vbv-buffer-size"}
 CQP_PROPERTIES = ("qp-const-i", "qp-const-p", "qp-const-b")
@@ -112,6 +111,8 @@ def configure_nvenc(encoder, settings, fps):
         if rate_control not in options["rate_control"]:
             raise ValueError("rate_control")
         set_enum(encoder, "rc-mode", RATE_MODES[rate_control])
+        if "disabled" in enum_values(encoder, "multi-pass"):
+            set_enum(encoder, "multi-pass", "disabled")
         for key, (prop, _) in ENUM_SETTINGS.items():
             if key in settings:
                 if settings[key] not in options[key]:
