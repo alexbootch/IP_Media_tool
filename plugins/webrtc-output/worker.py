@@ -124,8 +124,7 @@ class Worker(NodeWorker):
             **self.settings, "video_codec": "h264", "hardware_codec": "h264",
             "video_profile": "constrained-baseline", "pixel_format": "NV12",
         }
-        settings["zerolatency"] = (settings["tune"] in {"low-latency", "ultra-low-latency"}
-                                   and not settings.get("lookahead_frames"))
+        settings["zerolatency"] = settings["tune"] in {"low-latency", "ultra-low-latency"}
         return settings
 
     def add_audio(self, track):

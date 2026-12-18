@@ -264,14 +264,13 @@ class Supervisor:
                 raise ConfigError("invalid_message", "Worker page offset must be nonnegative.")
             keys = list(self.entries)
             workers = []
+            page_bytes = 0
             for key in keys[offset:offset + 16]:
                 summary = self.snapshot(key)
                 status = summary.pop("status")
                 summary.update({name: status[name] for name in ("instance_id", "config_revision", "status_revision", "updated_at", "error")})
+                summary["metrics"] = status["metrics"]
                 if summary["state"] == "running":
-                    resize = status["metrics"].get("video_resize")
-                    if isinstance(resize, str) and len(resize) <= 48:
-                        summary["video_resize"] = resize
                     contract = self.contracts.get((key, "out"))
                     if contract is not None:
                         if contract["video"] is not None:
@@ -280,8 +279,14 @@ class Supervisor:
                 if summary["error"] is not None:
                     summary["error_message_truncated"] = len(summary["error"]["message"]) > 256
                     summary["error"] = {**summary["error"], "message": summary["error"]["message"][:256]}
+                # Leave room for the RPC envelope within the existing 64 KiB frame limit.
+                page_bytes += len(encode_frame(summary))
+                if workers and page_bytes > MAX_STATUS:
+                    break
                 workers.append(summary)
-            return {"workers": workers, "next_offset": offset + 16 if offset + 16 < len(keys) else None, "application_revision": self.root.name, "autostart": False}
+            next_offset = offset + len(workers)
+            return {"workers": workers, "next_offset": next_offset if next_offset < len(keys) else None,
+                    "application_revision": self.root.name, "autostart": False}
         if operation == "status":
             return self.snapshot(arguments["node_id"], include_session=True)
         if operation == "webrtc_source":

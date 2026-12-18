@@ -60,8 +60,7 @@ const TUNING = {
     "ultra-low-latency": "Мінімальна затримка" }, "high-quality"],
 };
 const RATES = { cbr: "CBR · постійний", vbr: "VBR · змінний" };
-const LIMITS = { lookahead_frames: ["Аналіз наперед, кадрів", 64],
-  vbv_kbits: ["Буфер VBV, кбіт", 1000000] };
+const MAX_VBV_KBITS = 1000000;
 
 /** Add a row of related settings to the WebRTC form. */
 function fieldRow(container) {
@@ -90,12 +89,9 @@ function mountNvencSettings(container, { readOnly, defaults }) {
   const limits = fieldRow(container);
   const peak = appendField(limits, "Макс. VBR, кбіт/с", numberInput(100, 1000000), { readOnly });
   peak.required = false;
+  const vbv = appendField(limits, "Буфер VBV, кбіт", numberInput(0, MAX_VBV_KBITS), { readOnly });
   const frames = fieldRow(container);
   const gop = gopField(frames, readOnly);
-  const integers = {};
-  for (const [key, [label, max]] of Object.entries(LIMITS)) {
-    integers[key] = appendField(key === "vbv_kbits" ? limits : frames, label, numberInput(0, max), { readOnly });
-  }
   const linked = [mode, rate, ...Object.values(enums)];
   let choices = new Map();
   let snapshot;
@@ -128,13 +124,9 @@ function mountNvencSettings(container, { readOnly, defaults }) {
       const values = options[key] ?? [];
       showChoices(field, values.map((value) => [value, labels[value] ?? value]), draft[key], defaults[key] ?? preferred);
     }
-    const ultraLow = enums.tune.value === "ultra-low-latency";
-    for (const [key, field] of Object.entries(integers)) {
-      const max = Math.min(options[key] ?? 0, LIMITS[key][1]);
-      const restricted = ultraLow && key === "lookahead_frames";
-      field.max = max;
-      field.disabled = readOnly || !max || restricted;
-    }
+    const maxVbv = Math.min(options.vbv_kbits ?? 0, MAX_VBV_KBITS);
+    vbv.max = maxVbv;
+    vbv.disabled = readOnly || !maxVbv;
     bitrate.disabled = readOnly || !available;
     peak.disabled = readOnly || rate.value !== "vbr";
     peak.setCustomValidity(peak.value && peak.valueAsNumber < bitrate.valueAsNumber
@@ -150,7 +142,7 @@ function mountNvencSettings(container, { readOnly, defaults }) {
     if (target === gpu) {
       draft.gpu_id = gpu.value;
       for (const key of ["video_mode", "rate_control", ...Object.keys(TUNING)]) delete draft[key];
-      for (const field of Object.values(integers)) field.value = 0;
+      vbv.value = 0;
     } else if (target === mode) draft.video_mode = mode.value;
     else if (target === rate) draft.rate_control = rate.value;
     else {
@@ -170,7 +162,7 @@ function mountNvencSettings(container, { readOnly, defaults }) {
       bitrate.value = settings.bitrate_kbps ?? defaults.bitrate_kbps;
       peak.value = settings.max_bitrate_kbps ?? "";
       gop.value = settings.gop_seconds ?? defaults.gop_seconds;
-      for (const [key, field] of Object.entries(integers)) field.value = settings[key] ?? 0;
+      vbv.value = settings.vbv_kbits ?? 0;
       this.updateCapabilities(snapshot);
     },
     /** Ignore unverified GPU inventory and retain the current operator selection. */
@@ -201,9 +193,9 @@ function mountNvencSettings(container, { readOnly, defaults }) {
       const settings = { gpu_id: gpu.value,
         video_mode: mode.value, rate_control: rate.value, gop_seconds: gop.valueAsNumber, bitrate_kbps: bitrate.valueAsNumber };
       if (rate.value === "vbr" && peak.value) settings.max_bitrate_kbps = peak.valueAsNumber;
-      for (const [key, field] of Object.entries({ ...enums, ...integers })) {
-        if (field.disabled) continue;
-        settings[key] = field.type === "number" ? field.valueAsNumber : field.value;
+      if (!vbv.disabled) settings.vbv_kbits = vbv.valueAsNumber;
+      for (const [key, field] of Object.entries(enums)) {
+        if (!field.disabled) settings[key] = field.value;
       }
       return settings;
     },
@@ -290,9 +282,12 @@ export function mountCard(container, { config }) {
   return {
     /** Show the worker's current resize on the card without polling for extra status. */
     updateStatus(worker) {
-      const [source, target] = worker?.video_resize?.split("→") ?? [];
-      resize.hidden = !source || !target;
-      if (!resize.hidden && (sourceSize.textContent !== source || targetSize.textContent !== target)) {
+      const value = worker?.metrics?.video_resize;
+      const sizes = typeof value === "string" && /^(\d+(?:×\d+)?)→(\d+)$/.exec(value);
+      resize.hidden = !sizes;
+      if (!sizes) return;
+      const [, source, target] = sizes;
+      if (sourceSize.textContent !== source || targetSize.textContent !== target) {
         sourceSize.textContent = source;
         targetSize.textContent = target;
       }

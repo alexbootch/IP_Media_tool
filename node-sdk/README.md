@@ -36,6 +36,8 @@ starting / waiting_source / waiting_signal / running / error → stopping → st
 
 Для прев’ю або статистики модуль може експортувати `mountCard(container, { config, request, viewState })`. Оболонка передає авторизований `request` і тимчасовий `viewState`. Необов’язковий метод `updateVisibility(visible)` призупиняє стримінг, коли вкладка або робочий простір приховані. Панель завершує власні запити в `unmount()`. Налаштування зберігаються через форму в діалозі ноди.
 
+Необов’язковий `updateStatus(worker)` отримує поточний зведений стан активної ноди з `/api/workers`, зокрема `worker.metrics` за схемою статусу воркера. Коли нода не в стані `running` або runtime недоступний, оболонка передає `null`. Картка сама вибирає й відображає потрібні метрики.
+
 `ui.js` експортує `mount(container, context)`. Повернене значення — controller з методами `updateConfig(config)`, `updateCapabilities(capabilities)` та `unmount()`. Кожна функція/метод має JSDoc. Context містить node ID і API оболонки; жодного імпорту UI іншої ноди.
 
 `mount` повертає controller синхронно, а асинхронні запити обробляються з явним станом завантаження/помилки. `unmount` ідемпотентно знімає listeners, скасовує власні запити й таймери. Оновлення старого request не змінює новий/видалений instance. Методи update не переписують незбережені поля форми.

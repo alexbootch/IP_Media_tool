@@ -16,7 +16,6 @@ ENUM_SETTINGS = {
     "preset": ("preset", ("p1", "p2", "p3", "p4", "p5", "p6", "p7")),
     "tune": ("tune", ("high-quality", "low-latency", "ultra-low-latency")),
 }
-INTEGER_SETTINGS = {"lookahead_frames": "rc-lookahead", "vbv_kbits": "vbv-buffer-size"}
 
 
 def device_factory(Gst, codec, adapter_id):
@@ -92,9 +91,8 @@ def tuning_options(encoder):
                for key, (prop, choices) in ENUM_SETTINGS.items()}
     rate_modes = enum_values(encoder, "rc-mode")
     options["rate_control"] = [key for key, nick in RATE_MODES.items() if nick in rate_modes]
-    for key, name in INTEGER_SETTINGS.items():
-        prop = encoder.find_property(name)
-        options[key] = int(prop.maximum) if prop is not None else 0
+    vbv = encoder.find_property("vbv-buffer-size")
+    options["vbv_kbits"] = int(vbv.maximum) if vbv is not None else 0
     return options
 
 
@@ -115,16 +113,15 @@ def configure_nvenc(encoder, settings, fps):
                 if settings[key] not in options[key]:
                     raise ValueError(key)
                 set_enum(encoder, prop, settings[key])
-        for key, prop in INTEGER_SETTINGS.items():
-            value = settings.get(key, 0)
-            if value > options[key]:
-                raise ValueError(key)
-            if options[key]:
-                encoder.set_property(prop, value)
+        vbv = settings.get("vbv_kbits", 0)
+        if vbv > options["vbv_kbits"]:
+            raise ValueError("vbv_kbits")
+        if options["vbv_kbits"]:
+            encoder.set_property("vbv-buffer-size", vbv)
+        if encoder.find_property("rc-lookahead") is not None:
+            encoder.set_property("rc-lookahead", 0)
         if encoder.find_property("bframes") is not None:
             encoder.set_property("bframes", 0)
-        if settings.get("tune") == "ultra-low-latency" and settings.get("lookahead_frames"):
-            raise ValueError("ultra-low-latency")
         encoder.set_property("gop-size", key_interval_frames(settings, *fps))
         encoder.set_property("repeat-sequence-header", True)
         if settings.get("zerolatency") and encoder.find_property("zerolatency") is not None:
