@@ -1150,6 +1150,32 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ConfigError):
             await self.context.set_state("error")
 
+    def test_sdi_input_splits_pcm_without_changing_mono_timing_or_order(self):
+        """Retain PCM words and timing, with discontinuity scoped to a blocked channel."""
+        worker = load_worker(ROOT, "sdi-input")(self.context)
+        channels = ("audio-01", "audio-02")
+        worker.audio_endpoints = channels
+        worker.generation = Mock()
+        worker.generation.write.side_effect = [True, False, True, True]
+        worker.metrics = {"audio_buffers": 0, "shm_drops": 0}
+        worker.discontinuous = set()
+        worker.markers = Mock()
+
+        payload = struct.pack("<4f", 0.25, -0.5, 0.75, -1.0)
+        for pts in (100, 200):
+            worker.write_audio(MediaFrame(b"", pts, 100, pts - 10), payload, False)
+
+        first, second, next_first, next_second = [item.args for item in worker.generation.write.call_args_list]
+        self.assertEqual([item[0] for item in (first, second, next_first, next_second)], [*channels, *channels])
+        self.assertEqual(first[1].data, struct.pack("<2f", 0.25, 0.75))
+        self.assertEqual(second[1].data, struct.pack("<2f", -0.5, -1.0))
+        self.assertEqual((first[1].pts, first[1].dts, first[1].duration), (100, 90, 100))
+        self.assertEqual((next_second[1].pts, next_second[1].dts, next_second[1].duration), (200, 190, 100))
+        self.assertFalse(next_first[1].flags & DISCONT)
+        self.assertTrue(next_second[1].flags & DISCONT)
+        self.assertEqual(worker.metrics, {"audio_buffers": 1, "shm_drops": 1})
+        self.assertEqual(worker.markers.observe.call_args_list, [call("audio", first[1]), call("audio", next_first[1])])
+
     async def test_ndi_short_caps_change_keeps_the_published_generation(self):
         """Require consistent new caps before withdrawing the active NDI contract."""
         worker = load_worker(ROOT, "ndi-input")(self.context)

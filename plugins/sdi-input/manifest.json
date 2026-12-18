@@ -40,6 +40,7 @@
     "gstreamer_factories": [
       "decklinkvideosrc",
       "decklinkaudiosrc",
+      "audioconvert",
       "appsink",
       "capsfilter"
     ],

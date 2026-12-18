@@ -7,7 +7,7 @@ from threading import Lock
 from converter.node_sdk import DISCONT, NodeWorker, WorkerDiagnostic
 from converter.node_sdk.gst_pipeline import check_bus, decklink_id, link_chain, make, play, set_enum
 from converter.node_sdk.gst_shm import describe_caps, from_gst_buffer, gst, validate_caps, video_flag_map
-from converter.node_sdk.shm import MAX_BYTES, PackedRows, ring_size
+from converter.node_sdk.shm import HEADER, MAX_BYTES, SLOT, PackedRows, ring_size
 
 from .av_markers import Markers
 
@@ -15,12 +15,14 @@ from .av_markers import Markers
 VIDEO_FORMATS = {"UYVY", "v210", "ARGB", "BGRA", "r210"}
 VIDEO_SINK_BUFFERS = 4
 AUDIO_SINK_BUFFERS = 16
-AUDIO_SLOT_BYTES = 256 * 1024
+AUDIO_CAPTURE_SLOT_BYTES = 256 * 1024
+AUDIO_RATE = 48_000
+PCM_SAMPLE_BYTES = 4
 SIGNAL_TIMEOUT = 0.75
 
 
 class Worker(NodeWorker):
-    """Publish a new pair of SHM rings whenever the SDI signal or format changes."""
+    """Publish a video ring and one mono PCM ring per embedded channel."""
 
     async def start(self):
         """Start both capture branches on the same live GStreamer pipeline."""
@@ -40,6 +42,7 @@ class Worker(NodeWorker):
         self.GstVideo = GstVideo
         self.caps = {}
         self.video_layout = None
+        self.audio_endpoints = ()
         self.frames = {}
         self.last_sample = {}
         self.last_timing = {}
@@ -58,9 +61,12 @@ class Worker(NodeWorker):
         audio = make(self.Gst, "decklinkaudiosrc", persistent_id=persistent_id)
         set_enum(audio, "connection", "embedded")
         set_enum(audio, "channels", str(settings["audio_channels"]))
-        # Preserve the captured PCM width selected before negotiation.
-        audio_caps = make(self.Gst, "capsfilter", caps=self.Gst.Caps.from_string(
-            "audio/x-raw,format=" + settings.get("audio_format", "S32LE")))
+        capture_format = settings.get("audio_format", "S32LE")
+        self.audio_capture_sample_bytes = 2 if capture_format == "S16LE" else PCM_SAMPLE_BYTES
+        capture_caps = make(self.Gst, "capsfilter", caps=self.Gst.Caps.from_string(
+            f"audio/x-raw,format={capture_format},rate={AUDIO_RATE},layout=interleaved"))
+        float_caps = make(self.Gst, "capsfilter", caps=self.Gst.Caps.from_string(
+            f"audio/x-raw,format=F32LE,rate={AUDIO_RATE},channels={settings['audio_channels']},layout=interleaved"))
         self.sinks = {
             "video": make(self.Gst, "appsink", emit_signals=True, sync=False, max_buffers=VIDEO_SINK_BUFFERS,
                           drop=True, wait_on_eos=False, enable_last_sample=False),
@@ -68,7 +74,7 @@ class Worker(NodeWorker):
                           drop=True, wait_on_eos=False, enable_last_sample=False),
         }
         link_chain(self.pipeline, video, self.sinks["video"])
-        link_chain(self.pipeline, audio, audio_caps, self.sinks["audio"])
+        link_chain(self.pipeline, audio, capture_caps, make(self.Gst, "audioconvert"), float_caps, self.sinks["audio"])
         for sink in self.sinks.values():
             self.sample_handlers.append((sink, sink.connect("new-sample", self.on_sample)))
         bus_fd = self.pipeline.get_bus().get_pollfd().fd
@@ -161,14 +167,12 @@ class Worker(NodeWorker):
                 self.cache_video_layout(caps)
             self.caps[endpoint] = caps
         self.last_sample[endpoint] = now
-        video_sample, flags = None, 0
+        flags = 0
         if endpoint == "video":
-            video_sample = sample
             native = int(buffer.get_flags())
             flags = sum(shared for bit, shared in self.flags if native & bit)
-        # Keep the video sample alive while pairing A/V, and map it only when writing.
-        payload = b"" if video_sample is not None else None
-        frame = from_gst_buffer(self.Gst, buffer, sample.get_segment(), video_flags=flags, payload=payload)
+        # Keep the Gst buffer alive while pairing A/V and map it only during publication.
+        frame = from_gst_buffer(self.Gst, buffer, sample.get_segment(), video_flags=flags, payload=b"")
         timestamp_gap = False
         previous_timing = self.last_timing.get(endpoint)
         if previous_timing is not None:
@@ -182,9 +186,9 @@ class Worker(NodeWorker):
                 self.metrics["capture_discontinuities"] += 1
         self.last_timing[endpoint] = (frame.pts, frame.duration)
         if self.generation is not None:
-            self.write(endpoint, frame, video_sample, timestamp_gap)
+            self.write(endpoint, frame, sample, timestamp_gap)
             return
-        self.frames[endpoint] = (frame, video_sample, timestamp_gap)
+        self.frames[endpoint] = (frame, sample, timestamp_gap)
         if len(self.frames) != len(self.sinks):
             return
         if max(self.last_sample.values()) - min(self.last_sample.values()) > SIGNAL_TIMEOUT:
@@ -222,48 +226,76 @@ class Worker(NodeWorker):
             raise WorkerDiagnostic("unsupported_format", "Unsupported DeckLink frame stride.") from error
 
     async def open_generation(self):
-        """Write the first pair before advertising the new, bounded SHM allocation."""
+        """Publish the first video frame and every mono channel together in one contract."""
         video = describe_caps(self.caps["video"], "video", video=True)
-        audio = describe_caps(self.caps["audio"], "audio", video=False)
-        size = validate_caps(video, [audio])["video"][1]
-        audio_dimensions = (16, AUDIO_SLOT_BYTES)
-        video_slots = min(8, (MAX_BYTES - ring_size(*audio_dimensions) - 64) // (size + 64))
+        captured_audio = describe_caps(self.caps["audio"], "audio", video=False)
+        channels = captured_audio["channels"]
+        mono_caps = self.Gst.Caps.from_string(f"audio/x-raw,format=F32LE,rate={AUDIO_RATE},channels=1,layout=interleaved")
+        self.audio_endpoints = tuple(f"audio-{index:02d}" for index in range(1, channels + 1))
+        audio = []
+        for index, endpoint in enumerate(self.audio_endpoints, start=1):
+            description = describe_caps(mono_caps, endpoint, video=False)
+            description["channel_labels"] = [f"SDI {index}"]
+            audio.append(description)
+        size = validate_caps(video, audio)["video"][1]
+        # Keep the same sample capacity per channel that the capture bank had.
+        samples = AUDIO_CAPTURE_SLOT_BYTES // (channels * self.audio_capture_sample_bytes)
+        audio_dimensions = (AUDIO_SINK_BUFFERS, samples * PCM_SAMPLE_BYTES)
+        audio_bytes = channels * ring_size(*audio_dimensions)
+        video_slots = min(8, (MAX_BYTES - audio_bytes - HEADER.size) // (size + SLOT.size))
+        if video_slots < 2:
+            raise WorkerDiagnostic("unsupported_format", "The SDI signal exceeds the SHM allocation limit.")
+        buffers = {"video": (video_slots, size), **dict.fromkeys(self.audio_endpoints, audio_dimensions)}
         self.generation = self.context.create_shm_generation(
-            "out", video=video, audio=[audio], buffers={"video": (video_slots, size), "audio": audio_dimensions})
-        for endpoint in tuple(self.frames):
-            self.write(endpoint, *self.frames.pop(endpoint))
+            "out", video=video, audio=audio, buffers=buffers)
         if self.measure_av:
             target_stride, _, _, _ = self.video_layout
-            self.markers = Markers(video, audio, target_stride)
+            self.markers = Markers(video, audio[0], target_stride)
+        for endpoint in tuple(self.frames):
+            self.write(endpoint, *self.frames.pop(endpoint))
         await self.generation.publish()
-        self.metrics.update(generation=self.generation.generation, video_caps=video["caps"], audio_caps=audio["caps"])
+        self.metrics.update(generation=self.generation.generation, video_caps=video["caps"],
+                            audio_caps=captured_audio["caps"], audio_tracks=len(audio))
         await self.context.set_state("running")
 
-    def write(self, endpoint, frame, video_sample, timestamp_gap):
-        """Keep a captured video buffer mapped only while committing and observing it."""
+    def write(self, endpoint, frame, sample, timestamp_gap):
+        """Map each captured buffer only while writing the corresponding SHM rings."""
+        buffer = sample.get_buffer()
+        with buffer.map(self.Gst.MapFlags.READ) as mapping:
+            if endpoint == "audio":
+                self.write_audio(frame, mapping.data, timestamp_gap)
+                return
+            data = self.video_payload(buffer, mapping.data)
+            committed = self.commit_frame(endpoint, frame, data, timestamp_gap, marker_kind="video")
+            self.metrics["video_frames" if committed else "shm_drops"] += 1
+
+    def write_audio(self, frame, data, timestamp_gap):
+        """Split packed F32LE samples without decoding them and retain the shared block timing."""
+        channel_count = len(self.audio_endpoints)
+        if not data or len(data) % (PCM_SAMPLE_BYTES * channel_count):
+            raise WorkerDiagnostic("unsupported_format", "SDI captured an incomplete PCM sample frame.")
+        samples = memoryview(data).cast("I")
+        complete = True
+        for index, endpoint in enumerate(self.audio_endpoints):
+            committed = self.commit_frame(endpoint, frame, samples[index::channel_count].tobytes(), timestamp_gap,
+                                          marker_kind="audio" if index == 0 else None)
+            complete = complete and committed
+        self.metrics["audio_buffers" if complete else "shm_drops"] += 1
+
+    def commit_frame(self, endpoint, frame, data, timestamp_gap, *, marker_kind=None):
+        """Write one endpoint and mark only that endpoint discontinuous if its ring is busy."""
         flags = frame.flags
         if timestamp_gap or endpoint in self.discontinuous:
             flags |= DISCONT
-        if video_sample is None:
-            self.commit_frame(endpoint, frame, frame.data, flags)
-            return
-        buffer = video_sample.get_buffer()
-        with buffer.map(self.Gst.MapFlags.READ) as mapping:
-            self.commit_frame(endpoint, frame, self.video_payload(buffer, mapping.data), flags)
-
-    def commit_frame(self, endpoint, frame, data, flags):
-        """Commit final data and flags together and count nonblocking SHM drops."""
         if data is not frame.data or flags != frame.flags:
             frame = replace(frame, data=data, flags=flags)
         if self.generation.write(endpoint, frame):
             self.discontinuous.discard(endpoint)
-            counter = "video_frames" if endpoint == "video" else "audio_buffers"
-            self.metrics[counter] += 1
-            if self.markers is not None:
-                self.markers.observe(endpoint, frame)
-        else:
-            self.discontinuous.add(endpoint)
-            self.metrics["shm_drops"] += 1
+            if self.markers is not None and marker_kind is not None:
+                self.markers.observe(marker_kind, frame)
+            return True
+        self.discontinuous.add(endpoint)
+        return False
 
     async def reset(self):
         """Revoke the current generation and discard cached samples from the old signal."""
@@ -273,12 +305,13 @@ class Worker(NodeWorker):
             self.generation = None
         self.caps.clear()
         self.video_layout = None
+        self.audio_endpoints = ()
         self.frames.clear()
         self.last_sample.clear()
         self.last_timing.clear()
         self.markers = None
         self.discontinuous.clear()
-        for key in ("generation", "video_caps", "audio_caps"):
+        for key in ("generation", "video_caps", "audio_caps", "audio_tracks"):
             self.metrics.pop(key, None)
         if self.context.status_snapshot()["state"] != "waiting_signal":
             await self.context.set_state("waiting_signal")

@@ -331,8 +331,9 @@ export function mount(container, { readOnly, nodeId, request, manifest }) {
     selectField([["", "Оберіть кількість каналів"], ["2", "2"], ["8", "8"], ["16", "16"]], ""),
     { readOnly, help: "Вкажи кількість каналів генератора чи джерела SDI." });
   channels.required = true;
-  const format = appendField(fields, "Формат PCM",
-    selectField([["S32LE", "S32LE"], ["S16LE", "S16LE"]], "S32LE"), { readOnly });
+  const format = appendField(fields, "Формат захоплення PCM",
+    selectField([["S32LE", "S32LE"], ["S16LE", "S16LE"]], "S32LE"),
+    { readOnly, help: "У SHM кожен канал публікується окремо у форматі F32LE, 48 кГц." });
   let measureAv;
 
   /** Read the current form without writing the config or changing worker state. */
