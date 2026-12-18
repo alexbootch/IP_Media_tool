@@ -15,7 +15,7 @@ from converter.runtime.protocol import peer_credentials, read_frame, webrtc_sock
 
 from .nvenc_settings import device_factory
 from .peer import Peer
-from .video import build_video
+from .video import VIDEO_SIZES, build_video, output_mode
 
 
 PCM_BYTES = {"S16LE": 2, "S32LE": 4, "F32LE": 4}
@@ -36,6 +36,12 @@ def select_pcm(data, sample_bytes, channel_count, slots):
             for offset in range(sample_bytes):
                 output[target * sample_bytes + offset::pair_stride] = data[source * sample_bytes + offset::stride]
     return bytes(output)
+
+
+def size_label(size):
+    """Display a standard raster by height and other sizes by both dimensions."""
+    width, height = size
+    return str(height) if size in VIDEO_SIZES.values() else f"{width}×{height}"
 
 
 class Worker(NodeWorker):
@@ -96,7 +102,11 @@ class Worker(NodeWorker):
         self.audio_selection = None
         app = self.make_source(Gst.Caps.from_string(video["caps"]), 2, "video")
         settings = self.video_settings()
-        chain = build_video(Gst, video, settings, nvenc_factory=self.nvenc_factory)
+        target = output_mode(video, settings["video_mode"])
+        chain = build_video(Gst, video, settings, target, nvenc_factory=self.nvenc_factory)
+        source_size = (video["width"], video["height"])
+        if source_size != target[:2]:
+            self.metrics["video_resize"] = f"{size_label(source_size)}→{size_label(target[:2])}"
         self.tees["video"] = make(Gst, "tee", allow_not_linked=True)
         link_chain(self.pipeline, app, *chain, self.tees["video"])
         sources = {"video": (video["endpoint_id"], app)}
@@ -108,7 +118,7 @@ class Worker(NodeWorker):
     def video_settings(self):
         """Apply low-latency defaults and fix the WebRTC video profile and pixel format."""
         settings = {
-            "video_mode": "source",
+            "video_mode": "1080p",
             "preset": "p1", "tune": "ultra-low-latency", "rate_control": "cbr",
             "gop_seconds": 0.5, "bitrate_kbps": 4000,
             **self.settings, "video_codec": "h264", "hardware_codec": "h264",
@@ -358,6 +368,7 @@ class Worker(NodeWorker):
             await asyncio.gather(self.task, return_exceptions=True)
             self.task = None
         self.close_peers()
+        self.metrics.pop("video_resize", None)
         if self.pipeline is not None:
             self.pipeline.set_state(self.Gst.State.NULL)
             self.pipeline = None

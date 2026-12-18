@@ -35,10 +35,6 @@
   gap: 0.5rem;
 }
 
-[data-node-type="webrtc-output"] .node-webrtc-output__row--three {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 0.55fr) minmax(0, 1fr);
-}
-
 [data-node-type="webrtc-output"] .node-webrtc-output__fields label,
 [data-node-type="webrtc-output"] .node-webrtc-output__fields .field-help {
   margin: 0;
@@ -56,12 +52,29 @@
 }
 
 [data-node-type="webrtc-output"] .node-webrtc-output__watch {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
   padding: 0.5rem 0.75rem;
 }
 
 [data-node-type="webrtc-output"] .node-webrtc-output__watch input {
+  grid-column: 1 / -1;
   min-width: 0;
   width: 100%;
+}
+
+[data-node-type="webrtc-output"] .node-webrtc-output__resize {
+  color: var(--muted);
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+[data-node-type="webrtc-output"] .node-webrtc-output__resize > :first-child {
+  color: var(--accent);
+}
+
+[data-node-type="webrtc-output"] .node-webrtc-output__resize > :last-child {
+  color: #e4bd76;
 }
 
 [data-node-type="webrtc-output"] .node-webrtc-output__stepper {

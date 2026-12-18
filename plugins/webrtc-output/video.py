@@ -8,14 +8,8 @@ from converter.node_sdk.gst_pipeline import make, set_enum
 from .nvenc_settings import configure_nvenc, input_caps, output_caps, profile_sink_caps
 
 
-MODES = {
-    "720p50": (1280, 720, 50, 1), "720p5994": (1280, 720, 60000, 1001), "720p60": (1280, 720, 60, 1),
-    "1080i50": (1920, 1080, 25, 1), "1080i5994": (1920, 1080, 30000, 1001), "1080i60": (1920, 1080, 30, 1),
-    "1080p2398": (1920, 1080, 24000, 1001), "1080p24": (1920, 1080, 24, 1), "1080p25": (1920, 1080, 25, 1),
-    "1080p2997": (1920, 1080, 30000, 1001), "1080p30": (1920, 1080, 30, 1), "1080p50": (1920, 1080, 50, 1),
-    "1080p5994": (1920, 1080, 60000, 1001), "1080p60": (1920, 1080, 60, 1), "2160p25": (3840, 2160, 25, 1),
-    "2160p50": (3840, 2160, 50, 1), "2160p5994": (3840, 2160, 60000, 1001), "2160p60": (3840, 2160, 60, 1),
-}
+VIDEO_SIZES = {"720p": (1280, 720), "1080p": (1920, 1080), "2160p": (3840, 2160)}
+INTERLACED_MODES = {"interleaved", "alternate"}
 
 DEINTERLACE_FORMAT = {
     "v210": "I422_10LE", "P210_10LE": "I422_10LE", "NV16": "Y42B", "NV61": "Y42B",
@@ -23,12 +17,12 @@ DEINTERLACE_FORMAT = {
 }
 
 
-def output_dimensions(description, mode):
-    """Resolve the requested raster and exact frame rate against the SHM description."""
-    if mode != "source":
-        return MODES[mode]
+def output_mode(description, mode):
+    """Combine the selected size with the exact picture rate after deinterlacing."""
     rate = description["framerate"]
-    return description["width"], description["height"], rate["fps_num"], rate["fps_den"]
+    pictures_per_frame = 2 if description["interlace_mode"] in INTERLACED_MODES else 1
+    fps = Fraction(rate["fps_num"] * pictures_per_frame, rate["fps_den"])
+    return (*VIDEO_SIZES[mode], fps.numerator, fps.denominator)
 
 
 def key_interval_frames(settings, fps_num, fps_den):
@@ -37,27 +31,23 @@ def key_interval_frames(settings, fps_num, fps_den):
     return max(1, round(seconds * Fraction(fps_num, fps_den)))
 
 
-def build_video(Gst, description, settings, *, nvenc_factory):
+def build_video(Gst, description, settings, target, *, nvenc_factory):
     """Convert only the raw video attributes required by this WebRTC stream."""
     raw = Gst.Caps.from_string(description["caps"])
-    source = output_dimensions(description, "source")
+    source_size = (description["width"], description["height"])
     scan = description["interlace_mode"]
-    fields = scan in {"interleaved", "alternate"}
     fmt = description["format"]
     target_format = settings["pixel_format"]
-    mode = settings["video_mode"]
-    target = output_dimensions(description, mode)
-    native_rate = Fraction(source[2] * (2 if fields else 1), source[3])
-    if mode == "source":
-        target = (*source[:2], native_rate.numerator, native_rate.denominator)
     profile = settings["video_profile"]
     fixed = input_caps(Gst, target_format, target)
     encoder = make(Gst, nvenc_factory)
     if not profile_sink_caps(Gst, encoder, "h264", profile).can_intersect(fixed):
-        raise WorkerDiagnostic("unsupported_format", "The selected GPU cannot encode this WebRTC video mode.")
+        width, height, fps_num, fps_den = target
+        raise WorkerDiagnostic("unsupported_format",
+                               f"The selected GPU cannot encode WebRTC at {width}x{height}p ({fps_num}/{fps_den} fps).")
     configure_nvenc(encoder, settings, target[2:])
     chain = []
-    if fields:
+    if scan in INTERLACED_MODES:
         intermediate = DEINTERLACE_FORMAT.get(fmt, fmt)
         if intermediate != fmt:
             field_caps = raw.copy()
@@ -70,12 +60,10 @@ def build_video(Gst, description, settings, *, nvenc_factory):
         set_enum(deinterlace, "method", "linear")
         chain.append(deinterlace)
         fmt = intermediate
-    if source[:2] != target[:2]:
+    if source_size != target[:2]:
         chain.append(make(Gst, "videoconvertscale" if fmt != target_format else "videoscale"))
     elif fmt != target_format:
         chain.append(make(Gst, "videoconvert"))
-    if native_rate != Fraction(*target[2:]):
-        chain.append(make(Gst, "videorate"))
     if chain or scan is None:
         chain.append(make(Gst, "capsfilter", caps=fixed))
     return [

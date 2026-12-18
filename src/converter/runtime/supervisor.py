@@ -269,6 +269,9 @@ class Supervisor:
                 status = summary.pop("status")
                 summary.update({name: status[name] for name in ("instance_id", "config_revision", "status_revision", "updated_at", "error")})
                 if summary["state"] == "running":
+                    resize = status["metrics"].get("video_resize")
+                    if isinstance(resize, str) and len(resize) <= 48:
+                        summary["video_resize"] = resize
                     contract = self.contracts.get((key, "out"))
                     if contract is not None:
                         if contract["video"] is not None:

@@ -11,13 +11,12 @@ FACTORY = {
     "hevc": re.compile(r"nvh265(?:device[0-9]+)?enc"),
 }
 MEDIA = {"h264": "video/x-h264", "hevc": "video/x-h265"}
-RATE_MODES = {"cbr": "cbr", "vbr": "vbr", "cqp": "constqp"}
+RATE_MODES = {"cbr": "cbr", "vbr": "vbr"}
 ENUM_SETTINGS = {
     "preset": ("preset", ("p1", "p2", "p3", "p4", "p5", "p6", "p7")),
     "tune": ("tune", ("high-quality", "low-latency", "ultra-low-latency")),
 }
 INTEGER_SETTINGS = {"lookahead_frames": "rc-lookahead", "vbv_kbits": "vbv-buffer-size"}
-CQP_PROPERTIES = ("qp-const-i", "qp-const-p", "qp-const-b")
 
 
 def device_factory(Gst, codec, adapter_id):
@@ -93,8 +92,6 @@ def tuning_options(encoder):
                for key, (prop, choices) in ENUM_SETTINGS.items()}
     rate_modes = enum_values(encoder, "rc-mode")
     options["rate_control"] = [key for key, nick in RATE_MODES.items() if nick in rate_modes]
-    if "cqp" in options["rate_control"] and not all(encoder.find_property(name) for name in CQP_PROPERTIES):
-        options["rate_control"].remove("cqp")
     for key, name in INTEGER_SETTINGS.items():
         prop = encoder.find_property(name)
         options[key] = int(prop.maximum) if prop is not None else 0
@@ -132,17 +129,13 @@ def configure_nvenc(encoder, settings, fps):
         encoder.set_property("repeat-sequence-header", True)
         if settings.get("zerolatency") and encoder.find_property("zerolatency") is not None:
             encoder.set_property("zerolatency", True)
-        if rate_control == "cqp":
-            for property_name in CQP_PROPERTIES:
-                encoder.set_property(property_name, settings.get("quantizer", 23))
-        else:
-            # The nvcodec properties are in units of 1024 bits, while the UI uses SI kbit.
-            target = settings["bitrate_kbps"]
-            encoder.set_property("bitrate", target * 1000 // 1024)
-            if rate_control == "vbr":
-                peak = settings.get("max_bitrate_kbps", target)
-                if peak < target:
-                    raise ValueError("max_bitrate_kbps")
-                encoder.set_property("max-bitrate", peak * 1000 // 1024)
+        # The nvcodec properties are in units of 1024 bits, while the UI uses SI kbit.
+        target = settings["bitrate_kbps"]
+        encoder.set_property("bitrate", target * 1000 // 1024)
+        if rate_control == "vbr":
+            peak = settings.get("max_bitrate_kbps", target)
+            if peak < target:
+                raise ValueError("max_bitrate_kbps")
+            encoder.set_property("max-bitrate", peak * 1000 // 1024)
     except (TypeError, ValueError) as error:
         raise WorkerDiagnostic("invalid_config", f"Unsupported NVENC setting: {error}.") from None

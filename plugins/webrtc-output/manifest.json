@@ -14,7 +14,7 @@
   ],
   "requirements": {
     "gstreamer_factories": [
-      "appsrc", "videoconvert", "videoconvertscale", "videoscale", "videorate", "deinterlace", "capsfilter", "h264parse",
+      "appsrc", "videoconvert", "videoconvertscale", "videoscale", "deinterlace", "capsfilter", "h264parse",
       "audioconvert", "audioresample", "opusenc", "tee", "queue",
       "rtph264pay", "rtpopuspay", "webrtcbin", "nicesrc", "nicesink"
     ],

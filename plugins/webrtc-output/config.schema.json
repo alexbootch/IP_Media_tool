@@ -9,17 +9,14 @@
       "pattern": "^nvidia:GPU-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
     },
     "video_mode": {
-      "enum": ["source", "720p50", "720p5994", "720p60", "1080p2398", "1080p24", "1080p25",
-               "1080p2997", "1080p30", "1080p50", "1080p5994", "1080p60", "2160p25", "2160p50",
-               "2160p5994", "2160p60"],
-      "default": "source"
+      "enum": ["720p", "1080p", "2160p"],
+      "default": "1080p"
     },
     "preset": { "enum": ["p1", "p2", "p3", "p4", "p5", "p6", "p7"], "default": "p1" },
     "tune": { "enum": ["high-quality", "low-latency", "ultra-low-latency"], "default": "ultra-low-latency" },
-    "rate_control": { "enum": ["cbr", "vbr", "cqp"], "default": "cbr" },
+    "rate_control": { "enum": ["cbr", "vbr"], "default": "cbr" },
     "bitrate_kbps": { "type": "integer", "minimum": 100, "maximum": 1000000, "default": 4000 },
     "max_bitrate_kbps": { "type": "integer", "minimum": 100, "maximum": 1000000 },
-    "quantizer": { "type": "integer", "minimum": 0, "maximum": 51 },
     "gop_seconds": { "type": "number", "minimum": 0.02, "maximum": 60, "default": 0.5 },
     "lookahead_frames": { "type": "integer", "minimum": 0, "maximum": 64 },
     "vbv_kbits": { "type": "integer", "minimum": 0, "maximum": 1000000 }

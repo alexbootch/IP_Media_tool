@@ -189,6 +189,7 @@ export function initializeGraph({ request, role, notify }) {
       card.start.disabled = !editable(config) || active || Boolean(drag);
       card.stop.disabled = !runtimeReady || pending === "stop" || (!active && state !== "error");
       card.controls?.updateVisibility?.(!document.hidden && !$("workspace-view").hidden);
+      card.controls?.updateStatus?.(runtimeReady && state === "running" ? worker : null);
       for (const port of card.ports) {
         const source = selection && findPort(nodes.get(selection.id), selection.portId, "output");
         const possible = Boolean(port.contractType && editable(config) && source && selection.id !== id && source.contract_type === port.contractType);
@@ -514,6 +515,8 @@ export function initializeGraph({ request, role, notify }) {
       const controller = mountCard(host, { config, request, viewState: cardViews.get(config.id) });
       card.controls = controller;
       controller.updateVisibility?.(!document.hidden && !$("workspace-view").hidden);
+      const worker = workers.get(config.id);
+      controller.updateStatus?.(runtimeReady && worker?.state === "running" && !commands.has(config.id) ? worker : null);
     } catch {
       // The settings dialog and native node actions remain available independently of the panel.
     }
