@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 from collections import deque
+from contextlib import suppress
 import importlib.util
 import inspect
 import logging
@@ -34,6 +35,9 @@ async def heartbeat(worker, context):
     while not context.cancelled.is_set():
         await asyncio.sleep(2)
         await context.publish_status(await asyncio.wait_for(worker.get_status(), 3))
+        with suppress(TimeoutError):
+            async with asyncio.timeout(3):
+                await context.flush_journal()
 
 
 async def commands(reader, worker, context, subscriptions, changed):
@@ -151,7 +155,7 @@ async def run(descriptor):
         connection.close()
         return 78
     reader, writer = await asyncio.open_connection(sock=connection)
-    context, worker = None, None
+    context, worker, beat = None, None, None
     tasks = []
     exit_code = 0
     try:
@@ -202,6 +206,11 @@ async def run(descriptor):
         }
         exit_code = 78 if isinstance(error, ConfigError) and code not in {"pipeline_error", "timeout"} else 1
         if context is not None:
+            if beat is not None:
+                beat.cancel()
+                await asyncio.gather(beat, return_exceptions=True)
+            with suppress(Exception):
+                await asyncio.wait_for(context.flush_journal(), 1)
             try:
                 if code not in diagnostic and code not in {"invalid_config", "incompatible_version", "dependency_unavailable"}:
                     code = "pipeline_error"
@@ -231,6 +240,8 @@ async def run(descriptor):
             except Exception:
                 exit_code = 1
         if context is not None:
+            with suppress(Exception):
+                await asyncio.wait_for(context.flush_journal(), 1)
             context.close_media()
         writer.close()
         try:

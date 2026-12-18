@@ -32,6 +32,8 @@ starting / waiting_source / waiting_signal / running / error → stopping → st
 
 Команди runtime: `start`, `stop`, `get_status`, `resync`. Зміна налаштувань — окрема control-plane операція з config revision і погодженим restart, не команда довільного Python/shell виконання. IPC envelope: [ipc-message.schema.json](../schemas/v1/ipc-message.schema.json). `ack` підтверджує прийняття команди, а не готовий медіатракт. Runtime валідує peer credentials, session/instance identity, порядок подій і ownership, не лише JSON.
 
+Для журналу ноди воркер викликає `context.journal_event(event_code, title, message)` у своєму event loop. Код має починатися з `<node-type>.`. Нода формує заголовок і повідомлення без адрес клієнтів, Stream ID, URL із секретами та інших конфіденційних параметрів. SDK передає події з обмеженої черги через IPC під час heartbeat. Щоб додати пояснення до стандартного запису про зміну стану, воркер передає `transition_message` в `publish_status()`. Пояснення належить лише цьому переходу й не зберігається у зведеному статусі.
+
 ## JavaScript UI
 
 Для прев’ю або статистики модуль може експортувати `mountCard(container, { config, request, viewState })`. Оболонка передає авторизований `request` і тимчасовий `viewState`. Необов’язковий метод `updateVisibility(visible)` призупиняє стримінг, коли вкладка або робочий простір приховані. Панель завершує власні запити в `unmount()`. Налаштування зберігаються через форму в діалозі ноди.

@@ -13,6 +13,7 @@
     "status_revision": { "$ref": "common.schema.json#/$defs/revision" },
     "state": { "enum": ["stopped", "starting", "waiting_source", "waiting_signal", "running", "stopping", "error"] },
     "updated_at": { "type": "string", "format": "date-time" },
+    "transition_message": { "type": "string", "minLength": 1, "maxLength": 240 },
     "error": { "anyOf": [{ "type": "null" }, { "$ref": "common.schema.json#/$defs/error" }] },
     "metrics": {
       "type": "object", "propertyNames": { "$ref": "common.schema.json#/$defs/identifier" },

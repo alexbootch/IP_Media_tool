@@ -56,7 +56,7 @@ def node_log_record(event):
     """Turn a runtime event into a logging record with relevant context only."""
     code = event["event_code"]
     level = logging.ERROR if event.get("error_code") else logging.INFO
-    description = EVENT_LABELS.get(code, code)
+    description = " ".join((event.get("title") or EVENT_LABELS.get(code, code)).splitlines())
     attempts = event.get("restart_count", 0)
     if code == "worker.recovery_scheduled":
         description += f" · спроба {attempts + 1}"

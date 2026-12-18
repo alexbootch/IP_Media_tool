@@ -10,7 +10,7 @@
     "request_id": { "anyOf": [{ "type": "null" }, { "$ref": "common.schema.json#/$defs/uuid" }] },
     "node_id": { "$ref": "common.schema.json#/$defs/uuid" },
     "instance_id": { "$ref": "common.schema.json#/$defs/uuid" },
-    "kind": { "enum": ["command", "ack", "status", "contract", "contract_withdrawn", "media_subscription", "error"] },
+    "kind": { "enum": ["command", "ack", "status", "journal", "contract", "contract_withdrawn", "media_subscription", "error"] },
     "payload": { "type": "object" }
   },
   "allOf": [
@@ -27,6 +27,17 @@
     {
       "if": { "properties": { "kind": { "const": "status" } } },
       "then": { "properties": { "payload": { "$ref": "node-status.schema.json" } } }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "journal" } } },
+      "then": { "properties": { "payload": {
+        "type": "object", "additionalProperties": false, "required": ["event_code", "title", "message"],
+        "properties": {
+          "event_code": { "type": "string", "pattern": "^[a-z][a-z0-9-]*\\.[a-z][a-z0-9_.-]*$", "maxLength": 100 },
+          "title": { "type": "string", "minLength": 1, "maxLength": 80 },
+          "message": { "type": "string", "minLength": 1, "maxLength": 240 }
+        }
+      } } }
     },
     {
       "if": { "properties": { "kind": { "const": "contract" } } },

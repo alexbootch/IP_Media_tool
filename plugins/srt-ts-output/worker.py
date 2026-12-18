@@ -147,6 +147,8 @@ class Worker(NodeWorker):
             self.peers = max(0, self.peers + delta)
             if delta < 0:
                 self.metrics["srt_peer_disconnects"] += 1
+                self.context.journal_event("srt-ts-output.peer_disconnected", "SRT Output",
+                                           "З’єднання з приймачем Listener завершилося.")
 
     def build_pipeline(self):
         """Hand live TS blocks to srtsink for native SRT packetization."""
@@ -175,6 +177,8 @@ class Worker(NodeWorker):
                 if not str(error).startswith("GStreamer srtsink: gst-resource-error-quark/"):
                     raise
                 self.metrics["srt_socket_errors"] += 1
+                self.context.journal_event("srt-ts-output.socket_error", "SRT Output",
+                                           "Помилка сокета. Воркер повторює підключення.")
             finally:
                 self.release_pipeline()
             self.metrics["srt_reconnects"] += 1

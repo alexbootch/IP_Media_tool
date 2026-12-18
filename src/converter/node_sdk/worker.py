@@ -2,6 +2,7 @@
 
 from abc import ABC, abstractmethod
 import asyncio
+from collections import deque
 import copy
 from datetime import datetime, timezone
 import logging
@@ -62,6 +63,7 @@ class WorkerContext:
         self.logger = NodeLogger(self.node_id, config["type"])
         self.writer, self.schemas = writer, schemas
         self._write_lock = asyncio.Lock()
+        self._journal = deque(maxlen=64)
         self.media_root = None
         self.generations = {}
         self.live_generations = {}
@@ -79,7 +81,7 @@ class WorkerContext:
         """Return a detached status without hardware access or live dict exposure."""
         return copy.deepcopy(self._status)
 
-    async def publish_status(self, status):
+    async def publish_status(self, status, *, transition_message=None):
         """Validate identity, revision and state before publishing a new snapshot."""
         async with self._write_lock:
             status = copy.deepcopy(status)
@@ -94,11 +96,23 @@ class WorkerContext:
             if state == "running" and previous != "running" and any(port["direction"] == "output" and port["required"] and port["id"] not in self.live_generations for port in getattr(self, "ports", [])):
                 raise ConfigError("transport_error", "Required output has no published SHM generation.")
             status.update(status_revision=self._status["status_revision"] + 1, updated_at=utc_now())
-            self.schemas.validate("node-status", status)
-            if len(encode_frame(status)) > MAX_STATUS:
+            payload = status if transition_message is None else {**status, "transition_message": transition_message}
+            self.schemas.validate("node-status", payload)
+            if len(encode_frame(payload)) > MAX_STATUS:
                 raise ConfigError("invalid_status", "Worker status exceeds 48 KiB.")
-            await write_frame(self.writer, envelope(self.node_id, self.instance_id, "status", status))
+            await write_frame(self.writer, envelope(self.node_id, self.instance_id, "status", payload))
             self._status = status
+
+    def journal_event(self, event_code, title, message):
+        """Queue an operator-facing event on the worker loop without waiting for IPC."""
+        self._journal.append({"event_code": event_code, "title": title, "message": message})
+
+    async def flush_journal(self):
+        """Deliver the current batch without letting new events delay the heartbeat."""
+        batch = tuple(self._journal)
+        self._journal.clear()
+        for event in batch:
+            await self.send("journal", event, None)
 
     async def set_state(self, state, error=None):
         """Convenience method shared by all node types; preserve current metrics."""

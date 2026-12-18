@@ -39,10 +39,6 @@ SESSION_COUNTERS = (
     "encoder_backpressure_drops", "encoder_video_backpressure_drops", "encoder_audio_backpressure_drops",
     "srt_socket_errors", "srt_peer_disconnects",
 )
-SRT_OUTPUT_EVENTS = {
-    "srt_socket_errors": "Помилка сокета Caller. Воркер повторює підключення.",
-    "srt_peer_disconnects": "З’єднання з приймачем Listener завершилося.",
-}
 CAPTURE_RESET_REASONS = {
     "video_timeout": "Відеосигнал зник",
     "audio_timeout": "Аудіосигнал зник",
@@ -55,19 +51,8 @@ CAPTURE_RESET_REASONS = {
     "audio_timestamp_reset": "Часові мітки аудіо тривало не просуваються",
     "video_receive_time": "Часові мітки відео зависли, перемикаємо аудіо й відео на час прийому",
     "audio_receive_time": "Часові мітки аудіо зависли, перемикаємо аудіо й відео на час прийому",
-    "srt_disconnected": "SRT-з’єднання закрилося",
-    "srt_transport_timeout": "SRT-пакети перестали надходити",
-    "srt_program_changed": "SRT Input оновлює програму MPEG-TS",
     "program_changed": "Оновлюємо програму MPEG-TS",
     "decoder_changed": "Підбираємо інший декодер",
-    "jpegxs_decode_error": "Помилка декодування JPEG XS. Повторно відкриваємо декодер.",
-}
-SRT_LISTENER_MESSAGES = {
-    "listening": "UDP-порт відкрито, очікуємо Caller",
-    "listen_failed": "Не вдалося відкрити UDP-порт. Перевірте локальну адресу й доступність порту.",
-    "caller_rejected": "Caller відхилено через невідповідність Stream ID",
-    "caller_connected": "Caller підключився, очікуємо медіадані",
-    "receiving": "Медіадані надходять",
 }
 LOGGER = logging.getLogger("ip-media-tool.runtime")
 
@@ -232,11 +217,13 @@ class Supervisor:
             for config in inventory["nodes"]:
                 self.node_logs.prepare(config)
 
-    def _log(self, entry, event_code, *, error=None, message=None):
+    def _log(self, entry, event_code, *, error=None, message=None, title=None):
         """Retain bounded lifecycle events and mirror them to the system journal."""
         node_id = entry.config["id"]
         event = {"at": utc_now(), "event_code": event_code, "restart_count": entry.restart_count,
                  "exit_code": entry.last_exit_code}
+        if title:
+            event["title"] = title
         if message:
             event["message"] = message
         if error is not None:
@@ -688,6 +675,12 @@ class Supervisor:
                 raise ConfigError("invalid_status", "Worker session identity mismatch.")
             if message["kind"] == "ack":
                 continue
+            if message["kind"] == "journal":
+                event = message["payload"]
+                if not event["event_code"].startswith(entry.config["type"] + "."):
+                    raise ConfigError("invalid_status", "Worker journal event namespace mismatch.")
+                self._log(entry, event["event_code"], title=event["title"], message=event["message"])
+                continue
             if message["kind"] in {"contract", "contract_withdrawn"}:
                 await self._media_event(entry, message)
                 continue
@@ -701,8 +694,7 @@ class Supervisor:
             if status["status_revision"] <= entry.last_worker_revision:
                 raise ConfigError("invalid_status", "Worker status revision did not increase.")
             previous, state = entry.status["state"], status["state"]
-            previous_listener = entry.status["metrics"].get("srt_listener_stage")
-            previous_metrics = entry.status["metrics"]
+            transition_message = status.pop("transition_message", None)
             if state != previous and state not in TRANSITIONS.get(previous, set()):
                 raise ConfigError("invalid_status", "Worker state transition is invalid.")
             if state == "running" and previous != "running" and entry.desired_running:
@@ -717,17 +709,8 @@ class Supervisor:
             entry.last_seen = time.monotonic()
             if state != previous:
                 reason = status["metrics"].get("capture_reset_reason") if state == "waiting_signal" else None
-                self._log(entry, "worker.state." + state, error=status["error"], message=CAPTURE_RESET_REASONS.get(reason))
-            if status["node_type"] == "srt-input":
-                listener = status["metrics"].get("srt_listener_stage")
-                if isinstance(listener, str) and listener != previous_listener and listener in SRT_LISTENER_MESSAGES:
-                    self._log(entry, "srt.listener", message=SRT_LISTENER_MESSAGES[listener])
-            if status["node_type"] == "srt-ts-output":
-                for key, description in SRT_OUTPUT_EVENTS.items():
-                    count = status["metrics"].get(key)
-                    previous_count = previous_metrics.get(key, 0)
-                    if type(count) is int and type(previous_count) is int and count > previous_count:
-                        self._log(entry, "srt.output", message=f"{description} Подій: {count - previous_count}.")
+                self._log(entry, "worker.state." + state, error=status["error"],
+                          message=transition_message or CAPTURE_RESET_REASONS.get(reason))
             if state == "error":
                 return
 

@@ -14,6 +14,26 @@ from converter.node_sdk.shm import HEADER, MAX_BYTES, SLOT, PackedRows, PlanarRo
 
 VIDEO_SAMPLES = 4
 AUDIO_SAMPLES = 16
+CAPTURE_RESET_MESSAGES = {
+    "video_timeout": "Відеосигнал зник",
+    "audio_timeout": "Аудіосигнал зник",
+    "av_timeline_timeout": "Відео й аудіо не узгодилися. Повторно відкриваємо декодер.",
+    "video_format_changed": "Змінився формат відео",
+    "audio_format_changed": "Змінився формат аудіо",
+    "srt_disconnected": "SRT-з’єднання закрилося",
+    "srt_transport_timeout": "SRT-пакети перестали надходити",
+    "srt_program_changed": "SRT Input оновлює програму MPEG-TS",
+    "program_changed": "Оновлюємо програму MPEG-TS",
+    "decoder_changed": "Підбираємо інший декодер",
+    "jpegxs_decode_error": "Помилка декодування JPEG XS. Повторно відкриваємо декодер.",
+}
+LISTENER_MESSAGES = {
+    "listening": "UDP-порт відкрито, очікуємо Caller",
+    "listen_failed": "Не вдалося відкрити UDP-порт. Перевірте локальну адресу й доступність порту.",
+    "caller_rejected": "Caller відхилено через невідповідність Stream ID",
+    "caller_connected": "Caller підключився, очікуємо медіадані",
+    "receiving": "Медіадані надходять",
+}
 
 
 async def drain_capture(wakeup, sink_items, ingest, now):
@@ -105,6 +125,7 @@ class ContainerInputWorker(NodeWorker):
         self.matroska = self.settings.get("container", "mpegts") == "matroska"
         self.rejected_decoders, self.software_fallbacks, self.hardware_failures = set(), set(), {}
         self.Gst = gst()
+        self.loop = asyncio.get_running_loop()
         self.wakeup = CaptureWakeup(self.Gst)
         self.flags = video_flag_map()
         from gi.repository import GstVideo
@@ -653,7 +674,7 @@ class ContainerInputWorker(NodeWorker):
             status = self.context.status_snapshot()
             if status["state"] == "running":
                 status.update(state="waiting_signal", metrics=dict(self.metrics))
-                await self.context.publish_status(status)
+                await self.context.publish_status(status, transition_message=CAPTURE_RESET_MESSAGES.get(reason))
 
     def close_pipeline(self):
         """Stop the decoder and release its GStreamer branch references."""
@@ -740,7 +761,7 @@ class Worker(ContainerInputWorker):
             if stream_id:
                 self.source.connect("caller-connecting", self.accept_caller)
             self.source.connect("caller-added", self.on_caller_added)
-            self.metrics["srt_listener_stage"] = "listening"
+            self.set_listener_stage("listening")
         elif stream_id:
             self.source.set_property("streamid", stream_id)
         return self.source
@@ -757,16 +778,29 @@ class Worker(ContainerInputWorker):
         self.wakeup.watch_bus(self.transport)
         play(Gst, self.transport)
 
+    def set_listener_stage(self, stage):
+        """Publish each changed Listener stage using messages owned by this node."""
+        previous = self.metrics.get("srt_listener_stage")
+        if previous == stage or (stage == "caller_rejected" and previous != "listening"):
+            return
+        self.metrics["srt_listener_stage"] = stage
+        self.context.journal_event("srt-input.listener", "SRT Listener", LISTENER_MESSAGES[stage])
+
+    def on_listener_stage(self, source, stage):
+        """Ignore stage notifications queued by an SRT source already replaced on the event loop."""
+        if source == self.source:
+            self.set_listener_stage(stage)
+
     def accept_caller(self, source, address, stream_id):
         """Apply the optional Listener Stream ID filter on the SRT callback thread."""
         accepted = stream_id == self.settings["stream_id"]
-        if not accepted and self.metrics.get("srt_listener_stage") in {"listening", "caller_rejected"}:
-            self.metrics["srt_listener_stage"] = "caller_rejected"
+        if not accepted and self.metrics.get("srt_listener_stage") == "listening":
+            self.loop.call_soon_threadsafe(self.on_listener_stage, source, "caller_rejected")
         return accepted
 
     def on_caller_added(self, source, _unused, address):
         """Report an accepted SRT handshake without publishing the caller's address."""
-        self.metrics["srt_listener_stage"] = "caller_connected"
+        self.loop.call_soon_threadsafe(self.on_listener_stage, source, "caller_connected")
 
     def input_elements(self):
         """Keep MPEG-TS packets and timing events on a single native GStreamer pipeline."""
@@ -774,7 +808,7 @@ class Worker(ContainerInputWorker):
         if not self.matroska:
             self.packet_received = False
             source = self.make_source()
-            source.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, self.on_first_packet)
+            source.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, self.on_first_packet, source)
             queue = make(Gst, "queue", max_size_buffers=0, max_size_bytes=MPEGTS_QUEUE_BYTES, max_size_time=0)
             caps = make(Gst, "capsfilter", caps=Gst.Caps.from_string(MPEGTS_CAPS))
             return [source, caps, queue]
@@ -783,11 +817,11 @@ class Worker(ContainerInputWorker):
         self.app.connect("need-data", self.wakeup.notify)
         return [self.app]
 
-    def on_first_packet(self, pad, info):
+    def on_first_packet(self, pad, info, source):
         """Record initial packet arrival without a Python callback on every datagram."""
         self.packet_received = True
         if self.settings["mode"] == "listener":
-            self.metrics["srt_listener_stage"] = "receiving"
+            self.loop.call_soon_threadsafe(self.on_listener_stage, source, "receiving")
         self.wakeup.notify()
         return self.Gst.PadProbeReturn.REMOVE
 
@@ -806,7 +840,7 @@ class Worker(ContainerInputWorker):
                     if error.code != "pipeline_error":
                         raise
                     if self.settings["mode"] == "listener":
-                        self.metrics["srt_listener_stage"] = "listen_failed"
+                        self.set_listener_stage("listen_failed")
                     reason = "srt_connect_retry"
                 else:
                     reason = await self.receive()
@@ -828,7 +862,7 @@ class Worker(ContainerInputWorker):
                 if not str(error).startswith("GStreamer srtsrc: gst-resource-error-quark/"):
                     raise
                 if self.settings["mode"] == "listener":
-                    self.metrics["srt_listener_stage"] = "listen_failed"
+                    self.set_listener_stage("listen_failed")
                 reason = "srt_connect_retry"
             self.metrics["srt_reconnects"] += 1
             self.metrics["capture_reset_reason"] = reason
@@ -860,7 +894,7 @@ class Worker(ContainerInputWorker):
                     raise WorkerDiagnostic("pipeline_error", "The demuxer stopped accepting SRT payload buffers.")
                 forwarded = True
                 if first_packet is None and self.settings["mode"] == "listener":
-                    self.metrics["srt_listener_stage"] = "receiving"
+                    self.set_listener_stage("receiving")
                 first_packet = now if first_packet is None else first_packet
                 last_packet = now
                 if self.generation_wait_since is None:
