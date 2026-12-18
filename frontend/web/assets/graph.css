@@ -121,10 +121,14 @@
 .graph-port-row[data-direction="output"] { grid-column: 2; text-align: end; }
 .graph-port-row[data-direction="input"] { grid-column: 1; }
 .graph-card-ports:has(> :only-child) > .graph-port-row { grid-column: 1 / -1; }
-.graph-output-group { grid-column: 2; min-width: 0; }
-.graph-output-group-summary { position: relative; padding: 7px 11px; border-top: 1px solid var(--line); text-align: end; font-size: 11px; cursor: pointer; }
-.graph-output-group-anchor { position: absolute; top: 50%; right: 0; width: 8px; height: 8px; transform: translate(50%, -50%); border-radius: 50%; background: var(--line); }
-.graph-output-group[open] .graph-output-group-anchor { visibility: hidden; }
+.graph-port-group { min-width: 0; }
+.graph-port-group[data-direction="input"] { grid-column: 1; }
+.graph-port-group[data-direction="output"] { grid-column: 2; text-align: end; }
+.graph-port-group-summary { position: relative; padding: 7px 11px; border-top: 1px solid var(--line); font-size: 11px; cursor: pointer; }
+.graph-port-group-anchor { position: absolute; top: 50%; width: 8px; height: 8px; transform: translateY(-50%); border-radius: 50%; background: var(--line); }
+.graph-port-group[data-direction="input"] .graph-port-group-anchor { left: -4px; }
+.graph-port-group[data-direction="output"] .graph-port-group-anchor { right: -4px; }
+.graph-port-group[open] .graph-port-group-anchor { visibility: hidden; }
 .graph-port {
   position: absolute;
   top: 50%;

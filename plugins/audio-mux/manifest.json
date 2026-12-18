@@ -15,7 +15,7 @@
   ],
   "input_port_groups": [
     { "id_prefix": "audio-", "name": "Audio", "contract_type": "raw_av", "count": 63,
-      "count_setting": "audio_channels", "default_count": 2 }
+      "count_setting": "audio_channels", "default_count": 2, "collapsible": true }
   ],
   "requirements": { "gstreamer_factories": [], "capabilities": [] }
 }

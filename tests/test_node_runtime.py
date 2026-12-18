@@ -177,6 +177,7 @@ class AudioMuxTests(unittest.IsolatedAsyncioTestCase):
                   "settings": {}, "connections": {}, "secret_refs": {}}
         modules.validate_config(config)
         self.assertEqual(list(configured_ports(module, config)), ["video", "out", "audio-01", "audio-02"])
+        self.assertEqual(configured_ports(module, config)["audio-01"]["collapse_group"]["name"], "Audio")
         self.assertEqual([item["path"].rsplit("/", 1)[-1] for item in modules.validate_graph({NODE_ID: config})],
                          ["video", "audio-01", "audio-02"])
         config["settings"]["audio_channels"] = 0

@@ -337,8 +337,10 @@ export function initializeGraph({ request, role, notify }) {
 
   /** Keep connected edges attached to the group when its handles are collapsed. */
   function edgeAnchor(card, key) {
+    const handle = card?.anchors.get(key);
+    if (!handle || handle.classList.contains("is-unresolved")) return null;
     const group = card?.portGroups.get(key);
-    return group && !group.details.open ? group.anchor : card?.anchors.get(key);
+    return group && !group.details.open ? group.anchor : handle;
   }
 
   /** Size the scroll surface and draw links between measured port positions. */
@@ -359,8 +361,8 @@ export function initializeGraph({ request, role, notify }) {
     for (const config of nodes.values()) {
       for (const [targetId, link] of Object.entries(config.connections)) {
         const output = edgeAnchor(cards.get(link.source_node_id), `output:${link.source_port_id}`);
-        const input = cards.get(config.id)?.anchors.get(`input:${targetId}`);
-        if (!output || !input || input.classList.contains("is-unresolved")) continue;
+        const input = edgeAnchor(cards.get(config.id), `input:${targetId}`);
+        if (!output || !input) continue;
         paths.append(selectableEdge(portPoint(output, bounds), portPoint(input, bounds), config, targetId, link));
       }
     }
@@ -433,28 +435,29 @@ export function initializeGraph({ request, role, notify }) {
     }
   }
 
-  /** Add a collapsible output group with a shared anchor for its hidden handles. */
-  function appendPortGroup(card, { id, name }) {
-    const details = element("details", "", "graph-output-group");
-    const summary = element("summary", name, "graph-output-group-summary");
-    const anchor = element("span", "", "graph-output-group-anchor");
+  /** Add a collapsible port group with a shared anchor on the side of its handles. */
+  function appendPortGroup(card, key, name, direction) {
+    const details = element("details", "", "graph-port-group");
+    details.dataset.direction = direction;
+    const summary = element("summary", name, "graph-port-group-summary");
+    const anchor = element("span", "", "graph-port-group-anchor");
     anchor.setAttribute("aria-hidden", "true");
     summary.append(anchor);
     details.append(summary);
-    details.open = card.portGroupStates.get(id) ?? true;
+    details.open = card.portGroupStates.get(key) ?? true;
     /** Retain the current view when the card is rebuilt and redraw its linked edges. */
     details.addEventListener("toggle", () => {
       if (!details.isConnected) return;
-      card.portGroupStates.set(id, details.open);
+      card.portGroupStates.set(key, details.open);
       queueEdges();
     });
     card.portList.append(details);
-    return { id, details, anchor };
+    return { key, details, anchor };
   }
 
   /** Preserve each group's view when status or configuration rebuilds the handles. */
   function rememberPortGroups(card) {
-    for (const { id, details } of card.portGroups.values()) card.portGroupStates.set(id, details.open);
+    for (const { key, details } of card.portGroups.values()) card.portGroupStates.set(key, details.open);
   }
 
   /** Rebuild route handles while leaving the module body and any stream in place. */
@@ -471,10 +474,11 @@ export function initializeGraph({ request, role, notify }) {
         appendPort(card, config, port);
         continue;
       }
-      const { id } = port.collapse_group;
-      if (!groups.has(id)) groups.set(id, appendPortGroup(card, port.collapse_group));
-      const group = groups.get(id);
-      card.portGroups.set(`output:${port.id}`, group);
+      const { id, name } = port.collapse_group;
+      const key = `${port.direction}:${id}`;
+      if (!groups.has(key)) groups.set(key, appendPortGroup(card, key, name, port.direction));
+      const group = groups.get(key);
+      card.portGroups.set(`${port.direction}:${port.id}`, group);
       appendPort(card, config, port, group.details);
     }
     for (const id of Object.keys(config.connections)) {
