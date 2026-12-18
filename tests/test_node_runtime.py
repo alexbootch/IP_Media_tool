@@ -3,7 +3,7 @@
 import ast
 import asyncio
 import copy
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from importlib import import_module
 import json
 from pathlib import Path
@@ -1194,14 +1194,16 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         worker.reset.assert_awaited_once_with("video_format_changed")
 
     async def test_ndi_switches_clock_only_after_a_sustained_timestamp_stall(self):
-        """Mark an isolated rewind and reopen both branches for a sustained stall."""
+        """Mark a rewind on every mono channel and reopen both branches for a sustained stall."""
         worker = load_worker(ROOT, "ndi-input")(self.context)
         caps = Mock()
         caps.is_equal.return_value = True
         worker.caps, worker.pending_caps = {"audio": caps}, {}
         worker.generation, worker.audio_active = Mock(), True
         worker.generation.write.return_value = True
-        worker.Gst = SimpleNamespace(BufferFlags=SimpleNamespace(GAP=1))
+        worker.audio_endpoints = ("audio-01", "audio-02")
+        worker.markers = None
+        worker.Gst = SimpleNamespace(BufferFlags=SimpleNamespace(GAP=1), MapFlags=SimpleNamespace(READ=1))
         worker.last_sample, worker.last_timing = {"audio": 0.9}, {"audio": (100, 10)}
         worker.metrics = {"timestamp_drops": 0, "audio_buffers": 0}
         worker.rewind_since, worker.discontinuous = {}, set()
@@ -1209,16 +1211,21 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         worker.reset = AsyncMock()
         sample = Mock()
         sample.get_buffer.return_value.has_flags.return_value = False
+        sample.get_buffer.return_value.map.return_value = nullcontext(SimpleNamespace(data=struct.pack("<2f", 0.25, -0.5)))
         sample.get_caps.return_value = caps
         with patch(f"{type(worker).__module__}.from_gst_buffer",
-                   side_effect=[MediaFrame(b"pcm", 95, 10), MediaFrame(b"pcm", 110, 10)]):
+                   side_effect=[MediaFrame(b"", 95, 10), MediaFrame(b"", 110, 10)]):
             await worker.ingest("audio", sample, 1.0)
             worker.generation.write.assert_not_called()
             await worker.ingest("audio", sample, 1.1)
         worker.reset.assert_not_awaited()
         self.assertEqual(worker.metrics["timestamp_drops"], 1)
         self.assertNotIn("audio", worker.discontinuous)
-        worker.generation.write.assert_called_once_with("audio", MediaFrame(b"pcm", 110, 10, flags=DISCONT))
+        self.assertEqual(worker.generation.write.call_args_list, [
+            call("audio-01", MediaFrame(struct.pack("<f", 0.25), 110, 10, flags=DISCONT)),
+            call("audio-02", MediaFrame(struct.pack("<f", -0.5), 110, 10, flags=DISCONT)),
+        ])
+        self.assertEqual(worker.metrics["audio_buffers"], 1)
         self.assertEqual(worker.timestamp_mode, "auto")
         with patch(f"{type(worker).__module__}.from_gst_buffer", return_value=MediaFrame(b"pcm", 110, 10)):
             await worker.ingest("audio", sample, 2.0)

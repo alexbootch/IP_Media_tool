@@ -18,7 +18,7 @@
     { "id": "out", "name": "Відео й аудіо", "direction": "output", "contract_type": "raw_av", "required": true }
   ],
   "requirements": {
-    "gstreamer_factories": ["ndisrc", "ndisrcdemux", "audioconvert", "capsfilter", "appsink"],
+    "gstreamer_factories": ["ndisrc", "ndisrcdemux", "audioconvert", "audioresample", "capsfilter", "appsink"],
     "capabilities": []
   }
 }
