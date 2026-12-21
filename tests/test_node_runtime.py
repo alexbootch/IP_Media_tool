@@ -17,6 +17,7 @@ import unittest
 from unittest.mock import AsyncMock, Mock, call, patch
 
 from converter.config.modules import ModuleRegistry, configured_ports, live_input_ports
+from converter.config.store import NodeConfigStore
 from converter.config.validation import ConfigError, SchemaRegistry
 from converter.control.preview import PreviewPool
 from converter.node_sdk.capture_wakeup import CaptureWakeup
@@ -424,6 +425,35 @@ class MemoryStore:
         if node_id != NODE_ID:
             raise AssertionError("Unexpected fixture node")
         return node_config()
+
+
+class NodeDeletionTests(unittest.TestCase):
+    def test_delete_prunes_consumer_routes_and_rejects_reconnecting_deleted_source(self):
+        """Preserve unrelated inputs and record backups for every rewritten config."""
+        modules = ModuleRegistry(ROOT / "plugins", SchemaRegistry(ROOT / "schemas" / "v1"))
+        modules.scan()
+        consumer_id = INSTANCE_ID
+        other_id = "10000000-0000-4000-8000-000000000003"
+        dependent = {"source_node_id": NODE_ID, "source_port_id": "audio-01"}
+        unrelated = {"source_node_id": other_id, "source_port_id": "out"}
+        consumer = {**node_config(), "id": consumer_id, "type": "audio-mux", "revision": 4,
+                    "connections": {"video": unrelated, "audio-01": dependent, "audio-02": dependent}}
+        with TemporaryDirectory() as root:
+            store = NodeConfigStore(root, modules)
+            store.initialize()
+            for config in (node_config(), consumer, {**node_config(), "id": other_id}):
+                store._atomic_write(store.directory, f"{config['id']}.json", config)
+            self.assertEqual(store.delete(NODE_ID, 1), {"deleted": NODE_ID, "consumers": (consumer_id,)})
+            updated = store.get(consumer_id)
+            self.assertEqual(updated["connections"], {"video": unrelated})
+            self.assertEqual(updated["revision"], 5)
+            self.assertEqual(store.get(other_id)["revision"], 1)
+            backup = (store.backups / f"{consumer_id}.json").read_text(encoding="utf-8")
+            self.assertEqual(json.loads(backup), consumer)
+            self.assertFalse((store.directory / f"{NODE_ID}.json").exists())
+            with self.assertRaises(ConfigError) as error:
+                store.save({**updated, "revision": 6, "connections": consumer["connections"]}, 5)
+            self.assertEqual(error.exception.code, "invalid_connection")
 
 
 class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):

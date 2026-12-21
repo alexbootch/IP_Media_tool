@@ -115,6 +115,12 @@ class NodeConfigStore:
             if config["revision"] != expected_revision + 1:
                 raise ConfigError("revision_conflict", "New config revision must equal expected_revision + 1.", 409)
             configs, isolated = self._scan()
+            for port, connection in config["connections"].items():
+                source_id = connection["source_node_id"]
+                if (source_id not in configs and (self.backups / f"{source_id}.json").exists()
+                        and not (self.directory / f"{source_id}.json").exists()
+                        and (current is None or current["connections"].get(port) != connection)):
+                    raise ConfigError("invalid_connection", "Джерело видалено. Онови граф і вибери іншу ноду.", 409)
             configs[node_id] = config
             graph_issues = self.modules.validate_graph(configs)
             blocking = [entry for entry in graph_issues if entry["severity"] == "error"]
@@ -126,7 +132,7 @@ class NodeConfigStore:
             return {"node": config, "diagnostics": isolated + graph_issues, "restart_required": current is not None and any(current[key] != config[key] for key in ("settings", "settings_version", "connections", "secret_refs"))}
 
     def delete(self, node_id, expected_revision):
-        """Back up and delete one exact revision; consumer references remain intact."""
+        """Remove incoming references from consumers before unlinking the source config."""
         canonical_id(node_id)
         if type(expected_revision) is not int or expected_revision < 1:
             raise ConfigError("revision_conflict", "An explicit current revision is required.", 409)
@@ -139,12 +145,34 @@ class NodeConfigStore:
             self.modules.schemas.validate("node-config", current)
             if current["id"] != node_id or current["revision"] != expected_revision:
                 raise ConfigError("revision_conflict", "Config revision changed; reload before deleting.", 409)
+            configs, _ = self._scan()
+            updates = {}
+            for consumer_id, config in configs.items():
+                if consumer_id == node_id:
+                    continue
+                connections = {port: link for port, link in config["connections"].items() if link["source_node_id"] != node_id}
+                if connections != config["connections"]:
+                    updated = {**config, "connections": connections, "revision": config["revision"] + 1}
+                    self.modules.schemas.validate("node-config", updated)
+                    updates[consumer_id] = updated
             self._atomic_write(self.backups, path.name, current)
+            for consumer_id in updates:
+                self._atomic_write(self.backups, f"{consumer_id}.json", configs[consumer_id])
+            attempted = []
             try:
+                for consumer_id, updated in updates.items():
+                    attempted.append(consumer_id)
+                    self._atomic_write(self.directory, f"{consumer_id}.json", updated)
                 path.unlink()
+            except (ConfigError, OSError):
+                for consumer_id in reversed(attempted):
+                    self._atomic_write(self.directory, f"{consumer_id}.json", configs[consumer_id])
+                raise ConfigError("storage_uncertain", "Delete was interrupted; reload the configuration inventory.", 503) from None
+            try:
                 self._fsync_directory(self.directory)
             except OSError:
                 raise ConfigError("storage_uncertain", "Delete durability is uncertain; reload the configuration inventory.", 503) from None
+            return {"deleted": node_id, "consumers": tuple(updates)}
 
     @staticmethod
     def _fsync_directory(directory):

@@ -84,6 +84,7 @@ class WorkerEntry:
     launch_stage: str = "config"
     media_pending: dict = field(default_factory=dict)
     route_revisions: dict = field(default_factory=dict)
+    removed_inputs: set = field(default_factory=set)
     media_changed: object = None
     contract_revisions: dict = field(default_factory=dict)
     retired_reference_ports: set = field(default_factory=set)
@@ -100,6 +101,7 @@ class Supervisor:
         self.decklink_assignments = {}
         self.decklink_lock = asyncio.Lock()
         self.control_locks = {}
+        self.config_writes = asyncio.Lock()
         self.launch_tasks = {}
         self.closing = False
         self.media_root = Path(media_root) if media_root is not None else None
@@ -371,7 +373,11 @@ class Supervisor:
                 self._log(entry, "worker.start_requested")
                 try:
                     await asyncio.wait_for(self._preflight(entry), 75)
-                    self.entries[node_id] = entry
+                    async with self.config_writes:
+                        current = await asyncio.to_thread(self.nodes.get, node_id)
+                        if current["revision"] != config["revision"]:
+                            raise ConfigError("revision_conflict", "Config changed while starting; reload the graph.", 409)
+                        self.entries[node_id] = entry
                     await self._spawn(entry)
                 except BaseException as error:
                     entry.desired_running = False
@@ -414,10 +420,8 @@ class Supervisor:
                     event_code = "node.config_updated" if arguments["expected_revision"] else "node.config_created"
                     self._log(WorkerEntry(config=result["node"]), event_code)
                     return result
-                await self._store_write(self.nodes.delete, node_id, arguments["expected_revision"])
-                self.events.pop(node_id, None)
-                if self.node_logs is not None:
-                    self.node_logs.paths.pop(node_id, None)
+                await self._store_write(self.nodes.delete, node_id, arguments["expected_revision"],
+                                        after_commit=self._apply_deleted_source)
                 return {"deleted": node_id}
             raise ConfigError("invalid_message", "Unsupported runtime operation.")
 
@@ -455,18 +459,38 @@ class Supervisor:
 
         return await self._store_write(self.nodes.save, config, revision, after_commit=apply)
 
+    def _apply_deleted_source(self, result):
+        """Remove saved links from applied routing without restarting running consumers."""
+        node_id = result["deleted"]
+        self.events.pop(node_id, None)
+        if self.node_logs is not None:
+            self.node_logs.paths.pop(node_id, None)
+        for consumer_id in result["consumers"]:
+            entry = self.entries.get(consumer_id)
+            if entry is None:
+                continue
+            connections = entry.config["connections"].copy()
+            for local, source in entry.config["connections"].items():
+                if source["source_node_id"] == node_id:
+                    del connections[local]
+                    entry.removed_inputs.add(local)
+                    if local in entry.media_pending:
+                        entry.media_pending[local] = None
+            entry.config = {**entry.config, "connections": connections}
+
     async def _store_write(self, method, *arguments, after_commit=None):
         """Keep the node lock until a disk transaction ends, even after RPC cancellation."""
         async def commit():
             """Keep the usage cache consistent even if a caller disconnects during the write."""
-            result = await asyncio.to_thread(method, *arguments)
-            if result is None:
-                self.decklink_assignments.pop(arguments[0], None)
-            else:
-                self._index_decklink_settings(result["node"])
-            if after_commit is not None:
-                after_commit(result)
-            return result
+            async with self.config_writes:
+                result = await asyncio.to_thread(method, *arguments)
+                if "deleted" in result:
+                    self.decklink_assignments.pop(result["deleted"], None)
+                else:
+                    self._index_decklink_settings(result["node"])
+                if after_commit is not None:
+                    after_commit(result)
+                return result
 
         transaction = asyncio.create_task(commit())
         try:
@@ -644,6 +668,7 @@ class Supervisor:
         entry.failure_reason = None
         entry.media_pending.clear()
         entry.route_revisions.clear()
+        entry.removed_inputs.clear()
         entry.media_changed = asyncio.Event()
         entry.contract_revisions.clear()
         entry.retired_reference_ports.clear()
@@ -734,6 +759,8 @@ class Supervisor:
             if local not in inputs:
                 connection = entry.config["connections"].get(local)
                 if connection is None:
+                    if local in entry.removed_inputs:
+                        raise GenerationRetired
                     raise ConfigError("transport_error", "SHM reference requires a connected input port.")
                 source = (connection["source_node_id"], connection["source_port_id"])
                 upstream = self.contracts.get(source)
@@ -966,7 +993,11 @@ class Supervisor:
                 if not same_worker_config(entry.config, current):
                     raise ConfigError("invalid_config", "Config changed during worker recovery.")
                 await asyncio.wait_for(self._preflight(entry), 75)
-                entry.config = current
+                async with self.config_writes:
+                    latest = await asyncio.to_thread(self.nodes.get, entry.config["id"])
+                    if not same_worker_config(current, latest):
+                        raise ConfigError("invalid_config", "Config changed during worker recovery.")
+                    entry.config = latest
                 await self._spawn(entry)
             except asyncio.CancelledError:
                 self._release(entry)
