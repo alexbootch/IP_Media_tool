@@ -20,7 +20,20 @@
         "type": "object", "additionalProperties": false, "required": ["local_port_id", "contract"],
         "properties": {
           "local_port_id": { "$ref": "common.schema.json#/$defs/identifier" },
-          "contract": { "anyOf": [{ "type": "null" }, { "$ref": "media-contract.schema.json" }] }
+          "contract": { "anyOf": [{ "type": "null" }, { "$ref": "media-contract.schema.json" }] },
+          "route": {
+            "type": "object", "additionalProperties": false, "required": ["revision", "source"],
+            "properties": {
+              "revision": { "$ref": "common.schema.json#/$defs/revision" },
+              "source": { "anyOf": [{ "type": "null" }, {
+                "type": "object", "additionalProperties": false, "required": ["source_node_id", "source_port_id"],
+                "properties": {
+                  "source_node_id": { "$ref": "common.schema.json#/$defs/uuid" },
+                  "source_port_id": { "$ref": "common.schema.json#/$defs/identifier" }
+                }
+              }] }
+            }
+          }
         }
       } } }
     },

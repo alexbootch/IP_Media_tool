@@ -14,7 +14,7 @@ import socket
 import traceback
 from types import MappingProxyType
 
-from converter.config.modules import ModuleRegistry, configured_ports
+from converter.config.modules import ModuleRegistry, configured_ports, live_input_ports
 from converter.config.validation import ConfigError, SchemaRegistry, canonical_id
 from converter.node_sdk.media import GenerationRetired
 from converter.node_sdk.worker import NodeWorker, WorkerContext, WorkerDiagnostic
@@ -55,11 +55,15 @@ async def commands(reader, worker, context, subscriptions, changed):
         if message["kind"] == "media_subscription":
             payload = message["payload"]
             local = payload["local_port_id"]
-            connection = context.config["connections"].get(local)
+            route = payload.get("route")
+            if route is not None and local not in context.live_inputs:
+                raise ConfigError("invalid_config", "Input does not allow live routing.")
+            connection = route["source"] if route is not None else context.config["connections"].get(local)
             contract = payload["contract"]
-            if connection is None or (contract is not None and any(contract[key] != connection[key] for key in ("source_node_id", "source_port_id"))):
+            if (connection is None and (route is None or contract is not None)) or (
+                    contract is not None and any(contract[key] != connection[key] for key in ("source_node_id", "source_port_id"))):
                 raise ConfigError("invalid_config", "Contract does not match the input connection.")
-            subscriptions[local] = contract
+            subscriptions[local] = (route["revision"] if route else 0, contract)
             changed.set()
             continue
         if message["kind"] != "command":
@@ -90,21 +94,23 @@ async def deliver_contracts(startup, worker, subscriptions, changed):
         changed.clear()
         while subscriptions:
             local = next(iter(subscriptions))
-            contract = subscriptions.pop(local)
-            previous = applied.get(local)
-            if contract is not None and previous is not None and contract["instance_id"] == previous["instance_id"] and contract["contract_revision"] <= previous["contract_revision"]:
-                continue
-            if local in applied and contract is None and previous is None:
-                continue
+            revision, contract = subscriptions.pop(local)
+            old_revision, previous = applied.get(local, (None, None))
+            if revision == old_revision:
+                if contract is None and previous is None:
+                    continue
+                if (contract is not None and previous is not None and contract["instance_id"] == previous["instance_id"]
+                        and contract["contract_revision"] <= previous["contract_revision"]):
+                    continue
             try:
                 await asyncio.wait_for(worker.on_contract(local, contract), 5)
-                applied[local] = contract
+                applied[local] = (revision, contract)
             except GenerationRetired:
                 if contract is None:
                     raise
                 # An intermediate generation can retire before the reader opens it.
                 await asyncio.wait_for(worker.on_contract(local, None), 5)
-                applied[local] = None
+                applied[local] = (revision, None)
 
 
 def load_worker(root, node_type):
@@ -172,6 +178,7 @@ async def run(descriptor):
         context.media_root = Path(bootstrap["media_root"])
         module = modules.get(context.config["type"])
         context.ports = tuple(configured_ports(module, context.config).values())
+        context.live_inputs = live_input_ports(module, context.config)
         context.worker_sockets = MappingProxyType(module["manifest"]["worker"].get("sockets", {}))
         loop = asyncio.get_running_loop()
         loop.add_signal_handler(signal.SIGTERM, context.cancelled.set)

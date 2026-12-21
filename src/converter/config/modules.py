@@ -14,7 +14,10 @@ def expand_port_groups(groups, direction):
             port = {"id": f"{group['id_prefix']}{index:02d}", "name": f"{group['name']} {index}",
                     "direction": direction, "contract_type": group["contract_type"], "required": direction == "input"}
             if direction == "input":
-                port.update(index=index, count_setting=group["count_setting"], default_count=group["default_count"])
+                port.update(index=index, count_setting=group["count_setting"], default_count=group["default_count"],
+                            required=group.get("required", True))
+                if "hot_setting" in group:
+                    port["hot_setting"] = group["hot_setting"]
             if group.get("collapsible"):
                 port["collapse_group"] = {"id": group["id_prefix"], "name": group["name"]}
             ports.append(port)
@@ -32,6 +35,12 @@ def configured_ports(module, config):
         if type(count) is int and port["index"] <= count:
             ports[port["id"]] = port
     return ports
+
+
+def live_input_ports(module, config):
+    """Select the declared inputs whose connections this instance can replace while running."""
+    return {port["id"] for port in configured_ports(module, config).values()
+            if "hot_setting" in port and port["index"] in config["settings"].get(port["hot_setting"], ())}
 
 
 class ModuleRegistry:
@@ -144,6 +153,10 @@ class ModuleRegistry:
             count = config["settings"].get(group["count_setting"], group["default_count"])
             if type(count) is not int or not 0 <= count <= group["count"]:
                 raise ConfigError("invalid_config", "Input group size exceeds its declared range.")
+            if "hot_setting" in group:
+                indices = config["settings"].get(group["hot_setting"], [])
+                if not isinstance(indices, list) or any(type(index) is not int or not 1 <= index <= count for index in indices):
+                    raise ConfigError("invalid_config", "Номери входів для гарячого перемикання виходять за налаштований діапазон.")
         ports = configured_ports(module, config)
         for port_id in config["connections"]:
             if module["ports"].get(port_id, {}).get("direction") != "input":

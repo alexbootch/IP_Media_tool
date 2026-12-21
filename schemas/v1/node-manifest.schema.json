@@ -85,6 +85,8 @@
           "count": { "type": "integer", "minimum": 1, "maximum": 64 },
           "count_setting": { "$ref": "common.schema.json#/$defs/identifier" },
           "default_count": { "type": "integer", "minimum": 0, "maximum": 64 },
+          "required": { "type": "boolean", "default": true },
+          "hot_setting": { "$ref": "common.schema.json#/$defs/identifier" },
           "collapsible": { "type": "boolean" }
         }
       }

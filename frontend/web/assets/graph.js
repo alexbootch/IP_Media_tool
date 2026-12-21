@@ -140,6 +140,16 @@ export function initializeGraph({ request, role, notify }) {
       !worker?.process_alive && !worker?.restart_pending && !["starting", "stopping"].includes(worker?.state);
   }
 
+  /** Allow edits to declared live inputs while keeping the rest of the running config locked. */
+  function connectionEditable(config, portId) {
+    if (editable(config)) return true;
+    const worker = workers.get(config.id);
+    const port = findPort(config, portId, "input");
+    return Boolean(canEdit && runtimeReady && !graphBusy && !commands.has(config.id) && worker?.process_alive &&
+      !worker.restart_pending && ["running", "waiting_source", "waiting_signal"].includes(worker.state) &&
+      port?.hot_setting && config.settings[port.hot_setting]?.includes(port.index));
+  }
+
   /** A canvas move is independent of the worker's current state. */
   function movable(config) {
     return canEdit && runtimeReady && !graphBusy && nodes.get(config.id) === config;
@@ -217,10 +227,10 @@ export function initializeGraph({ request, role, notify }) {
       card.controls?.updateStatus?.(runtimeReady && state === "running" ? worker : null);
       for (const port of card.ports) {
         const source = selection && findPort(nodes.get(selection.id), selection.portId, "output");
-        const possible = Boolean(port.contractType && editable(config) && source && selection.id !== id && source.contract_type === port.contractType);
+        const possible = Boolean(port.contractType && source && selection.id !== id && source.contract_type === port.contractType && connectionEditable(config, port.id));
         port.button.disabled = !canEdit || !runtimeReady || graphBusy || Boolean(drag) || !port.contractType || (port.direction === "input" && !possible);
         port.button.classList.toggle("is-target", port.direction === "input" && possible);
-        if (port.disconnect) port.disconnect.disabled = !editable(config) || Boolean(drag || bankDrag || wire);
+        if (port.disconnect) port.disconnect.disabled = !connectionEditable(config, port.id) || Boolean(drag || bankDrag || wire);
         if (port.direction === "output") port.button.setAttribute("aria-pressed", String(selection?.id === id && selection.portId === port.id));
       }
     }
@@ -833,7 +843,7 @@ export function initializeGraph({ request, role, notify }) {
       return;
     }
     const source = selection && findPort(nodes.get(selection.id), selection.portId, "output");
-    if (!source || selection.id === config.id || source.contract_type !== port.contract_type || !editable(config)) return;
+    if (!source || selection.id === config.id || source.contract_type !== port.contract_type || !connectionEditable(config, port.id)) return;
     const connections = { ...config.connections, [port.id]: { source_node_id: selection.id, source_port_id: selection.portId } };
     try { await saveConfig({ ...config, connections }, config); }
     catch (failure) { report(failure); }
@@ -841,7 +851,7 @@ export function initializeGraph({ request, role, notify }) {
 
   /** Remove the whole media contract from the consumer's configuration. */
   async function disconnectPort(config, portId) {
-    if (!editable(config) || !config.connections[portId]) return;
+    if (!connectionEditable(config, portId) || !config.connections[portId]) return;
     const connections = { ...config.connections };
     delete connections[portId];
     try {
@@ -1311,7 +1321,7 @@ export function initializeGraph({ request, role, notify }) {
     if (!matchesEdge(nodeId, portId, config?.connections[portId])) return;
     event.preventDefault();
     if (graphBusy || event.repeat) return;
-    if (!editable(config)) {
+    if (!connectionEditable(config, portId)) {
       notify("Зупини ноду-споживача перед видаленням з’єднання.", true);
       return;
     }

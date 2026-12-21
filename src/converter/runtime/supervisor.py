@@ -16,6 +16,7 @@ import tempfile
 import time
 from uuid import uuid4
 
+from converter.config.modules import live_input_ports
 from converter.config.validation import ConfigError, canonical_id, decode_json
 from converter.hardware.resource_usage import GPU_INTERVAL, HOST_INTERVAL, process_counters, process_gpu_usage
 from converter.node_sdk.worker import TRANSITIONS, utc_now
@@ -82,6 +83,7 @@ class WorkerEntry:
     failure_reason: str | None = None
     launch_stage: str = "config"
     media_pending: dict = field(default_factory=dict)
+    route_revisions: dict = field(default_factory=dict)
     media_changed: object = None
     contract_revisions: dict = field(default_factory=dict)
     retired_reference_ports: set = field(default_factory=set)
@@ -404,6 +406,8 @@ class Supervisor:
                 canonical_id(node_id)
                 entry = self.entries.get(node_id)
                 if entry is not None and (entry.desired_running or entry.process is not None or (entry.restart_task is not None and not entry.restart_task.done())):
+                    if operation == "save_config" and entry.desired_running and entry.process is not None and entry.process.returncode is None:
+                        return await self._save_live_connections(entry, config, arguments["expected_revision"])
                     raise ConfigError("resource_busy", "Stop this node before editing or deleting its config.", 409)
                 if operation == "save_config":
                     result = await self._store_write(self.nodes.save, config, arguments["expected_revision"])
@@ -417,7 +421,41 @@ class Supervisor:
                 return {"deleted": node_id}
             raise ConfigError("invalid_message", "Unsupported runtime operation.")
 
-    async def _store_write(self, method, *arguments):
+    async def _save_live_connections(self, entry, config, revision):
+        """Commit only declared live connection edits and deliver them in the same node transaction."""
+        module = self.modules.get(entry.config["type"])
+        allowed = live_input_ports(module, entry.config)
+        if not allowed:
+            raise ConfigError("resource_busy", "Stop this node before editing its config.", 409)
+        self.modules.validate_config(config)
+        current = await asyncio.to_thread(self.nodes.get, entry.config["id"])
+        if type(revision) is not int or current["revision"] != revision:
+            raise ConfigError("revision_conflict", "Reload the config before editing its connections.", 409)
+        if any(current.get(key) != config.get(key) for key in current.keys() | config.keys()
+               if key not in {"connections", "revision"}):
+            raise ConfigError("resource_busy", "Only live input connections can be edited while this node is running.", 409)
+        if not same_worker_config(entry.config, current):
+            raise ConfigError("revision_conflict", "The running node does not match its saved config.", 409)
+        previous, proposed = current["connections"], config["connections"]
+        changed = {key for key in previous.keys() | proposed.keys() if previous.get(key) != proposed.get(key)}
+        if not changed <= allowed:
+            raise ConfigError("resource_busy", "Stop this node before changing this connection.", 409)
+
+        def apply(result):
+            """Use the saved connections for routing while retaining the worker's bootstrap revision."""
+            saved = result["node"]
+            entry.config = {**entry.config, "connections": saved["connections"]}
+            for local in sorted(changed):
+                entry.route_revisions[local] = saved["revision"]
+                source = saved["connections"].get(local)
+                contract = self.contracts.get((source["source_node_id"], source["source_port_id"])) if source else None
+                self._queue_media(entry, local, contract)
+            result["restart_required"] = False
+            self._log(WorkerEntry(config=saved), "node.config_updated")
+
+        return await self._store_write(self.nodes.save, config, revision, after_commit=apply)
+
+    async def _store_write(self, method, *arguments, after_commit=None):
         """Keep the node lock until a disk transaction ends, even after RPC cancellation."""
         async def commit():
             """Keep the usage cache consistent even if a caller disconnects during the write."""
@@ -426,6 +464,8 @@ class Supervisor:
                 self.decklink_assignments.pop(arguments[0], None)
             else:
                 self._index_decklink_settings(result["node"])
+            if after_commit is not None:
+                after_commit(result)
             return result
 
         transaction = asyncio.create_task(commit())
@@ -603,6 +643,7 @@ class Supervisor:
         entry.worker_counters.clear()
         entry.failure_reason = None
         entry.media_pending.clear()
+        entry.route_revisions.clear()
         entry.media_changed = asyncio.Event()
         entry.contract_revisions.clear()
         entry.retired_reference_ports.clear()
@@ -686,7 +727,9 @@ class Supervisor:
         streams = endpoint_streams(contract)
         inputs = {}
         for endpoint in contract["endpoints"]:
-            reference = endpoint["reference"]
+            reference = endpoint.get("reference")
+            if reference is None:
+                continue
             local = reference["input_port_id"]
             if local not in inputs:
                 connection = entry.config["connections"].get(local)
@@ -729,7 +772,10 @@ class Supervisor:
             while entry.media_pending:
                 local = next(iter(entry.media_pending))
                 contract = entry.media_pending.pop(local)
-                message = envelope(entry.config["id"], entry.instance_id, "media_subscription", {"local_port_id": local, "contract": contract})
+                payload = {"local_port_id": local, "contract": contract}
+                if local in entry.route_revisions:
+                    payload["route"] = {"revision": entry.route_revisions[local], "source": entry.config["connections"].get(local)}
+                message = envelope(entry.config["id"], entry.instance_id, "media_subscription", payload)
                 await write_frame(entry.writer, message)
 
     async def _media_event(self, entry, message):
@@ -751,7 +797,7 @@ class Supervisor:
             if previous is not None and previous["transport_generation"] == payload["transport_generation"]:
                 raise ConfigError("transport_error", "Media replacement requires a new generation.")
             references = any("reference" in endpoint for endpoint in payload["endpoints"])
-            validate_contract(self.modules.schemas, self.media_root, payload, inspect_rings=not references)
+            validate_contract(self.modules.schemas, self.media_root, payload, inspect_rings=True)
             # Allow enough space for the subscriber wrapper as well as the publisher frame.
             if len(encode_frame(payload)) > 60 * 1024:
                 raise ConfigError("transport_error", "Media contract exceeds its IPC budget.")

@@ -16,11 +16,11 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, call, patch
 
-from converter.config.modules import ModuleRegistry, configured_ports
+from converter.config.modules import ModuleRegistry, configured_ports, live_input_ports
 from converter.config.validation import ConfigError, SchemaRegistry
 from converter.control.preview import PreviewPool
 from converter.node_sdk.capture_wakeup import CaptureWakeup
-from converter.node_sdk.gst_shm import BorrowedVideo, gst, to_gst_buffer, video_slot_wrapper
+from converter.node_sdk.gst_shm import BorrowedVideo, describe_caps, gst, to_gst_buffer, video_slot_wrapper
 from converter.node_sdk.media import validate_contract
 from converter.node_sdk.runner import load_worker
 from converter.node_sdk.shm import (
@@ -167,8 +167,8 @@ class AudioDemuxTests(unittest.IsolatedAsyncioTestCase):
 
 
 class AudioMuxTests(unittest.IsolatedAsyncioTestCase):
-    def test_only_enabled_audio_inputs_are_required_and_can_be_connected(self):
-        """Use the same configured handles for graph readiness and config validation."""
+    def test_video_is_required_and_enabled_audio_inputs_are_optional(self):
+        """Allow empty audio handles while still rejecting connections to disabled handles."""
         modules = ModuleRegistry(ROOT / "plugins", SchemaRegistry(ROOT / "schemas" / "v1"))
         modules.scan()
         module = modules.get("audio-mux")
@@ -179,54 +179,97 @@ class AudioMuxTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(list(configured_ports(module, config)), ["video", "out", "audio-01", "audio-02"])
         self.assertEqual(configured_ports(module, config)["audio-01"]["collapse_group"]["name"], "Audio")
         self.assertEqual([item["path"].rsplit("/", 1)[-1] for item in modules.validate_graph({NODE_ID: config})],
-                         ["video", "audio-01", "audio-02"])
+                         ["video"])
+        config["settings"]["active_channels"] = [2]
+        modules.validate_config(config)
+        self.assertEqual(live_input_ports(module, config), {"audio-02"})
         config["settings"]["audio_channels"] = 0
+        with self.assertRaises(ConfigError):
+            modules.validate_config(config)
+        config["settings"]["active_channels"] = []
         self.assertEqual(list(configured_ports(module, config)), ["video", "out"])
         config["connections"]["audio-01"] = {"source_node_id": INSTANCE_ID, "source_port_id": "audio-02"}
         with self.assertRaises(ConfigError) as error:
             modules.validate_config(config)
         self.assertEqual(error.exception.code, "invalid_connection")
 
-    async def test_waits_for_matching_clock_and_uses_slot_order_without_reading_media(self):
-        """Combine arrivals in slot order, then retire the output on input loss or clock mismatch."""
+    async def test_active_switch_preserves_generation_and_passive_slots(self):
+        """Preserve holes and retire only an active input reader when its source changes."""
+        audio = node_module("audio-mux", "audio")
+        worker_type = load_worker(ROOT, "audio-mux")
         context = Mock(ports=[{"id": f"audio-{index:02d}", "direction": "input", "name": f"Audio {index}"}
-                              for index in (1, 2)])
+                              for index in (1, 2, 3, 4)], live_inputs={"audio-03"})
         context.set_state = AsyncMock()
-        context.publish_status = AsyncMock()
-        context.status_snapshot.return_value = {}
-        first = SimpleNamespace(publish=AsyncMock(), close=AsyncMock())
-        second = SimpleNamespace(publish=AsyncMock(), close=AsyncMock())
-        context.create_shm_reference_generation.side_effect = [first, second]
+        output = Mock(publish=AsyncMock(), close=AsyncMock(), rings={"audio-02": None, "audio-03": None})
+        context.create_shm_reference_generation.return_value = output
         video = {"video": {"endpoint_id": "picture"}, "timing": {"clock_domain_id": "first"}}
-        left = {"audio": [{"endpoint_id": "left", "channels": 1}], "timing": video["timing"]}
-        right = {"audio": [{"endpoint_id": "right", "channels": 1}], "timing": video["timing"]}
-        different = {**right, "timing": {"clock_domain_id": "second"}}
-        worker = load_worker(ROOT, "audio-mux")(context)
+        first = {"audio": [audio.audio_description("first")], "timing": video["timing"]}
+        fourth = {"audio": [audio.audio_description("fourth")], "timing": video["timing"]}
+        translated = {"audio": [audio.audio_description("translated")], "timing": {"clock_domain_id": "second"}}
+        worker = worker_type(context)
+        worker.open_video_clock = Mock()
         await worker.start()
-        await worker.on_contract("audio-02", left)
+        self.addAsyncCleanup(worker.stop)
+        await worker.on_contract("audio-01", first)
+        await worker.on_contract("audio-04", fourth)
         await worker.on_contract("video", video)
-        context.create_shm_reference_generation.assert_not_called()
-        await worker.on_contract("audio-01", right)
-        port, aliases = context.create_shm_reference_generation.call_args.args
-        self.assertEqual(port, "out")
-        self.assertEqual(list(aliases.items()), [
-            ("video", ("video", video, "picture")),
-            ("audio-01", ("audio-01", right, "right")),
-            ("audio-02", ("audio-02", left, "left")),
-        ])
-        first.publish.assert_awaited_once()
-        await worker.on_contract("audio-01", different)
-        first.close.assert_awaited_once()
-        context.publish_status.assert_awaited_once()
-        self.assertEqual(context.publish_status.call_args.args[0]["state"], "waiting_signal")
+        call_args = context.create_shm_reference_generation.call_args
+        self.assertEqual(list(call_args.args[1]), ["video", "audio-01", "audio-04"])
+        self.assertEqual(call_args.kwargs["audio_order"], ("audio-01", "audio-02", "audio-03", "audio-04"))
+        self.assertEqual(list(call_args.kwargs["buffers"]), ["audio-02", "audio-03"])
+        output.publish.assert_awaited_once()
+        worker.next_sample = 0
+        worker.write_audio(audio.BLOCK)
+        output.write.assert_any_call("audio-02", MediaFrame(audio.SILENCE, 0, 10_000_000))
+        output.write.assert_any_call("audio-03", MediaFrame(audio.SILENCE, 0, 10_000_000))
+        await worker.on_contract("audio-03", translated)
+        self.assertFalse(worker.sources["audio-03"].same_clock)
+        await worker.on_contract("audio-03", None)
+        context.open_shm.return_value.close.assert_called_once()
         self.assertEqual(context.create_shm_reference_generation.call_count, 1)
-        await worker.on_contract("audio-01", right)
-        second.publish.assert_awaited_once()
         await worker.on_contract("video", None)
-        second.close.assert_awaited_once()
-        context.set_state.assert_awaited_with("waiting_source")
-        context.open_shm.assert_not_called()
-        context.create_shm_generation.assert_not_called()
+        output.close.assert_awaited_once()
+
+    def test_independent_pcm_primes_corrects_and_returns_to_silence(self):
+        """Copy at nominal speed, correct a sustained high fill, then re-prime after loss."""
+        audio = node_module("audio-mux", "audio")
+        source = audio.PcmSource(Mock(), "channel", False)
+        self.assertEqual(source.independent(), audio.SILENCE)
+        sample = struct.pack("<f", 0.25)
+        source.pcm.extend(sample * audio.TARGET)
+        self.assertEqual(source.independent(), sample * audio.BLOCK)
+        self.assertEqual(source.correction, 0)
+        for _ in range(2 * audio.MEASURE_BLOCKS):
+            source.track_drift(audio.TARGET + audio.BLOCK)
+        self.assertGreater(source.correction, 0)
+        self.assertEqual(source.independent(), sample * audio.BLOCK)
+        source.pcm.clear()
+        self.assertEqual(source.independent(), audio.SILENCE)
+        self.assertFalse(source.primed)
+
+    async def test_live_route_commit_targets_only_declared_active_input(self):
+        """Persist and queue a single hot route without replacing the worker's bootstrap revision."""
+        modules = ModuleRegistry(ROOT / "plugins", SchemaRegistry(ROOT / "schemas" / "v1"))
+        modules.scan()
+        config = {**node_config(), "type": "audio-mux", "settings": {"active_channels": [2]}}
+        source = {"source_node_id": INSTANCE_ID, "source_port_id": "audio-01"}
+        store = Mock()
+        store.get.return_value = config
+        supervisor = Supervisor(ROOT, modules, store)
+        entry = WorkerEntry(config=config, instance_id=INSTANCE_ID, media_changed=asyncio.Event())
+        snapshot = {"instance_id": INSTANCE_ID}
+        supervisor.contracts[(INSTANCE_ID, "audio-01")] = snapshot
+        proposed = {**config, "revision": config["revision"] + 1, "connections": {"audio-02": source}}
+        store.save.return_value = {"node": proposed, "restart_required": True}
+        result = await supervisor._save_live_connections(entry, proposed, config["revision"])
+        self.assertFalse(result["restart_required"])
+        self.assertEqual(entry.config["revision"], config["revision"])
+        self.assertEqual(entry.route_revisions, {"audio-02": proposed["revision"]})
+        self.assertEqual(entry.media_pending, {"audio-02": snapshot})
+        store.get.return_value = proposed
+        with self.assertRaisesRegex(ConfigError, "changing this connection"):
+            await supervisor._save_live_connections(entry, {**proposed, "connections": {"audio-01": source}}, proposed["revision"])
+        store.save.assert_called_once()
 
 
 class ShmWakeupTests(unittest.IsolatedAsyncioTestCase):
@@ -1270,6 +1313,44 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(supervisor.contract_dependencies)
             self.assertFalse(await publish(first, {**first_alias, "contract_revision": 2}))
             self.assertEqual(supervisor.entries[first.node_id].contract_revisions["out"], 1)
+
+    async def test_mixed_generation_validates_and_lends_video_without_owning_its_ring(self):
+        """Verify the video dependency and the locally allocated silent audio independently."""
+        audio = node_module("audio-mux", "audio")
+        schemas = self.schemas
+        output = {"id": "out", "direction": "output", "contract_type": "raw_av"}
+        modules = Mock(schemas=schemas)
+        modules.get.return_value = {"ports": {"out": output}}
+        caps = gst().Caps.from_string("video/x-raw,format=UYVY,width=4,height=4,framerate=50/1")
+        video = describe_caps(caps, "picture", video=True)
+        with TemporaryDirectory() as root, ExitStack() as cleanup:
+            supervisor = Supervisor(ROOT, modules, None, root)
+            owner = self.context
+            mux_config = {**node_config(), "id": INSTANCE_ID, "type": "audio-mux",
+                          "connections": {"video": {"source_node_id": owner.node_id, "source_port_id": "out"}}}
+            mux = WorkerContext(mux_config, "20000000-0000-4000-8000-000000000002", [], MemoryWriter(), schemas)
+            for context in (owner, mux):
+                context.ports = (output,)
+                context.media_root = Path(root)
+                (context.media_root / context.instance_id).mkdir()
+                cleanup.callback(context.close_media)
+            source = owner.create_shm_generation("out", video=video, buffers={"picture": (2, 32)})
+            supervisor.contracts[(owner.node_id, "out")] = source._contract
+            mixed = mux.create_shm_reference_generation("out", {"video": ("video", source._contract, "picture")},
+                                                       owned_audio=[audio.audio_description("audio-01")],
+                                                       buffers={"audio-01": (2, len(audio.SILENCE))}, audio_order=("audio-01",))
+            entry = WorkerEntry(config=mux_config, instance_id=mux.instance_id, writer=MemoryWriter())
+            await supervisor._media_event(entry, {"kind": "contract", "request_id": NODE_ID, "payload": mixed._contract})
+            self.assertEqual(supervisor.contract_dependencies[(mux.node_id, "out")], {(owner.node_id, "out")})
+            self.assertEqual(set(mixed.rings), {"audio-01"})
+            source.write("picture", MediaFrame(bytes(32), 10, 20_000_000))
+            mixed.write("audio-01", MediaFrame(audio.SILENCE, 10, 10_000_000))
+            reader = mux.open_shm(mixed._contract)
+            cleanup.callback(reader.close)
+            self.assertEqual(reader.read_timing("video").data, b"")
+            self.assertEqual(reader.read("audio-01").data, audio.SILENCE)
+            supervisor._withdraw_media((owner.node_id, "out"))
+            self.assertFalse(supervisor.contracts)
 
     async def test_live_media_withdrawal_has_a_correlated_request(self):
         """Withdraw a published generation while the worker is still running."""

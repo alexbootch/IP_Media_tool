@@ -151,16 +151,17 @@ class WorkerContext:
         self.generations[generation.generation] = generation
         return generation
 
-    def create_shm_reference_generation(self, source_port_id, selections):
+    def create_shm_reference_generation(self, source_port_id, selections, *, owned_audio=(), buffers=None, audio_order=()):
         """Select read-only rings by output alias from this worker's connected input contracts."""
         self._check_generation_slot(source_port_id)
-        generation = ShmReferenceGeneration(self, source_port_id, selections)
+        generation = ShmReferenceGeneration(self, source_port_id, selections, owned_audio=owned_audio,
+                                            buffers=buffers, audio_order=audio_order)
         self.generations[generation.generation] = generation
         return generation
 
-    def open_shm(self, contract):
+    def open_shm(self, contract, *, endpoints=None):
         """Open independent read-only cursors for a received SHM contract."""
-        return ShmReader(self, contract)
+        return ShmReader(self, contract, endpoints)
 
     async def publish_contract(self, source_port_id, contract):
         """Commit a newly allocated generation and retire the preceding one."""

@@ -322,7 +322,7 @@ class Ring:
         self.dropped = 0
         return True
 
-    def read(self, *, newest=False, wrap=None):
+    def read(self, *, newest=False, wrap=None, timing_only=False):
         """Return the next retained sample, lending reserved slots when requested."""
         if self.writable or self.mapping is None:
             raise ValueError("SHM reader is closed or writable")
@@ -345,7 +345,7 @@ class Ring:
                 raise ConfigError("transport_error", "Corrupted SHM frame header.")
             start = offset + SLOT.size
             skipped = sequence - self.cursor - 1
-            payload = self._borrow(offset, length, wrap) if wrap is not None and self.reserved else None
+            payload = b"" if timing_only else (self._borrow(offset, length, wrap) if wrap is not None and self.reserved else None)
             if payload is None:
                 payload = self.mapping[start:start + length]
             result = MediaFrame(payload, pts, duration, dts, flags | (DISCONT if skipped or not self.cursor else 0), sequence, skipped)

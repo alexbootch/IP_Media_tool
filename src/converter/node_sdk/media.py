@@ -74,8 +74,9 @@ def validate_contract(schemas, root, contract, *, inspect_rings=False):
         if source_track is not None and (stream["channels"] != 1 or source_track["channel_index"] > source_track["channel_count"]):
             raise ConfigError("invalid_config", "Source-track channel metadata requires a valid mono channel.")
     referenced = sum("reference" in item for item in endpoints)
-    if referenced and referenced != len(endpoints):
-        raise ConfigError("invalid_config", "SHM reference generations cannot include writable rings.")
+    if 0 < referenced < len(endpoints) and (not contract["video"] or not any(
+            "reference" in item and item["endpoint_id"] == contract["video"]["endpoint_id"] for item in endpoints)):
+        raise ConfigError("invalid_config", "Mixed SHM generations require a referenced video clock and owned audio.")
     if not referenced and contract["timing"]["clock_domain_id"] != contract["transport_generation"]:
         raise ConfigError("invalid_config", "SHM v1 uses its generation as the running-time domain ID.")
     allocated = set()
@@ -96,7 +97,7 @@ def validate_contract(schemas, root, contract, *, inspect_rings=False):
             size += capacity
             if size > MAX_BYTES:
                 raise ConfigError("unsupported_format", "SHM generation exceeds 128 MiB.")
-        if inspect_rings:
+        if inspect_rings and "reference" not in item:
             if path.parent.is_symlink() or path.parent.parent.is_symlink():
                 raise ConfigError("transport_error", "Invalid SHM directory.")
             ring = Ring(path, descriptor["slots"], descriptor["slot_bytes"], reserved=reserved)
@@ -106,7 +107,7 @@ def validate_contract(schemas, root, contract, *, inspect_rings=False):
 class ShmGeneration:
     """Producer-owned set of rings. Publish only after actual caps and allocation exist."""
 
-    def __init__(self, context, source_port_id, video, audio, buffers, mpeg_ts=None):
+    def __init__(self, context, source_port_id, video, audio, buffers, mpeg_ts=None, *, references=(), timing=None):
         """Allocate one ring per stream using descriptors and a fresh generation UUID."""
         self.context = context
         self.port_id = source_port_id
@@ -116,7 +117,7 @@ class ShmGeneration:
         self.closed = False
         self.published = False
         reserved = {mpeg_ts["endpoint_id"]} if mpeg_ts is not None else set()
-        if video is not None:
+        if video is not None and video["endpoint_id"] in buffers:
             endpoint = video["endpoint_id"]
             others = sum(ring_size(*values) for key, values in buffers.items() if key != endpoint)
             try:
@@ -125,7 +126,7 @@ class ShmGeneration:
             except ConfigError:
                 # A large raw frame can still use the original ring and copied reads.
                 pass
-        endpoints = []
+        endpoints = list(references)
         for key, (slots, slot_bytes) in buffers.items():
             version, abi = ((RESERVED_RING_VERSION, RESERVED_RING_ABI) if key in reserved
                             else (RING_VERSION, RING_ABI))
@@ -136,7 +137,8 @@ class ShmGeneration:
             "instance_id": context.instance_id, "contract_revision": 1, "transport_generation": self.generation,
             "state": "ready", "video": copy.deepcopy(video), "audio": copy.deepcopy(audio),
             "endpoints": endpoints,
-            "timing": {"model_version": 1, "clock_domain_id": self.generation, "timestamp_unit": "ns"},
+            "timing": copy.deepcopy(timing) if timing else
+            {"model_version": 1, "clock_domain_id": self.generation, "timestamp_unit": "ns"},
         }
         if mpeg_ts is not None:
             self._contract["mpeg_ts"] = copy.deepcopy(mpeg_ts)
@@ -191,7 +193,7 @@ class ShmGeneration:
 class ShmReferenceGeneration(ShmGeneration):
     """Publish metadata for connected input rings without allocating or owning them."""
 
-    def __init__(self, context, source_port_id, selections):
+    def __init__(self, context, source_port_id, selections, *, owned_audio=(), buffers=None, audio_order=()):
         """Select aliases in output order from (input port, contract, endpoint) tuples."""
         self.context, self.port_id = context, source_port_id
         self.generation = str(uuid4())
@@ -223,6 +225,15 @@ class ShmReferenceGeneration(ShmGeneration):
                 "input_port_id": input_port, "transport_generation": upstream["transport_generation"],
                 "endpoint_id": endpoint_id, "owner": endpoint_owner(upstream, source),
             }})
+        if buffers:
+            if video is None or mpeg_ts is not None or {item["endpoint_id"] for item in owned_audio} != set(buffers):
+                raise ConfigError("invalid_config", "Mixed SHM requires referenced video and matching owned audio rings.")
+            tracks = {item["endpoint_id"]: item for item in [*audio, *owned_audio]}
+            if len(tracks) != len(audio) + len(owned_audio) or set(audio_order) != set(tracks):
+                raise ConfigError("invalid_config", "Mixed SHM requires a unique ordered set of audio tracks.")
+            super().__init__(context, source_port_id, video, [tracks[key] for key in audio_order], buffers,
+                             references=endpoints, timing=timing)
+            return
         contract = {
             "schema_version": 1, "source_node_id": context.node_id, "source_port_id": source_port_id,
             "instance_id": context.instance_id, "contract_revision": 1, "transport_generation": self.generation,
@@ -234,14 +245,16 @@ class ShmReferenceGeneration(ShmGeneration):
         validate_contract(context.schemas, context.media_root, self._contract)
 
     def write(self, endpoint_id, frame):
-        """Reject writes to rings owned by another generation."""
-        raise ConfigError("transport_error", "Referenced SHM rings are read-only.")
+        """Write only to a ring owned by this mixed generation."""
+        if endpoint_id not in self.rings:
+            raise ConfigError("transport_error", "Referenced SHM rings are read-only.")
+        return super().write(endpoint_id, frame)
 
 
 class ShmReader:
     """Independent read-only cursors for all streams in a received contract."""
 
-    def __init__(self, context, contract):
+    def __init__(self, context, contract, endpoints=None):
         """Open each ring and roll back all opened descriptors on partial failure."""
         validate_contract(context.schemas, context.media_root, contract)
         self.layouts = media_layouts(contract)
@@ -250,6 +263,8 @@ class ShmReader:
         with ExitStack() as pending:
             for item in contract["endpoints"]:
                 endpoint = item["endpoint_id"]
+                if endpoints is not None and endpoint not in endpoints:
+                    continue
                 path = endpoint_path(context.media_root, contract, item)
                 descriptor = item["descriptor"]
                 try:
@@ -268,6 +283,10 @@ class ShmReader:
         if frame is not None:
             validate_sample(self.layouts[endpoint_id], frame)
         return frame
+
+    def read_timing(self, endpoint_id):
+        """Read the newest frame header without touching its payload."""
+        return self.rings[endpoint_id].read(newest=True, timing_only=True)
 
     def close(self):
         """Release the reader mappings without affecting other subscribers."""

@@ -4,6 +4,8 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
-    "audio_channels": { "type": "integer", "minimum": 0, "maximum": 63, "default": 2 }
+    "audio_channels": { "type": "integer", "minimum": 0, "maximum": 63, "default": 2 },
+    "active_channels": { "type": "array", "maxItems": 63, "uniqueItems": true,
+      "items": { "type": "integer", "minimum": 1, "maximum": 63 } }
   }
 }
