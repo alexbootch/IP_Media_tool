@@ -110,6 +110,8 @@
 }
 .graph-card-actions button[hidden] { display: none; }
 .graph-card-actions button:disabled { opacity: .38; cursor: default; }
+.graph-card-actions .graph-card-delete { font-size: 17px; line-height: 1; }
+.graph-card-actions .graph-card-delete:enabled:hover { color: var(--danger); border-color: var(--danger); }
 .graph-card-body { padding: 7px 9px; }
 .graph-card-type { display: block; font-size: 11px; }
 .graph-card-status { margin: 4px 0 0; overflow-wrap: anywhere; font-size: 11px; }

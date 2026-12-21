@@ -78,7 +78,7 @@ export function initializeGraph({ request, role, notify }) {
     viewport: $("graph-viewport"), stage: $("graph-stage"), plane: $("graph-plane"), cards: $("graph-nodes"), edges: $("graph-edges"),
     bank: $("node-bank"), inputBank: $("node-bank-input"), processorBank: $("node-bank-processor"),
     outputBank: $("node-bank-output"), reload: $("graph-reload"),
-    runtime: $("graph-runtime"), dialog: $("graph-dialog"), remove: $("graph-node-delete"),
+    runtime: $("graph-runtime"), dialog: $("graph-dialog"),
     zoomIn: $("graph-zoom-in"), zoomOut: $("graph-zoom-out"), zoomReset: $("graph-zoom-reset"), zoomFit: $("graph-zoom-fit"),
     form: $("graph-form"), name: $("graph-name"), nameEdit: $("graph-name-edit"), title: $("graph-dialog-title"),
     settings: $("graph-settings"), connections: $("graph-connections"),
@@ -223,6 +223,7 @@ export function initializeGraph({ request, role, notify }) {
       card.header.classList.toggle("can-move", movable(config));
       card.start.disabled = !editable(config) || active || Boolean(drag);
       card.stop.disabled = !runtimeReady || pending === "stop" || (!active && state !== "error");
+      card.remove.disabled = !editable(config) || Boolean(drag || bankDrag || wire);
       card.controls?.updateVisibility?.(!document.hidden && !$("workspace-view").hidden);
       card.controls?.updateStatus?.(runtimeReady && state === "running" ? worker : null);
       for (const port of card.ports) {
@@ -554,13 +555,16 @@ export function initializeGraph({ request, role, notify }) {
       const edit = iconButton("⚙", "Налаштувати", () => openForm(config));
       const start = iconButton("▶", "Запустити", () => lifecycle(config, "start"));
       const stop = iconButton("■", "Зупинити", () => lifecycle(config, "stop"));
-      start.hidden = stop.hidden = !canEdit;
+      const remove = iconButton("×", "Видалити ноду", () => deleteNode(config));
+      remove.classList.add("graph-card-delete");
+      start.hidden = stop.hidden = remove.hidden = !canEdit;
       actions.append(start, stop, edit);
       actions.append(iconButton("ⓘ", "Інфо", () => openNodeInfo(config)));
       if (canEdit) actions.append(iconButton("≡", "Журнал", () => openNodeLog(config)));
+      actions.append(remove);
       header.append(dot, name, actions);
       root.append(header, controlsHost, body, portList);
-      const card = { root, header, dot, status, resources, portList, edit, start, stop, config, module, ports: [], anchors: new Map(),
+      const card = { root, header, dot, status, resources, portList, edit, start, stop, remove, config, module, ports: [], anchors: new Map(),
         portGroups: new Map(), portGroupStates: previous?.portGroupStates ?? new Map() };
       cards.set(config.id, card);
       renderPorts(card, config, module);
@@ -1163,7 +1167,6 @@ export function initializeGraph({ request, role, notify }) {
     connectionFields(config ?? { connections: {} }, inputs, readOnly);
     for (const field of [ui.name, ui.nameEdit, ui.settings]) field.disabled = readOnly;
     ui.save.hidden = readOnly;
-    ui.remove.hidden = !config || readOnly;
     showError(ui.formError);
     ui.dialog.showModal();
     paintControls();
@@ -1243,7 +1246,7 @@ export function initializeGraph({ request, role, notify }) {
       return;
     }
     formBusy = true;
-    ui.save.disabled = ui.close.disabled = ui.remove.disabled = true;
+    ui.save.disabled = ui.close.disabled = true;
     showError(ui.formError);
     try {
       const manifest = modules.get(editBase?.type ?? formPlacement.type);
@@ -1268,34 +1271,32 @@ export function initializeGraph({ request, role, notify }) {
       showError(ui.formError, failureText(failure));
     } finally {
       formBusy = false;
-      ui.save.disabled = ui.close.disabled = ui.remove.disabled = false;
+      ui.save.disabled = ui.close.disabled = false;
     }
   }
 
   /** Delete the selected revision using the runtime's existing backup and graph checks. */
-  async function deleteNode() {
-    const config = editBase;
-    if (!config || formBusy || !editable(config) || !window.confirm(`Видалити ноду «${config.name}»?`)) return;
-    formBusy = graphBusy = true;
-    ui.save.disabled = ui.close.disabled = ui.remove.disabled = true;
+  async function deleteNode(config) {
+    if (nodes.get(config.id) !== config || ui.dialog.open || drag || bankDrag || wire || pan || !editable(config)) return;
+    if (!window.confirm(`Видалити ноду «${config.name}»?`)) return;
+    graphBusy = true;
     paintControls();
-    let removed = false;
     try {
       await request(`/api/nodes/${config.id}?expected_revision=${config.revision}`, { method: "DELETE", body: {} });
       nodes.delete(config.id);
       workers.delete(config.id);
+      pollGeneration += 1;
       selection = null;
-      removed = true;
-      ui.dialog.close();
+      if (edgeSelection?.nodeId === config.id || edgeSelection?.sourceNodeId === config.id) edgeSelection = null;
       render();
     } catch (failure) {
-      showError(ui.formError, failureText(failure));
+      report(failure);
+      return;
     } finally {
-      formBusy = graphBusy = false;
-      ui.save.disabled = ui.close.disabled = ui.remove.disabled = false;
+      graphBusy = false;
       paintControls();
     }
-    if (removed) await loadGraph();
+    await loadGraph();
   }
 
   /** Cancel a pending route gesture without modifying a consumer config. */
@@ -1347,7 +1348,6 @@ export function initializeGraph({ request, role, notify }) {
   ui.nameEdit.addEventListener("click", beginNodeRename);
   ui.name.addEventListener("blur", finishNodeRename);
   ui.name.addEventListener("keydown", handleNodeNameKey);
-  ui.remove.addEventListener("click", deleteNode);
   ui.logClose.addEventListener("click", () => ui.logDialog.close());
   ui.logRefresh.addEventListener("click", loadNodeLog);
   ui.logDialog.addEventListener("close", () => { logView = null; });
