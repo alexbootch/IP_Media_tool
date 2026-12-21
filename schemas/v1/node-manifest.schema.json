@@ -42,7 +42,10 @@
     "ui": {
       "type": "object", "additionalProperties": false,
       "required": ["path", "stylesheet"],
-      "properties": { "path": { "const": "ui.js" }, "stylesheet": { "const": "styles.css" } }
+      "properties": {
+        "path": { "const": "ui.js" }, "stylesheet": { "const": "styles.css" },
+        "show_settings": { "type": "boolean" }, "show_info": { "type": "boolean" }
+      }
     },
     "config_schema": { "const": "config.schema.json" },
     "ports": {
@@ -86,6 +89,7 @@
           "count_setting": { "$ref": "common.schema.json#/$defs/identifier" },
           "default_count": { "type": "integer", "minimum": 0, "maximum": 64 },
           "required": { "type": "boolean", "default": true },
+          "hot": { "type": "boolean" },
           "hot_setting": { "$ref": "common.schema.json#/$defs/identifier" },
           "collapsible": { "type": "boolean" }
         }

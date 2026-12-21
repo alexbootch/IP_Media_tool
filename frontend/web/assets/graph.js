@@ -150,7 +150,7 @@ export function initializeGraph({ request, role, notify }) {
     const port = findPort(config, portId, "input");
     return Boolean(canEdit && runtimeReady && !graphBusy && !commands.has(config.id) && worker?.process_alive &&
       !worker.restart_pending && ["running", "waiting_source", "waiting_signal"].includes(worker.state) &&
-      port?.hot_setting && config.settings[port.hot_setting]?.includes(port.index));
+      (port?.hot || (port?.hot_setting && config.settings[port.hot_setting]?.includes(port.index))));
   }
 
   /** A canvas move is independent of the worker's current state. */
@@ -221,8 +221,10 @@ export function initializeGraph({ request, role, notify }) {
           card.resources.textContent += ` · GPU ×${usage.gpus.length}`;
         }
       }
-      card.edit.title = editable(config) ? "Налаштувати" : "Переглянути";
-      card.edit.setAttribute("aria-label", card.edit.title);
+      if (card.edit) {
+        card.edit.title = editable(config) ? "Налаштувати" : "Переглянути";
+        card.edit.setAttribute("aria-label", card.edit.title);
+      }
       card.header.classList.toggle("can-move", movable(config));
       card.start.disabled = !editable(config) || active || Boolean(drag);
       card.stop.disabled = !runtimeReady || pending === "stop" || (!active && state !== "error");
@@ -555,14 +557,15 @@ export function initializeGraph({ request, role, notify }) {
       const controlsHost = element("div", "", "graph-card-module");
       const portList = element("div", "", "graph-card-ports");
       const actions = element("div", "", "graph-card-actions");
-      const edit = iconButton("⚙", "Налаштувати", () => openForm(config));
+      const edit = module?.ui.show_settings === false ? null : iconButton("⚙", "Налаштувати", () => openForm(config));
       const start = iconButton("▶", "Запустити", () => lifecycle(config, "start"));
       const stop = iconButton("■", "Зупинити", () => lifecycle(config, "stop"));
       const remove = iconButton("×", "Видалити ноду", () => confirmNodeDeletion(config));
       remove.classList.add("graph-card-delete");
       start.hidden = stop.hidden = remove.hidden = !canEdit;
-      actions.append(start, stop, edit);
-      actions.append(iconButton("ⓘ", "Інфо", () => openNodeInfo(config)));
+      actions.append(start, stop);
+      if (edit) actions.append(edit);
+      if (module?.ui.show_info !== false) actions.append(iconButton("ⓘ", "Інфо", () => openNodeInfo(config)));
       if (canEdit) actions.append(iconButton("≡", "Журнал", () => openNodeLog(config)));
       actions.append(remove);
       header.append(dot, name, actions);
@@ -881,7 +884,7 @@ export function initializeGraph({ request, role, notify }) {
       const item = button(module.name, (event) => {
         if (event.detail !== 0) return;
         const bounds = ui.viewport.getBoundingClientRect();
-        addAtPoint(module.type, bounds.left + bounds.width / 3, bounds.top + bounds.height / 3);
+        void addAtPoint(module.type, bounds.left + bounds.width / 3, bounds.top + bounds.height / 3);
       }, "node-bank-item");
       item.title = "Перетягни на робоче поле";
       item.addEventListener("pointerdown", (event) => beginBankDrag(event, module, item));
@@ -923,7 +926,7 @@ export function initializeGraph({ request, role, notify }) {
     const type = bankDrag.module.type;
     const dropped = bankDrag.ghost && overPlane(event.clientX, event.clientY);
     cancelBankDrag(event);
-    if (dropped) addAtPoint(type, event.clientX, event.clientY);
+    if (dropped) void addAtPoint(type, event.clientX, event.clientY);
   }
 
   /** Clear drag indicators without creating a node. */
@@ -937,12 +940,24 @@ export function initializeGraph({ request, role, notify }) {
     paintControls();
   }
 
-  /** Convert a drop into persisted coordinates without saving an incomplete configuration. */
-  function addAtPoint(type, x, y) {
-    if (!canCreate()) return;
+  /** Build the initial node config for both direct drops and the settings form. */
+  function newNodeConfig(module, position, id = nodeId()) {
+    return { schema_version: 1, id, type: module.type, settings_version: module.settings_version,
+      name: module.name, position, settings: {}, connections: {}, secret_refs: {} };
+  }
+
+  /** Create a node with defaults on drop, or open its form when settings are available. */
+  async function addAtPoint(type, x, y) {
+    const module = modules.get(type);
+    if (!canCreate() || !module) return;
     const point = planePoint(x, y);
     const position = { x: Math.round(drawingCoordinate(point.x - offset.x)), y: Math.round(drawingCoordinate(point.y - offset.y)) };
-    openForm(null, { type, position });
+    if (module.ui.show_settings !== false) {
+      openForm(null, { type, position });
+      return;
+    }
+    try { await saveConfig(newNodeConfig(module, position)); }
+    catch (failure) { report(failure); }
   }
 
   /** Capture an output handle until the pointer chooses a consumer port. */
@@ -1253,8 +1268,7 @@ export function initializeGraph({ request, role, notify }) {
     showError(ui.formError);
     try {
       const manifest = modules.get(editBase?.type ?? formPlacement.type);
-      const draft = editBase ?? { schema_version: 1, id: formNodeId, type: manifest.type,
-        settings_version: manifest.settings_version, position: formPlacement.position, secret_refs: {} };
+      const draft = editBase ?? newNodeConfig(manifest, formPlacement.position, formNodeId);
       let settings;
       if (moduleController) settings = moduleController.readSettings();
       else {

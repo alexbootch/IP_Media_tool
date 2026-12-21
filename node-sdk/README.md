@@ -18,7 +18,7 @@ SDK context надає `publish_status(status)`, `set_state(state, error=None)`,
 
 `input_port_groups` у manifest задає нумеровані входи. Кількість визначається полем налаштувань `count_setting` або значенням `default_count` і не перевищує `count`. `context.ports` містить лише ввімкнені входи. Типово вони обов’язкові, а з `required: false` старт дозволено без їх підключення. Параметр `collapsible` у `input_port_groups` і `output_port_groups` дозволяє згортати групу портів у графі зі збереженням з’єднань.
 
-`hot_setting` у `input_port_groups` вказує на список номерів входів, з’єднання яких можна змінювати під час роботи. SDK передає ці ID у `context.live_inputs`. Runtime зберігає зміни з’єднань із перевіркою ревізії й надсилає поточний контракт або `None` через `on_contract`. Воркер отримує свій конфіг і ревізію запуску в `context.config`.
+`hot: true` у `input_port_groups` дозволяє змінювати з’єднання всіх увімкнених входів групи під час роботи. `hot_setting` дозволяє вказати список окремих входів через налаштування. SDK передає ці ID у `context.live_inputs`. Runtime зберігає зміни з’єднань із перевіркою ревізії й надсилає поточний контракт або `None` через `on_contract`. Воркер отримує свій конфіг і ревізію запуску в `context.config`.
 
 `create_shm_reference_generation()` підтримує посилання на відеокільце разом із власними аудіокільцями через `owned_audio`, `buffers` та `audio_order`. Власний звук використовує часовий домен відео. Runtime перевіряє фізичні заголовки власних кілець і залежності посилань окремо. `open_shm(contract, endpoints=...)` відкриває вказані кільця, а `read_timing(endpoint_id)` читає заголовок останнього кадру без медіаданих.
 
@@ -53,6 +53,8 @@ starting / waiting_source / waiting_signal / running / error → stopping → st
 У діалозі графа controller реалізує також `readSettings()`, який повертає поточні поля модуля для перевірки та збереження оболонкою. `updateConfig(null)` задає початкові значення нової ноди. Активні конфи відкриваються з `context.readOnly`; зміни status і capabilities надходять окремо від draft.
 
 Спільна оболонка зберігає config через versioned API, перевіряє права і надає кнопки lifecycle. Plugin UI визначає протокольні поля та їхній виклад. CSS підключає оболонка з manifest, один раз на тип; instance isolation забезпечують локальні DOM queries, root scope і IDs з UUID.
+
+Модуль без налаштувань може задати `ui.show_settings: false`. Після перетягування така нода створюється відразу з порожніми `settings`, якщо її схема їх допускає. `ui.show_info: false` прибирає кнопку інформації про сесію з картки.
 
 Модуль може експортувати `sessionRows(detail, { formatNumber, formatBytes })`, щоб повернути власні рядки статистики як масив пар `[підпис, значення]`. Оболонка показує ці рядки разом зі спільними станами, ресурсами та лічильниками SHM.
 

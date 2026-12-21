@@ -183,26 +183,28 @@ class AudioMuxTests(unittest.IsolatedAsyncioTestCase):
                          ["video"])
         config["settings"]["active_channels"] = [2]
         modules.validate_config(config)
-        self.assertEqual(live_input_ports(module, config), {"audio-02"})
+        self.assertEqual(live_input_ports(module, config), {"audio-01", "audio-02"})
         config["settings"]["audio_channels"] = 0
-        with self.assertRaises(ConfigError):
-            modules.validate_config(config)
-        config["settings"]["active_channels"] = []
+        modules.validate_config(config)
+        self.assertEqual(live_input_ports(module, config), set())
         self.assertEqual(list(configured_ports(module, config)), ["video", "out"])
         config["connections"]["audio-01"] = {"source_node_id": INSTANCE_ID, "source_port_id": "audio-02"}
         with self.assertRaises(ConfigError) as error:
             modules.validate_config(config)
         self.assertEqual(error.exception.code, "invalid_connection")
 
-    async def test_active_switch_preserves_generation_and_passive_slots(self):
-        """Preserve holes and retire only an active input reader when its source changes."""
+    async def test_audio_switch_preserves_generation_and_other_slots(self):
+        """Preserve holes and retire only the reader of the audio input being changed."""
         audio = node_module("audio-mux", "audio")
         worker_type = load_worker(ROOT, "audio-mux")
         context = Mock(ports=[{"id": f"audio-{index:02d}", "direction": "input", "name": f"Audio {index}"}
-                              for index in (1, 2, 3, 4)], live_inputs={"audio-03"})
+                              for index in (1, 2, 3, 4)])
         context.set_state = AsyncMock()
-        output = Mock(publish=AsyncMock(), close=AsyncMock(), rings={"audio-02": None, "audio-03": None})
+        rings = dict.fromkeys(("audio-01", "audio-02", "audio-03", "audio-04"))
+        output = Mock(publish=AsyncMock(), close=AsyncMock(), rings=rings)
         context.create_shm_reference_generation.return_value = output
+        first_reader, fourth_reader, new_reader = Mock(), Mock(), Mock()
+        context.open_shm.side_effect = [first_reader, fourth_reader, new_reader]
         video = {"video": {"endpoint_id": "picture"}, "timing": {"clock_domain_id": "first"}}
         first = {"audio": [audio.audio_description("first")], "timing": video["timing"]}
         fourth = {"audio": [audio.audio_description("fourth")], "timing": video["timing"]}
@@ -215,9 +217,9 @@ class AudioMuxTests(unittest.IsolatedAsyncioTestCase):
         await worker.on_contract("audio-04", fourth)
         await worker.on_contract("video", video)
         call_args = context.create_shm_reference_generation.call_args
-        self.assertEqual(list(call_args.args[1]), ["video", "audio-01", "audio-04"])
+        self.assertEqual(list(call_args.args[1]), ["video"])
         self.assertEqual(call_args.kwargs["audio_order"], ("audio-01", "audio-02", "audio-03", "audio-04"))
-        self.assertEqual(list(call_args.kwargs["buffers"]), ["audio-02", "audio-03"])
+        self.assertEqual(list(call_args.kwargs["buffers"]), list(rings))
         output.publish.assert_awaited_once()
         worker.next_sample = 0
         worker.write_audio(audio.BLOCK)
@@ -226,7 +228,9 @@ class AudioMuxTests(unittest.IsolatedAsyncioTestCase):
         await worker.on_contract("audio-03", translated)
         self.assertFalse(worker.sources["audio-03"].same_clock)
         await worker.on_contract("audio-03", None)
-        context.open_shm.return_value.close.assert_called_once()
+        new_reader.close.assert_called_once()
+        first_reader.close.assert_not_called()
+        fourth_reader.close.assert_not_called()
         self.assertEqual(context.create_shm_reference_generation.call_count, 1)
         await worker.on_contract("video", None)
         output.close.assert_awaited_once()
@@ -252,7 +256,7 @@ class AudioMuxTests(unittest.IsolatedAsyncioTestCase):
         """Persist and queue a single hot route without replacing the worker's bootstrap revision."""
         modules = ModuleRegistry(ROOT / "plugins", SchemaRegistry(ROOT / "schemas" / "v1"))
         modules.scan()
-        config = {**node_config(), "type": "audio-mux", "settings": {"active_channels": [2]}}
+        config = {**node_config(), "type": "audio-mux"}
         source = {"source_node_id": INSTANCE_ID, "source_port_id": "audio-01"}
         store = Mock()
         store.get.return_value = config
@@ -269,7 +273,7 @@ class AudioMuxTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(entry.media_pending, {"audio-02": snapshot})
         store.get.return_value = proposed
         with self.assertRaisesRegex(ConfigError, "changing this connection"):
-            await supervisor._save_live_connections(entry, {**proposed, "connections": {"audio-01": source}}, proposed["revision"])
+            await supervisor._save_live_connections(entry, {**proposed, "connections": {"video": source}}, proposed["revision"])
         store.save.assert_called_once()
 
 

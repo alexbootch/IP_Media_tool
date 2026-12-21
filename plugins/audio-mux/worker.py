@@ -15,13 +15,12 @@ OUTPUT_SLOTS = 32
 
 
 class Worker(NodeWorker):
-    """Keep the original video ring and process only the audio positions that need it."""
+    """Keep the original video ring and maintain independent audio rings for every position."""
 
     async def start(self):
         """Prepare fixed slots and start the video-clock task without opening media."""
         self.audio_ports = {port["id"]: port for port in self.context.ports
                             if port["direction"] == "input" and port["id"].startswith("audio-")}
-        self.active = set(self.context.live_inputs)
         self.contracts = {}
         self.sources = {}
         self.output = self.video_reader = self.wakeup = None
@@ -33,7 +32,7 @@ class Worker(NodeWorker):
         await self.context.set_state("waiting_source")
 
     async def on_contract(self, local_port_id, contract):
-        """Update one active reader or rebuild the published layout for a changed passive reference."""
+        """Update one audio reader or rebuild the output when the video clock changes."""
         if local_port_id != "video" and local_port_id not in self.audio_ports:
             return
         if contract is None:
@@ -44,9 +43,9 @@ class Worker(NodeWorker):
         if local_port_id == "video":
             await self.close_output()
             self.close_video_clock()
-            for endpoint in self.active:
+            for endpoint in self.audio_ports:
                 self.replace_source(endpoint, video)
-        elif local_port_id in self.active:
+        else:
             self.replace_source(local_port_id, video)
             return
         if video is None:
@@ -83,21 +82,9 @@ class Worker(NodeWorker):
         self.context.journal_event("audio-mux.input_silence", "Канал видає тишу", f"{name}: {reason}.")
 
     async def publish_output(self, video):
-        """Build one ordered generation, allocating audio rings only for active or empty positions."""
+        """Build an ordered generation with borrowed video and one owned ring per audio position."""
         selections = {"video": ("video", video, video["video"]["endpoint_id"])}
-        owned = []
-        for endpoint in self.audio_ports:
-            if endpoint not in self.active:
-                contract = self.contracts.get(endpoint)
-                track = mono_track(contract)
-                if track is not None and contract["timing"] == video["timing"]:
-                    selections[endpoint] = (endpoint, contract, track["endpoint_id"])
-                    continue
-                if contract is not None:
-                    reason = "для іншого часового домену увімкніть активний канал" if track else "очікується моноканал F32LE, 48 кГц"
-                    self.report_silence(endpoint, reason)
-            owned.append(audio_description(endpoint))
-
+        owned = [audio_description(endpoint) for endpoint in self.audio_ports]
         buffers = {item["endpoint_id"]: (OUTPUT_SLOTS, BLOCK * SAMPLE_BYTES) for item in owned}
         generation = None
         try:
