@@ -84,6 +84,8 @@ export function initializeGraph({ request, role, notify }) {
     settings: $("graph-settings"), connections: $("graph-connections"),
     moduleSettings: $("graph-module-settings"), jsonSettings: $("graph-json-settings"),
     formError: $("graph-form-error"), save: $("graph-save"), close: $("graph-dialog-close"),
+    deleteDialog: $("graph-delete-dialog"), deleteForm: $("graph-delete-form"), deleteName: $("graph-delete-name"),
+    deleteError: $("graph-delete-error"), deleteCancel: $("graph-delete-cancel"), deleteConfirm: $("graph-delete-confirm"),
     logDialog: $("graph-log-dialog"), logTitle: $("graph-log-title"), logLines: $("graph-log-lines"),
     logError: $("graph-log-error"), logRefresh: $("graph-log-refresh"), logClose: $("graph-log-close"),
     infoDialog: $("graph-info-dialog"), infoTitle: $("graph-info-title"), infoFields: $("graph-info-fields"),
@@ -96,6 +98,7 @@ export function initializeGraph({ request, role, notify }) {
   let moduleIssues = [];
   let runtimeReady = false;
   let graphBusy = false;
+  let deleteTarget = null;
   let pollGeneration = 0;
   let frame = 0;
   let offset = { x: 20, y: 20 };
@@ -555,7 +558,7 @@ export function initializeGraph({ request, role, notify }) {
       const edit = iconButton("⚙", "Налаштувати", () => openForm(config));
       const start = iconButton("▶", "Запустити", () => lifecycle(config, "start"));
       const stop = iconButton("■", "Зупинити", () => lifecycle(config, "stop"));
-      const remove = iconButton("×", "Видалити ноду", () => deleteNode(config));
+      const remove = iconButton("×", "Видалити ноду", () => confirmNodeDeletion(config));
       remove.classList.add("graph-card-delete");
       start.hidden = stop.hidden = remove.hidden = !canEdit;
       actions.append(start, stop, edit);
@@ -627,7 +630,7 @@ export function initializeGraph({ request, role, notify }) {
 
   /** Read saved configs and module metadata without discarding a failed refresh. */
   async function loadGraph() {
-    if (graphBusy || drag || bankDrag || wire || ui.dialog.open) return;
+    if (graphBusy || drag || bankDrag || wire || ui.dialog.open || ui.deleteDialog.open) return;
     graphBusy = true;
     paintControls();
     try {
@@ -1275,11 +1278,27 @@ export function initializeGraph({ request, role, notify }) {
     }
   }
 
-  /** Delete the selected revision using the runtime's existing backup and graph checks. */
-  async function deleteNode(config) {
-    if (nodes.get(config.id) !== config || ui.dialog.open || drag || bankDrag || wire || pan || !editable(config)) return;
-    if (!window.confirm(`Видалити ноду «${config.name}»?`)) return;
+  /** Show the node name and retain the exact revision for confirmation. */
+  function confirmNodeDeletion(config) {
+    if (nodes.get(config.id) !== config || ui.dialog.open || ui.deleteDialog.open || drag || bankDrag || wire || pan || !editable(config)) return;
+    deleteTarget = config;
+    ui.deleteName.textContent = config.name;
+    showError(ui.deleteError);
+    ui.deleteDialog.showModal();
+  }
+
+  /** Delete the confirmed revision using the runtime's existing backup and graph checks. */
+  async function deleteNode(event) {
+    event.preventDefault();
+    const config = deleteTarget;
+    if (!ui.deleteDialog.open || !config || ui.deleteConfirm.disabled) return;
+    if (nodes.get(config.id) !== config || !editable(config)) {
+      showError(ui.deleteError, "Ноду зараз не можна видалити. Закрий підтвердження й перевір її стан.");
+      return;
+    }
     graphBusy = true;
+    ui.deleteCancel.disabled = ui.deleteConfirm.disabled = true;
+    showError(ui.deleteError);
     paintControls();
     try {
       await request(`/api/nodes/${config.id}?expected_revision=${config.revision}`, { method: "DELETE", body: {} });
@@ -1288,12 +1307,14 @@ export function initializeGraph({ request, role, notify }) {
       pollGeneration += 1;
       selection = null;
       if (edgeSelection?.nodeId === config.id || edgeSelection?.sourceNodeId === config.id) edgeSelection = null;
+      ui.deleteDialog.close();
       render();
     } catch (failure) {
-      report(failure);
+      showError(ui.deleteError, failureText(failure));
       return;
     } finally {
       graphBusy = false;
+      ui.deleteCancel.disabled = ui.deleteConfirm.disabled = false;
       paintControls();
     }
     await loadGraph();
@@ -1301,7 +1322,7 @@ export function initializeGraph({ request, role, notify }) {
 
   /** Cancel a pending route gesture without modifying a consumer config. */
   function escapeGraph(event) {
-    if (event.key !== "Escape" || ui.dialog.open || ui.logDialog.open || ui.infoDialog.open) return;
+    if (event.key !== "Escape" || ui.dialog.open || ui.deleteDialog.open || ui.logDialog.open || ui.infoDialog.open) return;
     cancelBankDrag();
     cancelWire();
     cancelDrag();
@@ -1348,6 +1369,10 @@ export function initializeGraph({ request, role, notify }) {
   ui.nameEdit.addEventListener("click", beginNodeRename);
   ui.name.addEventListener("blur", finishNodeRename);
   ui.name.addEventListener("keydown", handleNodeNameKey);
+  ui.deleteForm.addEventListener("submit", deleteNode);
+  ui.deleteCancel.addEventListener("click", () => ui.deleteDialog.close());
+  ui.deleteDialog.addEventListener("cancel", (event) => { if (ui.deleteConfirm.disabled) event.preventDefault(); });
+  ui.deleteDialog.addEventListener("close", () => { if (!ui.deleteDialog.open) deleteTarget = null; });
   ui.logClose.addEventListener("click", () => ui.logDialog.close());
   ui.logRefresh.addEventListener("click", loadNodeLog);
   ui.logDialog.addEventListener("close", () => { logView = null; });

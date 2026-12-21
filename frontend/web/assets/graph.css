@@ -199,6 +199,7 @@
 #graph-name { width: 100%; }
 #graph-dialog-close { flex: none; margin: 0; }
 #graph-dialog-close:enabled { cursor: pointer; }
+#graph-delete-name { overflow-wrap: anywhere; }
 #graph-connections label, #graph-connections select { display: block; width: 100%; }
 #graph-settings { width: 100%; resize: vertical; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; font-family: monospace; }
 #graph-module-settings { --node-field-gap: 0.5rem; }
