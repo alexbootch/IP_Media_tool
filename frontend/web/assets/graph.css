@@ -175,13 +175,16 @@
     border-radius: 6px;
   }
 }
-#graph-dialog { max-height: 90vh; overflow: auto; }
+#graph-dialog { max-width: 25rem; max-height: 90vh; padding: 0.875rem; overflow: auto; }
+#graph-dialog :is(.graph-dialog-heading, .dialog-actions) {
+  border: 0;
+  padding: 0;
+}
 #graph-dialog .graph-dialog-heading {
   align-items: center;
-  margin-bottom: 1rem;
-  padding-bottom: 0.75rem;
-  border-bottom: 1px solid var(--line);
+  margin-bottom: 0.625rem;
 }
+#graph-dialog .dialog-actions { margin-top: 0.75rem; }
 .graph-dialog-name { flex: 1; min-width: 0; }
 #graph-dialog-title { margin: 0; }
 .graph-name-edit {
@@ -200,8 +203,31 @@
 #graph-dialog-close { flex: none; margin: 0; }
 #graph-dialog-close:enabled { cursor: pointer; }
 #graph-delete-name { overflow-wrap: anywhere; }
-#graph-connections label, #graph-connections select { display: block; width: 100%; }
-#graph-settings { width: 100%; resize: vertical; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; font-family: monospace; }
+#graph-connections:not(:empty) { display: grid; gap: 0.5rem; margin-bottom: 0.5rem; }
+#graph-dialog :is(label, .field-help) { margin: 0; }
+#graph-dialog :is(input:not(#graph-name, [type="checkbox"], [type="radio"]), select, textarea) {
+  margin-top: 0.125rem;
+  padding: 0.25rem 0.375rem;
+  font-size: 0.8125rem;
+}
+#graph-dialog :is(input:not(#graph-name, [type="checkbox"], [type="radio"]), select) { height: 2rem; }
+#graph-dialog :is(input, select, textarea):disabled { opacity: 0.6; }
+#graph-dialog input:is([type="checkbox"], [type="radio"]) {
+  width: 1rem;
+  height: 1rem;
+  accent-color: var(--accent);
+}
+#graph-dialog textarea {
+  display: block;
+  width: 100%;
+  resize: vertical;
+  color: inherit;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+#graph-settings { font-family: monospace; }
+#graph-dialog fieldset { min-inline-size: 0; margin-inline: 0; padding: 0.5rem; }
 #graph-module-settings { --node-field-gap: 0.5rem; }
 #graph-log-dialog { width: min(720px, calc(100% - 2rem)); }
 #graph-info-dialog { width: min(520px, calc(100% - 2rem)); max-height: 88vh; overflow: auto; }
