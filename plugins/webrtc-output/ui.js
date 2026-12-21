@@ -252,8 +252,8 @@ export function mount(container, { readOnly }) {
   };
 }
 
-/** Expose the stable browser player URL directly on the node card. */
-export function mountCard(container, { config }) {
+/** Expose the player URL and the live audio pair on the node card. */
+export function mountCard(container, { config, request, canEdit }) {
   const row = document.createElement("div");
   row.className = "node-webrtc-output__watch";
   const link = document.createElement("a");
@@ -277,11 +277,81 @@ export function mountCard(container, { config }) {
   /** Select the full address for copying, including on HTTP deployments. */
   const selectAddress = () => address.select();
   address.addEventListener("focus", selectAddress);
-  row.append(link, resize, address);
+  const audioField = document.createElement("label");
+  audioField.className = "node-webrtc-output__audio-pair";
+  const pair = document.createElement("select");
+  audioField.append("Аудіопара", pair);
+  audioField.hidden = true;
+  const error = document.createElement("small");
+  error.className = "node-webrtc-output__audio-error";
+  error.setAttribute("role", "alert");
+  error.hidden = true;
+  let currentPair = null;
+  let instance = null;
+  let revision = -1;
+  let optionsKey = "";
+  let pending = false;
+
+  /** Change one live pair for all viewers while preserving the worker's acknowledged selection. */
+  async function changePair() {
+    const target = instance;
+    pending = pair.disabled = true;
+    error.hidden = true;
+    try {
+      const applied = await request(`/api/nodes/${encodeURIComponent(config.id)}/webrtc/audio-pair`, {
+        method: "POST", body: { pair: Number(pair.value) },
+      });
+      if (instance === target && applied.instance_id === target && applied.revision >= revision) {
+        currentPair = applied.pair;
+        revision = applied.revision;
+      }
+    } catch (failure) {
+      if (instance === target) {
+        error.textContent = failure.message;
+        error.hidden = false;
+      }
+    } finally {
+      pending = false;
+      pair.value = String(currentPair);
+      pair.disabled = !canEdit || !instance || pair.options.length < 2;
+    }
+  }
+
+  /** Reconcile the pair with worker status without undoing a newly acknowledged switch. */
+  function showAudioPair(worker) {
+    const { webrtc_audio_pairs: options, webrtc_audio_channels: channels, webrtc_audio_pair: selected,
+      webrtc_audio_revision: workerRevision } = worker?.metrics ?? {};
+    if (instance !== (worker?.instance_id ?? null)) {
+      instance = worker?.instance_id ?? null;
+      revision = -1;
+      error.hidden = true;
+    }
+    audioField.hidden = !options;
+    if (!options) return;
+    const key = `${options}:${channels}`;
+    if (optionsKey !== key) {
+      optionsKey = key;
+      pair.replaceChildren(...options.split(",").map((value) => {
+        const left = Number(value) * 2 - 1;
+        const label = left < channels ? `${left}–${left + 1}` : channels === 1 ? "1 · Моно" : `${left} · Тиша справа`;
+        return new Option(label, value);
+      }));
+    }
+    if (workerRevision >= revision) {
+      currentPair = selected;
+      revision = workerRevision;
+    }
+    if (!pending) pair.value = String(currentPair);
+    pair.disabled = pending || !canEdit || pair.options.length < 2;
+  }
+
+  pair.addEventListener("change", changePair);
+  row.append(link, resize, address, audioField, error);
   container.append(row);
   return {
-    /** Show the worker's current resize on the card without polling for extra status. */
+    /** Show resize and the live audio route using the existing status poll. */
     updateStatus(worker) {
+      showAudioPair(worker);
       const value = worker?.metrics?.video_resize;
       const sizes = typeof value === "string" && /^(\d+(?:×\d+)?)→(\d+)$/.exec(value);
       resize.hidden = !sizes;
@@ -292,9 +362,10 @@ export function mountCard(container, { config }) {
         targetSize.textContent = target;
       }
     },
-    /** Release the card's link and input. */
+    /** Release the card controls and their listeners. */
     unmount() {
       address.removeEventListener("focus", selectAddress);
+      pair.removeEventListener("change", changePair);
       row.remove();
     },
   };

@@ -621,7 +621,7 @@ export function initializeGraph({ request, role, notify }) {
       if (!mountCard || cards.get(config.id) !== card) return;
       ensureModuleStyle(module);
       if (!cardViews.has(config.id)) cardViews.set(config.id, {});
-      const controller = mountCard(host, { config, request, viewState: cardViews.get(config.id) });
+      const controller = mountCard(host, { config, request, canEdit, viewState: cardViews.get(config.id) });
       card.controls = controller;
       controller.updateVisibility?.(!document.hidden && !$("workspace-view").hidden);
       const worker = workers.get(config.id);

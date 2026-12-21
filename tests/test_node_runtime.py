@@ -319,6 +319,51 @@ class ShmWakeupTests(unittest.IsolatedAsyncioTestCase):
 
 
 class WebRtcOutputTests(unittest.IsolatedAsyncioTestCase):
+    def test_mono_rings_align_samples_and_switch_without_replaying_old_audio(self):
+        """Combine two differently bounded mono rings and keep the next PTS after a pair switch."""
+        audio = node_module("webrtc-output", "audio")
+        tracks = [{"endpoint_id": f"audio-{index}", "channels": 1, "sample_rate": 48_000,
+                   "format": "F32LE", "layout": "interleaved"} for index in range(1, 5)]
+        pairs = audio.AudioPairs(tracks)
+        pairs.select(1)
+        samples = {
+            "audio-1": [MediaFrame(struct.pack("<3f", 0.125, 0.25, 0.5), 0, 62_500)],
+            "audio-2": [MediaFrame(struct.pack("<2f", -0.25, -0.5), 20_833, 41_667)],
+            "audio-3": [MediaFrame(struct.pack("<4f", 0, 0, 0, 0.75), 0, 83_333)],
+            "audio-4": [MediaFrame(struct.pack("<4f", 0, 0, 0, -0.75), 0, 83_333)],
+        }
+
+        def read(endpoint, *, newest):
+            """Return the fixture's next block for one input ring."""
+            return samples[endpoint].pop(0) if samples[endpoint] else None
+
+        reader = Mock(read=Mock(side_effect=read))
+        first = pairs.read(reader)
+        self.assertEqual(first.pts, 20_833)
+        self.assertEqual(struct.unpack("<4f", first.data), (0.25, -0.25, 0.5, -0.5))
+        pairs.select(2)
+        second = pairs.read(reader)
+        self.assertEqual(second.pts, 62_500)
+        self.assertEqual(struct.unpack("<2f", second.data), (0.75, -0.75))
+
+    async def test_hot_audio_pair_repoints_reader_only(self):
+        """Keep the live encoder and existing peers when the operator changes the source pair."""
+        worker = load_worker(ROOT, "webrtc-output")(Mock())
+        worker.context.status_snapshot.return_value = {"state": "running"}
+        worker.pipeline = Mock()
+        worker.peers = {"viewer": Mock()}
+        worker.audio = Mock(pair=1, options={1: [], 2: []})
+        worker.audio_revision = 1
+        worker.feed_ready = Mock()
+        worker.metrics = {}
+        self.assertEqual((await worker.signal({"operation": "audio-pair", "pair": 3}))["status"], 409)
+        result = await worker.signal({"operation": "audio-pair", "pair": 2})
+        self.assertEqual((result["status"], result["pair"], result["revision"]), (200, 2, 2))
+        worker.audio.select.assert_called_once_with(2)
+        worker.feed_ready.set.assert_called_once()
+        worker.pipeline.set_state.assert_not_called()
+        worker.peers["viewer"].close.assert_not_called()
+
     async def test_viewer_lease_is_scoped_to_the_private_viewer_key(self):
         """Another public viewer cannot renew or close an existing transport."""
         worker = load_worker(ROOT, "webrtc-output")(Mock())

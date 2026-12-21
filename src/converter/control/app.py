@@ -313,14 +313,34 @@ class WebRtcRequest(BaseModel):
     sdp: str | None = Field(default=None, min_length=1, max_length=12000)
 
 
+class WebRtcAudioPair(BaseModel):
+    """Select one of the worker's ordered audio pairs."""
+
+    pair: int = Field(strict=True, ge=1, le=128)
+
+
+@app.post("/api/nodes/{node_id}/webrtc/audio-pair")
+async def webrtc_audio_pair(node_id: str, body: WebRtcAudioPair, actor=Depends(node_editor)):
+    """Change the audio shared by all viewers with workspace edit permissions."""
+    return await exchange_webrtc_request(node_id, {"operation": "audio-pair", "pair": body.pair})
+
+
 @app.post("/api/nodes/{node_id}/webrtc")
 async def webrtc_signalling(node_id: str, body: WebRtcRequest):
     """Exchange SDP without login and scope each operation to its own viewer."""
-    canonical_id(node_id)
     if (re.fullmatch("[0-9a-f]{32}", body.viewer_key) is None
             or (body.operation != "offer" and body.peer_id is None)
             or (body.operation == "answer") != (body.sdp is not None)):
         raise HTTPException(400, "Некоректний запит WebRTC.")
+    return await exchange_webrtc_request(node_id, {
+        "operation": body.operation, "peer_id": body.peer_id, "sdp": body.sdp,
+        "owner": hashlib.sha256(body.viewer_key.encode()).hexdigest(),
+    })
+
+
+async def exchange_webrtc_request(node_id, payload):
+    """Deliver a validated player or operator request to the private WebRTC socket."""
+    canonical_id(node_id)
     route = await run_in_threadpool(RUNTIME.call, "worker_socket", node_id=node_id, endpoint=WEBRTC_SIGNALLING)
     if route["socket"] is None:
         raise HTTPException(409, "Нода WebRTC очікує сигнал або зупинена.")
@@ -328,10 +348,7 @@ async def webrtc_signalling(node_id: str, body: WebRtcRequest):
         async with asyncio.timeout(12):
             reader, writer = await asyncio.open_unix_connection(route["socket"])
             try:
-                await write_frame(writer, {
-                    "operation": body.operation, "peer_id": body.peer_id, "sdp": body.sdp,
-                    "owner": hashlib.sha256(body.viewer_key.encode()).hexdigest(),
-                })
+                await write_frame(writer, payload)
                 result = await read_frame(reader, timeout=10)
             finally:
                 writer.close()

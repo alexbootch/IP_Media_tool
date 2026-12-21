@@ -13,30 +13,16 @@ from converter.node_sdk.gst_shm import gst, to_gst_buffer, video_flag_map, video
 from converter.node_sdk.shm_wakeup import ShmWakeup
 from converter.runtime.protocol import peer_credentials, read_frame, write_frame
 
+from .audio import AudioPairs
 from .nvenc_settings import device_factory
 from .peer import Peer
 from .video import VIDEO_SIZES, build_video, output_mode
 
 
-PCM_BYTES = {"S16LE": 2, "S32LE": 4, "F32LE": 4}
 SIGNAL_TIMEOUT = 5
 VIEWER_LEASE = 30
 MAX_START_SKEW = 150_000_000
 SIGNALLING_ENDPOINT = "webrtc-signalling"
-
-
-def select_pcm(data, sample_bytes, channel_count, slots):
-    """Copy selected sample bytes exactly and zero-fill missing slots."""
-    if channel_count == 2 and slots == (0, 1):
-        return data
-    stride = sample_bytes * channel_count
-    pair_stride = sample_bytes * 2
-    output = bytearray(len(data) // stride * pair_stride)
-    for target, source in enumerate(slots):
-        if source is not None:
-            for offset in range(sample_bytes):
-                output[target * sample_bytes + offset::pair_stride] = data[source * sample_bytes + offset::stride]
-    return bytes(output)
 
 
 def size_label(size):
@@ -51,6 +37,9 @@ class Worker(NodeWorker):
     async def start(self):
         """Prepare the GStreamer bindings and open private signalling for this worker."""
         self.server = self.task = self.reader = self.pipeline = None
+        self.audio = self.feed_ready = None
+        self.audio_preference = 1
+        self.audio_revision = 0
         self.peers, self.handlers, self.tees = {}, set(), {}
         self.metrics = dict.fromkeys(("video_buffers", "audio_buffers", "shm_skipped", "late_drops",
                                      "timestamp_drops", "startup_drops"), 0)
@@ -100,7 +89,6 @@ class Worker(NodeWorker):
                 or video["interlace_mode"] not in {None, "progressive", "interleaved", "alternate"}):
             raise WorkerDiagnostic("unsupported_format", "WebRTC needs fixed-rate video with even dimensions.")
         self.pipeline = Gst.Pipeline.new("webrtc-output")
-        self.audio_selection = None
         app = self.make_source(Gst.Caps.from_string(video["caps"]), 2, "video")
         settings = self.video_settings()
         target = output_mode(video, settings["video_mode"])
@@ -112,8 +100,11 @@ class Worker(NodeWorker):
         link_chain(self.pipeline, app, *chain, self.tees["video"])
         sources = {"video": (video["endpoint_id"], app)}
         if audio:
-            track = audio[0]
-            sources["audio"] = (track["endpoint_id"], self.add_audio(track))
+            self.audio = AudioPairs(audio)
+            self.select_audio_pair(self.audio_preference if self.audio_preference in self.audio.options else next(iter(self.audio.options)))
+            self.metrics.update(webrtc_audio_pairs=",".join(map(str, self.audio.options)),
+                                webrtc_audio_channels=self.audio.last_channel)
+            sources["audio"] = (None, self.add_audio())
         return sources
 
     def video_settings(self):
@@ -128,26 +119,26 @@ class Worker(NodeWorker):
         settings["zerolatency"] = settings["tune"] in {"low-latency", "ultra-low-latency"}
         return settings
 
-    def add_audio(self, track):
-        """Route up to two channels of the first PCM track to 48 kHz Opus."""
+    def select_audio_pair(self, pair):
+        """Repoint the PCM reader without changing encoder caps or viewer transports."""
+        self.audio.select(pair)
+        self.audio_revision += 1
+        self.metrics.update(webrtc_audio_pair=pair, webrtc_audio_revision=self.audio_revision)
+        if self.feed_ready is not None:
+            self.feed_ready.set()
+
+    def add_audio(self):
+        """Encode the fixed mono or stereo PCM input as one 48 kHz Opus stream."""
         Gst = self.Gst
-        sample_format, count, rate = track["format"], track["channels"], track["sample_rate"]
-        if sample_format not in PCM_BYTES:
-            raise WorkerDiagnostic("unsupported_format", "WebRTC audio requires interleaved S16LE, S32LE or F32LE.")
-        channels = min(count, 2)
-        raw = (f"audio/x-raw,format={sample_format},rate={rate},channels={channels},layout=interleaved"
-               + (",channel-mask=(bitmask)0x3" if channels == 2 else ""))
-        if count > channels:
-            self.audio_selection = (PCM_BYTES[sample_format], count, (0, 1))
-        app = self.make_source(Gst.Caps.from_string(raw), 8, "audio")
-        chain = [app]
-        if sample_format != "S16LE":
-            chain.append(make(Gst, "audioconvert"))
-        if rate != 48000:
+        channels, rate = self.audio.channels, self.audio.rate
+        layout = f"channels={channels},layout=interleaved" + (",channel-mask=(bitmask)0x3" if channels == 2 else "")
+        caps = Gst.Caps.from_string(f"audio/x-raw,format=F32LE,rate={rate},{layout}")
+        app = self.make_source(caps, 8, "audio")
+        chain = [app, make(Gst, "audioconvert")]
+        if rate != 48_000:
             chain.append(make(Gst, "audioresample"))
-        if len(chain) > 1:
-            raw = Gst.Caps.from_string("audio/x-raw,format=S16LE,rate=48000")
-            chain.append(make(Gst, "capsfilter", caps=raw))
+        raw = Gst.Caps.from_string(f"audio/x-raw,format=S16LE,rate=48000,{layout}")
+        chain.append(make(Gst, "capsfilter", caps=raw))
         encoder = make(Gst, "opusenc", bitrate=96000, complexity=3)
         set_enum(encoder, "audio-type", "restricted-lowdelay")
         set_enum(encoder, "frame-size", "10")
@@ -160,19 +151,24 @@ class Worker(NodeWorker):
         sources = self.build_pipeline(contract)
         Gst = self.Gst
         wakeup = CaptureWakeup(Gst)
-        with ExitStack() as cleanup:
-            try:
-                commits = ShmWakeup((self.reader.rings[endpoint] for endpoint, _ in sources.values()), wakeup.ready.set)
-            except OSError as error:
-                raise WorkerDiagnostic("transport_error", "Cannot watch WebRTC input for SHM commits.") from error
-            cleanup.callback(commits.close)
+        self.feed_ready = wakeup.ready
+        with ExitStack() as cleanup, ExitStack() as audio_watch:
+            self.watch_input(cleanup, (sources["video"][0],), wakeup)
             wakeup.watch_bus(self.pipeline)
             cleanup.callback(wakeup.unwatch_bus, self.pipeline)
             play(Gst, self.pipeline)
             await self.context.set_state("waiting_signal")
-            await self.feed(sources, wakeup)
+            await self.feed(sources, wakeup, audio_watch)
 
-    async def feed(self, sources, wakeup):
+    def watch_input(self, cleanup, endpoints, wakeup):
+        """Subscribe only to commits from the SHM rings this feeder currently reads."""
+        try:
+            commits = ShmWakeup((self.reader.rings[endpoint] for endpoint in endpoints), wakeup.ready.set)
+        except OSError as error:
+            raise WorkerDiagnostic("transport_error", "Cannot watch WebRTC input for SHM commits.") from error
+        cleanup.callback(commits.close)
+
+    async def feed(self, sources, wakeup, audio_watch):
         """Submit live frames with a shared A/V origin and skip stale SHM history."""
         Gst = self.Gst
         loop = asyncio.get_running_loop()
@@ -180,7 +176,13 @@ class Worker(NodeWorker):
         pending, last_pts = {}, {}
         origin = anchor = None
         ready = False
+        watched_pair = None
         while True:
+            if self.audio is not None and self.audio_revision != watched_pair:
+                audio_watch.close()
+                self.watch_input(audio_watch, self.audio.endpoints, wakeup)
+                watched_pair = self.audio_revision
+                pending.pop("audio", None)
             check_bus(Gst, self.pipeline, handle_error=self.handle_peer_error)
             clock, base = self.pipeline.get_clock(), self.pipeline.get_base_time()
             now = max(0, clock.get_time() - base) if clock is not None and base not in (0, Gst.CLOCK_TIME_NONE) else None
@@ -189,8 +191,10 @@ class Worker(NodeWorker):
                 if kind in pending:
                     continue
                 crowded = app.get_property("current-level-buffers") >= app.get_property("max-buffers")
-                frame = self.reader.read(endpoint, newest=kind not in last_pts or crowded,
-                                         wrap_video=self.wrap_video if kind == "video" else None)
+                if kind == "video":
+                    frame = self.reader.read(endpoint, newest=kind not in last_pts or crowded, wrap_video=self.wrap_video)
+                else:
+                    frame = self.audio.read(self.reader, newest=crowded)
                 if frame is not None:
                     pending[kind] = frame
                     last_progress[kind] = loop.time()
@@ -219,7 +223,7 @@ class Worker(NodeWorker):
                 refill = refill or bool(pending)
                 pending.clear()
                 frame = None
-            deadline = min(last_progress.values()) + SIGNAL_TIMEOUT
+            deadline = (last_progress["video"] if ready else min(last_progress.values())) + SIGNAL_TIMEOUT
             if loop.time() >= deadline:
                 if ready:
                     self.close_peers()
@@ -228,6 +232,8 @@ class Worker(NodeWorker):
                 origin = anchor = None
                 pending.clear()
                 last_pts.clear()
+                if self.audio is not None:
+                    self.audio.reset()
                 last_progress = dict.fromkeys(sources, loop.time())
                 deadline = loop.time() + SIGNAL_TIMEOUT
             elif (not ready and len(last_pts) == len(sources)
@@ -242,8 +248,6 @@ class Worker(NodeWorker):
         """Translate one buffer to pipeline time and preserve the input field flags."""
         Gst = self.Gst
         native = sum(bit for bit, shared in self.flags if frame.flags & shared) if kind == "video" else 0
-        if kind == "audio" and self.audio_selection is not None:
-            frame = replace(frame, data=select_pcm(frame.data, *self.audio_selection))
         if frame.skipped:
             frame = replace(frame, flags=frame.flags | DISCONT)
         buffer = to_gst_buffer(Gst, frame, base=origin, video_flags=native)
@@ -285,6 +289,14 @@ class Worker(NodeWorker):
         if self.pipeline is None or self.context.status_snapshot()["state"] != "running":
             return {"status": 409, "detail": "Нода WebRTC очікує сигнал."}
         operation, owner = request.get("operation"), request.get("owner")
+        if operation == "audio-pair":
+            pair = request.get("pair")
+            if self.audio is None or type(pair) is not int or pair not in self.audio.options:
+                return {"status": 409, "detail": "Ця пара аудіодоріжок недоступна."}
+            self.audio_preference = pair
+            if pair != self.audio.pair:
+                self.select_audio_pair(pair)
+            return {"status": 200, "pair": pair, "revision": self.audio_revision, "instance_id": self.context.instance_id}
         if operation == "offer":
             return await self.open_peer(owner)
         peer_id = request.get("peer_id")
@@ -369,6 +381,9 @@ class Worker(NodeWorker):
             self.task = None
         self.close_peers()
         self.metrics.pop("video_resize", None)
+        self.audio = self.feed_ready = None
+        for key in ("webrtc_audio_pair", "webrtc_audio_pairs", "webrtc_audio_channels", "webrtc_audio_revision"):
+            self.metrics.pop(key, None)
         if self.pipeline is not None:
             self.pipeline.set_state(self.Gst.State.NULL)
             self.pipeline = None
