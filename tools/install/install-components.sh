@@ -278,6 +278,13 @@ if ((GST_READY)); then
                 warn "Optional GPU encoder $factory unavailable; CPU encoding remains possible. Check the driver and GPU capabilities."
             fi
         done
+        if [[ "$VERSION_ID" == 26.04 ]]; then
+            if timeout 30s "${GST_INSPECT[@]}" --exists cudacompositor; then
+                log 'AVAILABLE GStreamer cudacompositor'
+            else
+                warn 'Optional GPU compositor cudacompositor unavailable. Check NVRTC and NVIDIA driver access.'
+            fi
+        fi
     fi
     log '=== System Python / GI / GStreamer / GstWebRTC ==='
     if timeout 30s "${GST_PYTHON[@]}" - > "$TEMP_DIR/python-gi.txt" 2>&1 <<'PYTHON'

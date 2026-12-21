@@ -22,7 +22,7 @@ die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 
 # Select binaries, libraries, plugins and typelibs from the same prefix.
 select_runtime() {
-    local prefix=$1 version=$2 font_config
+    local prefix=$1 version=$2 font_config registry_suffix=
     export PATH="$prefix/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     export LD_LIBRARY_PATH="$prefix/lib"
     export GI_TYPELIB_PATH="$prefix/lib/girepository-1.0"
@@ -31,7 +31,15 @@ select_runtime() {
     export GST_PLUGIN_PATH_1_0=
     export GST_PLUGIN_SCANNER="$prefix/libexec/gstreamer-1.0/gst-plugin-scanner"
     export GST_PLUGIN_SCANNER_1_0="$GST_PLUGIN_SCANNER"
-    export GST_REGISTRY="${XDG_CACHE_HOME:-${HOME:-/tmp}/.cache}/gstreamer-1.0/ip-media-tool-$version.bin"
+    if [[ "$version" == "$PRIMARY" ]]; then
+        # The Ubuntu runtime package ships a versioned library, which NVCodec does not try by default.
+        if [[ -z "${GST_CUDA_NVRTC_LIBNAME:-}" && -r /usr/lib/x86_64-linux-gnu/libnvrtc.so.12 ]]; then
+            export GST_CUDA_NVRTC_LIBNAME=/usr/lib/x86_64-linux-gnu/libnvrtc.so.12
+        fi
+        # Rescan instead of reusing a registry created before NVRTC was available.
+        if [[ -n "${GST_CUDA_NVRTC_LIBNAME:-}" ]]; then registry_suffix=-nvrtc; fi
+    fi
+    export GST_REGISTRY="${XDG_CACHE_HOME:-${HOME:-/tmp}/.cache}/gstreamer-1.0/ip-media-tool-$version$registry_suffix.bin"
     unset GST_PLUGIN_PATH GST_PLUGIN_SYSTEM_PATH
     if [[ -z "${FONTCONFIG_FILE:-}" ]]; then
         for font_config in /etc/fonts/fonts.conf /usr/share/fontconfig/fonts.conf; do

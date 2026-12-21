@@ -16,3 +16,5 @@ python3-jsonschema
 avahi-daemon
 libavahi-client3
 libavahi-common3
+# The NVCodec plugin loads the CUDA runtime compiler dynamically.
+libnvrtc12

@@ -1,0 +1,20 @@
+[data-node-type="multiviewer"] .node-multiviewer__fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+[data-node-type="multiviewer"] .node-multiviewer__playback {
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.5rem 0.75rem;
+}
+
+[data-node-type="multiviewer"] .node-multiviewer__playback input {
+  min-width: 0;
+  width: 100%;
+}
+
+[data-node-type="multiviewer"] .node-multiviewer__playback span {
+  color: var(--muted);
+}
