@@ -8,13 +8,20 @@ function setOptions(select, options, value) {
 
 const UNGROUPED_BOARD = "unresolved";
 const PORT_USAGE = {
-  active: ["🔴", "Використовується"],
-  assigned: ["🟡", "Призначено іншій ноді"],
-  free: ["🟢", "Вільний"],
+  active: "зайнятий",
+  assigned: "призначений",
+  free: "вільний",
 };
 
+/** Use the driver's display numbering when it identifies every output on this board. */
+function connectorChoices(ports) {
+  const numbers = ports.map(({ display_name: name }) => /\(([1-9]\d*)\)\s*$/.exec(name ?? "")?.[1]);
+  const useDisplayNumbers = numbers.every(Boolean) && new Set(numbers).size === ports.length;
+  return ports.map((entry, index) => [entry.persistent_id, `Вихід ${useDisplayNumbers ? numbers[index] : index + 1}`]);
+}
+
 /** Keep the saved port and draft independent of inventory and usage updates. */
-function settingsController(container, fields, { board, port, hint, direction, nodeId, request, readSettings, applySettings, onPortChange }) {
+function settingsController(container, fields, { board, port, status, profile, nodeId, request, readSettings, applySettings, onPortChange }) {
   let dirty = false;
   let capabilities;
   let usage = null;
@@ -25,7 +32,7 @@ function settingsController(container, fields, { board, port, hint, direction, n
   /** Return identified connectors usable in this direction from the cached board inventory. */
   function availablePorts() {
     return (capabilities?.ports ?? []).filter((entry) =>
-      entry.identity_status === "persistent" && entry[`has_${direction}`]);
+      entry.identity_status === "persistent" && entry.has_output);
   }
 
   /** Rebuild both selectors without substituting an unavailable saved connector. */
@@ -39,30 +46,33 @@ function settingsController(container, fields, { board, port, hint, direction, n
     const knownPort = ports.find((entry) => entry.persistent_id === currentId);
     const selectedBoard = knownPort ? knownPort.board_id ?? UNGROUPED_BOARD
       : boardIds.has(board.value) ? board.value : !currentId && choices.length === 1 ? choices[0][0] : "";
-    const prompt = capabilities === undefined || capabilities?.query_running ? "Завантаження плат…"
-      : choices.length ? "Оберіть плату DeckLink" : "Плати DeckLink недоступні";
+    const prompt = capabilities === undefined || capabilities?.query_running ? "Завантаження…"
+      : choices.length ? "Оберіть плату" : "Плат не знайдено";
     setOptions(board, [["", prompt], ...choices], selectedBoard);
 
-    const connectorOptions = ports.filter((entry) => (entry.board_id ?? UNGROUPED_BOARD) === selectedBoard)
-      .map((entry) => {
-        const id = entry.persistent_id;
-        const [icon] = PORT_USAGE[usage?.[id]] ?? [];
-        return [id, `${icon ? `${icon} ` : ""}${entry.display_name || entry.model_name} (${id})`];
-      });
-    if (currentId && !knownPort) connectorOptions.push([currentId, `Збережений ID ${currentId}`]);
-    const connectorPrompt = selectedBoard ? "Оберіть роз’єм DeckLink" : "Спочатку оберіть плату DeckLink";
+    const connectorOptions = connectorChoices(ports.filter((entry) => (entry.board_id ?? UNGROUPED_BOARD) === selectedBoard));
+    if (currentId && !knownPort) connectorOptions.push([currentId, "Збережений вихід"]);
+    const connectorPrompt = selectedBoard ? "Оберіть вихід" : "Спочатку оберіть плату";
     setOptions(port, [["", connectorPrompt], ...connectorOptions], currentId);
-    refreshUsageHint();
+    refreshPort();
   }
 
-  /** Explain the selected connector's status even when the browser styles native options. */
-  function refreshUsageHint() {
+  /** Show the selected connector's availability beside its field label. */
+  function refreshPortStatus() {
     const state = usage?.[port.value];
-    hint.dataset.portUsage = state ?? "";
-    hint.textContent = !port.value ? "" : PORT_USAGE[state]?.[1] ??
-      (availablePorts().some((entry) => entry.persistent_id === port.value)
-        ? "Статус використання недоступний" : "Роз’єм відсутній у кеші");
-    hint.hidden = !hint.textContent;
+    const value = !port.value ? "" : PORT_USAGE[state] ??
+      (availablePorts().some((entry) => entry.persistent_id === port.value) ? "статус невідомий" : "недоступний");
+    status.dataset.portUsage = state ?? "";
+    status.textContent = value ? ` — ${value}` : "";
+    status.title = state === "assigned" ? "Роз’єм призначений іншій ноді, яка зараз зупинена." : "";
+  }
+
+  /** Refresh profiles from the board or the selected ungrouped port without changing the SDI mode. */
+  function refreshPort() {
+    refreshPortStatus();
+    const selectedBoard = (capabilities?.boards ?? []).find((entry) => entry.board_id === board.value);
+    const selectedPort = availablePorts().find((entry) => entry.persistent_id === port.value);
+    profile.updateModel(selectedBoard?.model_name || selectedPort?.model_name);
   }
 
   /** Reuse the runtime's usage cache while this settings form remains open. */
@@ -77,7 +87,7 @@ function settingsController(container, fields, { board, port, hint, direction, n
     const next = result?.ports ?? null;
     if (JSON.stringify(next) !== JSON.stringify(usage)) {
       usage = next;
-      refreshChoices();
+      refreshPortStatus();
     }
     usageTimer = setTimeout(pollUsage, 1500);
   }
@@ -95,7 +105,7 @@ function settingsController(container, fields, { board, port, hint, direction, n
 
   /** Update the selected status and any mode choices dependent on this connector. */
   function changePort() {
-    refreshUsageHint();
+    refreshPort();
     onPortChange?.();
   }
 
@@ -139,19 +149,81 @@ function settingsController(container, fields, { board, port, hint, direction, n
 }
 
 const DECKLINK_PROFILES = [
-  ["default", "default — зберегти поточний профіль"],
-  ["one-sub-device-full", "one-sub-device-full — 1, Full-Duplex"],
-  ["one-sub-device-half", "one-sub-device-half — 1, Half-Duplex"],
-  ["two-sub-devices-full", "two-sub-devices-full — 2, Full-Duplex"],
-  ["two-sub-devices-half", "two-sub-devices-half — 2, Half-Duplex"],
-  ["four-sub-devices-half", "four-sub-devices-half — 4, Half-Duplex"],
+  ["default", "Залишити поточний режим", "Плата зберігає чинний розподіл роз’ємів на входи й виходи."],
+  ["one-sub-device-full", "Пара SDI · окремий вхід і вихід", "Перший роз’єм пари приймає сигнал, другий віддає. Обидва можуть працювати одночасно. На Duo 2 підключіть камеру до SDI 1, а монітор — до SDI 2."],
+  ["one-sub-device-half", "Один тракт · вхід або вихід", "Плата задіює роз’єми як один тракт. Він або приймає, або віддає сигнал. Якщо одному сигналу потрібно кілька SDI-кабелів, ці роз’єми працюють разом."],
+  ["two-sub-devices-full", "Дві пари · у кожній вхід і вихід", "Плата об’єднує роз’єми у дві незалежні пари. На 8K Pro SDI 1 і SDI 3 приймають сигнал, а SDI 2 і SDI 4 віддають. Обидві пари можуть працювати одночасно."],
+  ["two-sub-devices-half", "Два незалежні роз’єми", "Плата розділяє вибрану пару. На Duo 2 SDI 1 і SDI 2 можна використати для двох камер або підключити камеру до одного, а монітор — до другого."],
+  ["four-sub-devices-half", "Чотири незалежні роз’єми", "На 8K Pro кожен із SDI 1–4 можна використати як вхід або вихід. Наприклад, три роз’єми приймають сигнали з камер, а четвертий віддає сигнал на монітор."],
 ];
+const DUO_2_PROFILES = new Set(["default", "one-sub-device-full", "two-sub-devices-half"]);
+const EIGHT_K_FULL_PROFILE = ["one-sub-device-full", "Один тракт · окремий прийом і вивід",
+  "На 8K Pro один пристрій задіює всі чотири роз’єми. SDI 1 і SDI 2 приймають сигнал, а SDI 3 і SDI 4 віддають."];
 
 /** Select the exact driver profile to apply when starting this SDI node. */
 function deckLinkProfileField(container, readOnly, defaultProfile) {
-  return appendField(container, "Профіль DeckLink", selectField(DECKLINK_PROFILES, defaultProfile), {
-    readOnly, help: "Застосовується під час запуску. Підтримка профілю залежить від плати.",
-  });
+  const select = appendField(container, "Профіль DeckLink", document.createElement("select"), { readOnly });
+  select.required = true;
+  const icon = document.createElement("span");
+  icon.className = "node-sdi-output__profile-info";
+  icon.tabIndex = 0;
+  icon.textContent = "ⓘ";
+  select.parentElement.firstElementChild.append(" ", icon);
+  let requestedProfile = defaultProfile;
+  let available = DECKLINK_PROFILES;
+  let model = "";
+
+  /** Explain the selected wiring or why an existing profile needs to be replaced. */
+  function showHelp() {
+    const option = available.find(([value]) => value === select.value);
+    select.title = option?.[1] ?? "";
+    icon.title = option?.[2] ?? "Збережений профіль недоступний для цієї плати. Оберіть профіль зі списку.";
+    icon.setAttribute("aria-label", icon.title);
+  }
+
+  /** Preserve a saved choice until the operator explicitly selects an available replacement. */
+  function refresh() {
+    const supported = available.some(([value]) => value === requestedProfile);
+    const options = supported ? available : [["", "Оберіть профіль"], ...available];
+    setOptions(select, options, supported ? requestedProfile : "");
+    if (!supported) select.options[0].disabled = true;
+    showHelp();
+  }
+
+  /** Remember the operator's selection across inventory refreshes. */
+  function changeProfile() {
+    requestedProfile = select.value;
+    showHelp();
+  }
+
+  select.addEventListener("change", changeProfile);
+  refresh();
+  return {
+    /** Load the saved choice even when the board inventory arrives later. */
+    setValue(value) {
+      requestedProfile = value ?? defaultProfile;
+      refresh();
+    },
+    /** Apply the documented Duo 2 filter and use the correct 8K Pro full-duplex description. */
+    updateModel(name) {
+      const next = name ?? "";
+      if (model === next) return;
+      model = next;
+      if (/\bduo\s*2\b/i.test(model)) {
+        available = DECKLINK_PROFILES.filter(([value]) => DUO_2_PROFILES.has(value));
+      } else if (/\b8k\s*pro\b/i.test(model)) {
+        available = DECKLINK_PROFILES.map((option) => option[0] === EIGHT_K_FULL_PROFILE[0] ? EIGHT_K_FULL_PROFILE : option);
+      } else {
+        available = DECKLINK_PROFILES;
+      }
+      refresh();
+    },
+    /** Prevent saving a profile that this board cannot apply. */
+    readValue() {
+      if (!select.value) throw new Error("Оберіть підтримуваний профіль DeckLink.");
+      return select.value;
+    },
+  };
 }
 
 const DEFAULT_DEINTERLACE_METHOD = "linear";
@@ -174,12 +246,14 @@ export function mount(container, { readOnly, nodeId, request, manifest }) {
   const fields = document.createElement("div");
   fields.className = "node-sdi-output__fields";
   container.append(fields);
-  const board = appendField(fields, "Плата DeckLink", document.createElement("select"), { readOnly });
-  const port = appendField(fields, "Роз’єм DeckLink", document.createElement("select"), { readOnly });
+  const routing = document.createElement("div");
+  routing.className = "node-sdi-output__routing";
+  fields.append(routing);
+  const board = appendField(routing, "Плата DeckLink", document.createElement("select"), { readOnly });
+  const port = appendField(routing, "Роз’єм DeckLink", document.createElement("select"), { readOnly });
   port.required = true;
-  const hint = document.createElement("small");
-  hint.className = "field-help";
-  port.parentElement.append(hint);
+  const status = document.createElement("span");
+  port.parentElement.firstElementChild.append(status);
   const defaultProfile = manifest.resource_bindings.find(({ provider }) => provider === "decklink")?.profile?.default;
   const profile = deckLinkProfileField(fields, readOnly, defaultProfile);
   const mode = appendField(fields, "Режим SDI", document.createElement("select"), { readOnly });
@@ -229,21 +303,21 @@ export function mount(container, { readOnly, nodeId, request, manifest }) {
   /** Read the current form without writing the config or changing worker state. */
   function readSettings() {
     return {
-      persistent_id: port.value, profile: profile.value, mode: mode.value, video_format: format.value,
+      persistent_id: port.value, profile: profile.readValue(), mode: mode.value, video_format: format.value,
       deinterlace_method: deinterlaceMethod.value, playout_delay_ms: delay.valueAsNumber,
     };
   }
 
   /** Load the saved playout parameters into an untouched form. */
   function applySettings(settings) {
-    profile.value = settings.profile ?? defaultProfile;
+    profile.setValue(settings.profile);
     refreshModes(settings.mode ?? "");
     format.value = settings.video_format ?? "UYVY";
     deinterlaceMethod.value = settings.deinterlace_method ?? DEFAULT_DEINTERLACE_METHOD;
     delay.value = settings.playout_delay_ms ?? 0;
   }
   const controller = settingsController(container, fields, {
-    board, port, hint, direction: "output", nodeId, request, readSettings, applySettings, onPortChange,
+    board, port, status, profile, nodeId, request, readSettings, applySettings, onPortChange,
   });
   return {
     ...controller,

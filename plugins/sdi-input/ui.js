@@ -21,7 +21,7 @@ function connectorChoices(ports) {
 }
 
 /** Keep the saved port and draft independent of inventory and usage updates. */
-function settingsController(container, fields, { board, port, status, nodeId, request, readSettings, applySettings }) {
+function settingsController(container, fields, { board, port, status, profile, nodeId, request, readSettings, applySettings }) {
   let dirty = false;
   let capabilities;
   let usage = null;
@@ -54,7 +54,7 @@ function settingsController(container, fields, { board, port, status, nodeId, re
     if (currentId && !knownPort) connectorOptions.push([currentId, "Збережений вхід"]);
     const connectorPrompt = selectedBoard ? "Оберіть вхід" : "Спочатку оберіть плату";
     setOptions(port, [["", connectorPrompt], ...connectorOptions], currentId);
-    refreshPortStatus();
+    changePort();
   }
 
   /** Show the selected connector's availability beside its field label. */
@@ -94,10 +94,18 @@ function settingsController(container, fields, { board, port, status, nodeId, re
     refreshChoices("");
   }
 
+  /** Resolve the profile list from the board or the selected ungrouped port. */
+  function changePort() {
+    refreshPortStatus();
+    const selectedBoard = (capabilities?.boards ?? []).find((entry) => entry.board_id === board.value);
+    const selectedPort = availablePorts().find((entry) => entry.persistent_id === port.value);
+    profile.updateModel(selectedBoard?.model_name || selectedPort?.model_name);
+  }
+
   fields.addEventListener("change", markDirty);
   fields.addEventListener("input", markDirty);
   board.addEventListener("change", changeBoard);
-  port.addEventListener("change", refreshPortStatus);
+  port.addEventListener("change", changePort);
   return {
     readSettings,
     /** Apply a config snapshot only while the form is untouched. */
@@ -125,7 +133,7 @@ function settingsController(container, fields, { board, port, status, nodeId, re
       usageRequest?.abort();
       clearTimeout(usageTimer);
       board.removeEventListener("change", changeBoard);
-      port.removeEventListener("change", refreshPortStatus);
+      port.removeEventListener("change", changePort);
       fields.removeEventListener("change", markDirty);
       fields.removeEventListener("input", markDirty);
       container.replaceChildren();
@@ -134,32 +142,81 @@ function settingsController(container, fields, { board, port, status, nodeId, re
 }
 
 const DECKLINK_PROFILES = [
-  ["default", "Поточний профіль", "Плата зберігає активну конфігурацію роз’ємів."],
-  ["one-sub-device-full", "1 · Full-Duplex", "Один логічний підпристрій може одночасно приймати й виводити SDI через свої роз’єми."],
-  ["one-sub-device-half", "1 · Half-Duplex", "Один логічний підпристрій працює в одному напрямку за раз: як вхід або вихід."],
-  ["two-sub-devices-full", "2 · Full-Duplex", "Два незалежні логічні підпристрої. Кожен може одночасно приймати й виводити SDI через свої роз’єми."],
-  ["two-sub-devices-half", "2 · Half-Duplex", "Два незалежні логічні підпристрої. Кожен працює як вхід або як вихід. Напрямки можна вибрати окремо."],
-  ["four-sub-devices-half", "4 · Half-Duplex", "Чотири незалежні логічні підпристрої. Кожен працює як вхід або як вихід. Напрямки можна вибрати окремо."],
+  ["default", "Залишити поточний режим", "Плата зберігає чинний розподіл роз’ємів на входи й виходи."],
+  ["one-sub-device-full", "Пара SDI · окремий вхід і вихід", "Перший роз’єм пари приймає сигнал, другий віддає. Обидва можуть працювати одночасно. На Duo 2 підключіть камеру до SDI 1, а монітор — до SDI 2."],
+  ["one-sub-device-half", "Один тракт · вхід або вихід", "Плата задіює роз’єми як один тракт. Він або приймає, або віддає сигнал. Якщо одному сигналу потрібно кілька SDI-кабелів, ці роз’єми працюють разом."],
+  ["two-sub-devices-full", "Дві пари · у кожній вхід і вихід", "Плата об’єднує роз’єми у дві незалежні пари. На 8K Pro SDI 1 і SDI 3 приймають сигнал, а SDI 2 і SDI 4 віддають. Обидві пари можуть працювати одночасно."],
+  ["two-sub-devices-half", "Два незалежні роз’єми", "Плата розділяє вибрану пару. На Duo 2 SDI 1 і SDI 2 можна використати для двох камер або підключити камеру до одного, а монітор — до другого."],
+  ["four-sub-devices-half", "Чотири незалежні роз’єми", "На 8K Pro кожен із SDI 1–4 можна використати як вхід або вихід. Наприклад, три роз’єми приймають сигнали з камер, а четвертий віддає сигнал на монітор."],
 ];
+const DUO_2_PROFILES = new Set(["default", "one-sub-device-full", "two-sub-devices-half"]);
+const EIGHT_K_FULL_PROFILE = ["one-sub-device-full", "Один тракт · окремий прийом і вивід",
+  "На 8K Pro один пристрій задіює всі чотири роз’єми. SDI 1 і SDI 2 приймають сигнал, а SDI 3 і SDI 4 віддають."];
 
 /** Select the exact driver profile to apply when starting this SDI node. */
 function deckLinkProfileField(container, readOnly, defaultProfile) {
-  const select = appendField(container, "Профіль DeckLink", selectField(DECKLINK_PROFILES, defaultProfile), { readOnly });
+  const select = appendField(container, "Профіль DeckLink", document.createElement("select"), { readOnly });
+  select.required = true;
   const icon = document.createElement("span");
   icon.className = "node-sdi-input__profile-info";
   icon.tabIndex = 0;
   icon.textContent = "ⓘ";
   select.parentElement.firstElementChild.append(" ", icon);
+  let requestedProfile = defaultProfile;
+  let available = DECKLINK_PROFILES;
+  let model = "";
 
-  /** Describe the selected profile without guessing which physical sockets the card exposes. */
+  /** Explain the selected wiring or why an existing profile needs to be replaced. */
   function showHelp() {
-    const description = DECKLINK_PROFILES.find(([value]) => value === select.value)?.[2];
-    icon.title = description ? `${description} Профіль застосовується при запуску. Прив’язка до фізичних роз’ємів залежить від моделі плати.` : "";
+    const option = available.find(([value]) => value === select.value);
+    select.title = option?.[1] ?? "";
+    icon.title = option?.[2] ?? "Збережений профіль недоступний для цієї плати. Оберіть профіль зі списку.";
     icon.setAttribute("aria-label", icon.title);
   }
 
-  select.addEventListener("change", showHelp);
-  return { select, showHelp };
+  /** Preserve a saved choice until the operator explicitly selects an available replacement. */
+  function refresh() {
+    const supported = available.some(([value]) => value === requestedProfile);
+    const options = supported ? available : [["", "Оберіть профіль"], ...available];
+    setOptions(select, options, supported ? requestedProfile : "");
+    if (!supported) select.options[0].disabled = true;
+    showHelp();
+  }
+
+  /** Remember the operator's selection across inventory refreshes. */
+  function changeProfile() {
+    requestedProfile = select.value;
+    showHelp();
+  }
+
+  select.addEventListener("change", changeProfile);
+  refresh();
+  return {
+    /** Load the saved choice even when the board inventory arrives later. */
+    setValue(value) {
+      requestedProfile = value ?? defaultProfile;
+      refresh();
+    },
+    /** Apply the documented Duo 2 filter and use the correct 8K Pro full-duplex description. */
+    updateModel(name) {
+      const next = name ?? "";
+      if (model === next) return;
+      model = next;
+      if (/\bduo\s*2\b/i.test(model)) {
+        available = DECKLINK_PROFILES.filter(([value]) => DUO_2_PROFILES.has(value));
+      } else if (/\b8k\s*pro\b/i.test(model)) {
+        available = DECKLINK_PROFILES.map((option) => option[0] === EIGHT_K_FULL_PROFILE[0] ? EIGHT_K_FULL_PROFILE : option);
+      } else {
+        available = DECKLINK_PROFILES;
+      }
+      refresh();
+    },
+    /** Prevent saving a profile that this board cannot apply. */
+    readValue() {
+      if (!select.value) throw new Error("Оберіть підтримуваний профіль DeckLink.");
+      return select.value;
+    },
+  };
 }
 
 /** Keep one expandable, on-demand MJPEG stream and its channel peaks in the card. */
@@ -341,22 +398,21 @@ export function mount(container, { readOnly, nodeId, request, manifest }) {
   const profile = deckLinkProfileField(capture, readOnly, defaultProfile);
   const channels = appendField(capture, "Вбудовані аудіоканали",
     selectField([["", "Оберіть кількість"], ["2", "2"], ["8", "8"], ["16", "16"]], ""),
-    { readOnly, help: "Вкажи кількість каналів генератора чи джерела SDI." });
+    { readOnly });
   channels.required = true;
   let measureAv;
 
   /** Read the current form without writing the config or changing worker state. */
   function readSettings() {
-    return { persistent_id: port.value, profile: profile.select.value, audio_channels: Number(channels.value),
+    return { persistent_id: port.value, profile: profile.readValue(), audio_channels: Number(channels.value),
       ...(measureAv === undefined ? {} : { measure_av: measureAv }) };
   }
 
   /** Load the saved capture parameters into an untouched form. */
   function applySettings(settings) {
-    profile.select.value = settings.profile ?? defaultProfile;
-    profile.showHelp();
+    profile.setValue(settings.profile);
     channels.value = String(settings.audio_channels ?? "");
     measureAv = settings.measure_av;
   }
-  return settingsController(container, fields, { board, port, status, nodeId, request, readSettings, applySettings });
+  return settingsController(container, fields, { board, port, status, profile, nodeId, request, readSettings, applySettings });
 }

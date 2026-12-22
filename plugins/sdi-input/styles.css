@@ -15,7 +15,7 @@
 }
 
 [data-node-type="sdi-input"] .node-sdi-input__capture {
-  grid-template-columns: minmax(0, 5fr) minmax(0, 4fr);
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
 }
 
 [data-node-type="sdi-input"] .node-sdi-input__fields :is(label, select) { min-width: 0; }
