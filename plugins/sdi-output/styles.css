@@ -20,12 +20,12 @@
 
 [data-node-type="sdi-output"] :is(.node-sdi-output__routing, .node-sdi-output__pair) :is(label, select) { min-width: 0; }
 
-[data-node-type="sdi-output"] .node-sdi-output__profile-info {
+[data-node-type="sdi-output"] .node-sdi-output__field-info {
   color: var(--muted);
   cursor: help;
 }
 
-[data-node-type="sdi-output"] .node-sdi-output__profile-info:focus-visible { outline: 1px solid var(--accent); }
+[data-node-type="sdi-output"] .node-sdi-output__field-info:focus-visible { outline: 1px solid var(--accent); }
 
 [data-node-type="sdi-output"] [data-port-usage="active"] { color: var(--danger); }
 [data-node-type="sdi-output"] [data-port-usage="assigned"] { color: var(--warning, #e4bd76); }

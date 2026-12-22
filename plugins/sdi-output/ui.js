@@ -160,15 +160,23 @@ const DUO_2_PROFILES = new Set(["default", "one-sub-device-full", "two-sub-devic
 const EIGHT_K_FULL_PROFILE = ["one-sub-device-full", "Один тракт · окремий прийом і вивід",
   "На 8K Pro один пристрій задіює всі чотири роз’єми. SDI 1 і SDI 2 приймають сигнал, а SDI 3 і SDI 4 віддають."];
 
+/** Add a focusable help icon next to a settings label. */
+function appendInfoIcon(field, help = "") {
+  const icon = document.createElement("span");
+  icon.className = "node-sdi-output__field-info";
+  icon.tabIndex = 0;
+  icon.textContent = "ⓘ";
+  icon.title = help;
+  icon.setAttribute("aria-label", help);
+  field.parentElement.firstElementChild.append(" ", icon);
+  return icon;
+}
+
 /** Select the exact driver profile to apply when starting this SDI node. */
 function deckLinkProfileField(container, readOnly, defaultProfile) {
   const select = appendField(container, "Профіль DeckLink", document.createElement("select"), { readOnly });
   select.required = true;
-  const icon = document.createElement("span");
-  icon.className = "node-sdi-output__profile-info";
-  icon.tabIndex = 0;
-  icon.textContent = "ⓘ";
-  select.parentElement.firstElementChild.append(" ", icon);
+  const icon = appendInfoIcon(select);
   let requestedProfile = defaultProfile;
   let available = DECKLINK_PROFILES;
   let model = "";
@@ -264,10 +272,9 @@ export function mount(container, { readOnly, nodeId, request, manifest }) {
   mode.required = true;
   const format = appendField(video, "Формат відео",
     selectField([["UYVY", "UYVY · 8 біт"], ["v210", "v210 · 10 біт"]], "UYVY"), { readOnly });
-  const deinterlaceMethod = appendField(video, "Метод деінтерлейсу",
-    selectField(DEINTERLACE_METHODS, DEFAULT_DEINTERLACE_METHOD), {
-      readOnly, help: "Застосовується, коли вихід перетворює поля джерела на прогресивні кадри.",
-    });
+  const deinterlaceMethod = appendField(video, "Деінтерлейс",
+    selectField(DEINTERLACE_METHODS, DEFAULT_DEINTERLACE_METHOD), { readOnly });
+  appendInfoIcon(deinterlaceMethod, "Застосовується, коли вихід перетворює поля джерела на прогресивні кадри.");
   const delay = document.createElement("input");
   delay.type = "number";
   delay.min = "0";
