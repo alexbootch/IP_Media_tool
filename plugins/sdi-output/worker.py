@@ -295,6 +295,8 @@ class Worker(NodeWorker):
     async def consume(self, contract):
         """Manage the wakeup sources for one SDI output generation."""
         sources = self.build_pipeline(contract)
+        # Temporarily isolate borrowed SHM memory from same-format UYVY playout.
+        copy_video = contract["video"]["format"] == self.settings.get("video_format", "UYVY") == "UYVY"
         wakeup = CaptureWakeup(self.Gst)
         with ExitStack() as cleanup:
             try:
@@ -310,11 +312,12 @@ class Worker(NodeWorker):
                 pad = app.get_static_pad("src")
                 probe = pad.add_probe(self.Gst.PadProbeType.BUFFER, self.on_source_buffer, wakeup)
                 cleanup.callback(pad.remove_probe, probe)
-            await self.playout(sources, wakeup)
+            await self.playout(sources, wakeup, copy_video=copy_video)
 
-    async def playout(self, sources, wakeup):
+    async def playout(self, sources, wakeup, *, copy_video=False):
         """Read all endpoints fairly using one epoch, with wakeups at the next useful deadlines."""
         Gst = self.Gst
+        wrap_video = None if copy_video else self.wrap_video_slot
         pending, last_pts, submitted = {}, {}, {}
         discontinuous = set(sources)
         origin = anchor = None
@@ -335,7 +338,7 @@ class Worker(NodeWorker):
             refill = False
             for kind, (endpoint, app, maximum) in sources.items():
                 if kind not in pending and app.get_property("current-level-buffers") < maximum:
-                    frame = self.reader.read(endpoint, newest=kind not in submitted, wrap_video=self.wrap_video_slot)
+                    frame = self.reader.read(endpoint, newest=kind not in submitted, wrap_video=wrap_video)
                     if frame is not None:
                         counter = "shm_skipped" if kind in submitted else "startup_drops"
                         self.metrics[counter] += frame.skipped
