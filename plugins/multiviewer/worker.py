@@ -14,7 +14,7 @@ from converter.node_sdk.shm_wakeup import ShmWakeup
 from converter.runtime.protocol import peer_credentials, read_frame, write_frame
 
 from .audio import BLOCK_NS, NS, SILENCE, TileAudio, build_audio
-from .overlay import OVERLAY_FPS, TileOverlay
+from .overlay import OVERLAY_FPS, TileOverlay, meter_bounds
 from .peer import Peer
 from .video import SIZES, build_canvas, input_chain, link_tile, tile_bounds
 
@@ -147,6 +147,17 @@ class Worker(NodeWorker):
         """Prefer a manual tile name, then the connected node name and the input number."""
         return names.get(port, "").strip() or self.context.input_source_names.get(port) or f"Джерело {self.inputs[port] + 1}"
 
+    def player_overlay(self):
+        """Describe only the title rectangles and names exposed to mosaic viewers."""
+        names = self.context.live_settings.get("tile_names", {})
+        labels = []
+        for port, index in self.inputs.items():
+            bounds = tile_bounds(index, len(self.inputs), self.width, self.height)
+            x, y, _, _ = bounds
+            meter_x, _, _, height = meter_bounds(bounds)
+            labels.append({"x": x, "y": y, "width": meter_x - x, "height": height, "text": self.tile_name(port, names)})
+        return {"width": self.width, "height": self.height, "labels": labels}
+
     async def playout(self):
         """Pace audio every 20 ms and overlay updates at 10 Hz from the pipeline clock."""
         next_audio = next_overlay = 0
@@ -163,11 +174,10 @@ class Worker(NodeWorker):
                 next_audio += BLOCK_NS
             if next_overlay <= now + overlay_lead:
                 next_overlay = (now + overlay_lead) // OVERLAY_NS * OVERLAY_NS
-                names = self.context.live_settings.get("tile_names", {})
                 for port, overlay in self.overlays.items():
                     audio = self.tile_audio.get(port)
                     levels = audio.take_levels(port in self.tile_clocks) if audio is not None else (0, 0)
-                    overlay.push(self.Gst, next_overlay, OVERLAY_NS, self.tile_name(port, names), levels,
+                    overlay.push(self.Gst, next_overlay, OVERLAY_NS, levels,
                                  self.inputs[port] + 1 == self.audio_pair)
                 next_overlay += OVERLAY_NS
             deadline = min(next_audio + BLOCK_NS, next_overlay - overlay_lead)
@@ -397,7 +407,7 @@ class Worker(NodeWorker):
         if peer.closed:
             return {"status": 404, "detail": "Сесію WebRTC завершено."}
         self.renew_peer(peer_id, peer)
-        return {"status": 200}
+        return {"status": 200, "player_overlay": self.player_overlay()} if operation == "keepalive" else {"status": 200}
 
     async def open_peer(self, owner):
         """Reuse the encoded H.264 stream and allocate a private ICE transport for this viewer."""
@@ -415,7 +425,8 @@ class Worker(NodeWorker):
         except BaseException:
             self.remove_peer(peer_id)
             raise
-        return {"status": 200, "peer_id": peer_id, "sdp": offer, "name": self.name}
+        return {"status": 200, "peer_id": peer_id, "sdp": offer, "name": self.name,
+                "player_overlay": self.player_overlay()}
 
     def renew_peer(self, peer_id, peer):
         """Expire abandoned browser sessions with a single timer per viewer."""

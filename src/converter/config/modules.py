@@ -73,7 +73,10 @@ class ModuleRegistry:
                 sockets = manifest["worker"].get("sockets", {})
                 if len(set(sockets.values())) != len(sockets):
                     raise ConfigError("invalid_module", "Worker sockets must have distinct filenames.")
-                for name in ("worker.py", "ui.js", "styles.css", "README.md", "config.schema.json"):
+                required_files = ("worker.py", "ui.js", "styles.css", "README.md", "config.schema.json")
+                if manifest["ui"].get("player_overlay"):
+                    required_files += ("player.js", "player.css")
+                for name in required_files:
                     path = directory / name
                     if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(directory):
                         raise ConfigError("invalid_module", "Required plugin file is absent or unsafe.")

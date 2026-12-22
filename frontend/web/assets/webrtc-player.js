@@ -54,10 +54,21 @@ function disconnect() {
   attempt.abort.abort();
   clearTimeout(attempt.deadline);
   clearTimeout(attempt.heartbeat);
+  attempt.overlay?.unmount();
   attempt.connection.close();
   video.srcObject = null;
   if (attempt.peerId) {
     void signalPeer(attempt, "close", {}, true).catch(() => {});
+  }
+}
+
+/** Mount the watched node's optional overlay without delaying the video connection. */
+async function loadOverlay(attempt) {
+  try {
+    const { mountPlayerOverlay } = await import(`/watch/${encodeURIComponent(nodeId)}/player.js`);
+    if (active === attempt) attempt.overlay = mountPlayerOverlay(video, attempt.overlayData);
+  } catch {
+    // The media player remains usable when an optional overlay cannot load.
   }
 }
 
@@ -106,11 +117,18 @@ async function connect() {
 
   /** Keep this transport open only while its viewer page remains active. */
   async function renew() {
+    let data;
     try {
-      await signalPeer(attempt, "keepalive");
-      if (active === attempt) attempt.heartbeat = setTimeout(renew, 10000);
+      data = await signalPeer(attempt, "keepalive");
     } catch (error) {
       reconnect(attempt, error);
+      return;
+    }
+    if (active !== attempt) return;
+    attempt.heartbeat = setTimeout(renew, attempt.overlayData ? 2000 : 10000);
+    if (data.player_overlay) {
+      attempt.overlayData = data.player_overlay;
+      attempt.overlay?.update(attempt.overlayData);
     }
   }
 
@@ -121,11 +139,15 @@ async function connect() {
     const offer = await signalPeer(attempt, "offer");
     attempt.peerId = offer.peer_id;
     document.querySelector("#stream-name").textContent = offer.name;
+    if (offer.player_overlay) {
+      attempt.overlayData = offer.player_overlay;
+      void loadOverlay(attempt);
+    }
     await connection.setRemoteDescription({ type: "offer", sdp: offer.sdp });
     await connection.setLocalDescription(await connection.createAnswer());
     await gatherCandidates(connection, signal);
     await signalPeer(attempt, "answer", { sdp: connection.localDescription.sdp });
-    if (active === attempt) attempt.heartbeat = setTimeout(renew, 10000);
+    if (active === attempt) attempt.heartbeat = setTimeout(renew, attempt.overlayData ? 2000 : 10000);
   } catch (error) {
     reconnect(attempt, error);
   }

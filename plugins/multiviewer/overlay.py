@@ -1,4 +1,4 @@
-"""Draw only small label and meter images, then composite them over the CUDA canvas."""
+"""Draw a small BGRA meter patch for each tile before CUDA composition."""
 
 from converter.node_sdk import WorkerDiagnostic
 from converter.node_sdk.gst_pipeline import link_chain, make, set_enum
@@ -7,49 +7,30 @@ from .video import link_tile
 
 
 OVERLAY_FPS = 10
+BACKGROUND = bytes((28, 20, 13, 255))
+TRACK = bytes((71, 59, 46, 255))
+SELECTED = bytes((168, 201, 38, 255))
+SEGMENTS = ((0, 18, bytes((120, 199, 38, 255))), (18, 22, bytes((64, 191, 242, 255))),
+            (22, 24, bytes((82, 82, 245, 255))))
 
 
-def renderer_bindings():
-    """Load the text renderer and name the failing dependency in the worker log."""
-    component = "PyCairo (python3-cairo)"
-    try:
-        import cairo
-
-        component = "PyGObject Cairo bridge (python3-gi-cairo)"
-        import gi
-
-        gi.require_foreign("cairo")
-        component = "Pango and PangoCairo typelibs (gir1.2-pango-1.0)"
-        gi.require_version("Pango", "1.0")
-        gi.require_version("PangoCairo", "1.0")
-        from gi.repository import Pango, PangoCairo
-    except (ImportError, ValueError) as error:
-        raise WorkerDiagnostic("dependency_unavailable", f"Cannot load {component} for multiviewer tile labels.") from error
-    return cairo, Pango, PangoCairo
+def meter_bounds(bounds):
+    """Return the small even rectangle at the upper right of a tile."""
+    x, y, width, height = bounds
+    meter_width = 2 * (max(34, min(120, width // 4)) // 2) + 16
+    meter_height = max(20, min(32, height // 10 // 2 * 2))
+    return x + width - meter_width, y, meter_width, meter_height
 
 
 class TileOverlay:
-    """Cache a tile's overlay pixels until its name, audio selection or levels change."""
+    """Cache and upload the video meter patch whenever its levels or selection change."""
 
     def __init__(self, Gst, pipeline, compositor, bounds):
-        """Prepare the text surface and a bounded CUDA upload branch above the tile."""
-        cairo, Pango, self.PangoCairo = renderer_bindings()
-        x, y, width, height = bounds
-        self.width = width
-        self.height = max(20, min(32, height // 10 // 2 * 2))
-        self.meter_width = max(34, min(120, width // 4))
-        self.surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, self.height)
-        self.context = cairo.Context(self.surface)
-        self.layout = self.PangoCairo.create_layout(self.context)
-        font = Pango.FontDescription.from_string("Sans Medium")
-        font.set_absolute_size((self.height - 7) * Pango.SCALE)
-        self.layout.set_font_description(font)
-        self.layout.set_single_paragraph_mode(True)
-        self.layout.set_ellipsize(Pango.EllipsizeMode.END)
-        self.layout.set_width((width - self.meter_width - 24) * Pango.SCALE)
+        """Create one bounded GPU input for the meter patch above the tile."""
+        x, y, self.width, self.height = meter_bounds(bounds)
         self.key = self.pixels = None
         caps = Gst.Caps.from_string(
-            f"video/x-raw,format=BGRA,width={width},height={self.height},"
+            f"video/x-raw,format=BGRA,width={self.width},height={self.height},"
             f"framerate={OVERLAY_FPS}/1,pixel-aspect-ratio=1/1,colorimetry=sRGB"
         )
         self.app = make(Gst, "appsrc", caps=caps, is_live=True, format=Gst.Format.TIME,
@@ -57,45 +38,35 @@ class TileOverlay:
         set_enum(self.app, "leaky-type", "downstream")
         upload = make(Gst, "cudaupload")
         link_chain(pipeline, self.app, upload)
-        link_tile(Gst, compositor, upload.get_static_pad("src"), (x, y, width, self.height), layer=2)
+        link_tile(Gst, compositor, upload.get_static_pad("src"), (x, y, self.width, self.height), layer=2)
 
-    def draw(self, name, levels, selected):
-        """Paint the source name and two peak bars using an opaque BGRA strip."""
-        ctx = self.context
-        ctx.set_source_rgb(0.05, 0.08, 0.11)
-        ctx.paint()
-        if selected:
-            ctx.set_source_rgb(0.15, 0.79, 0.66)
-            ctx.rectangle(0, 0, 3, self.height)
-            ctx.fill()
-        self.layout.set_text(" ".join(name.split()), -1)
-        _, text_height = self.layout.get_pixel_size()
-        ctx.move_to(8, max(0, (self.height - text_height) // 2))
-        ctx.set_source_rgb(0.87, 0.93, 0.98)
-        self.PangoCairo.show_layout(ctx, self.layout)
-        left = self.width - self.meter_width - 8
-        height = max(3, self.height // 6)
-        for top, level in zip((self.height // 2 - height - 2, self.height // 2 + 2), levels):
-            ctx.set_source_rgb(0.18, 0.23, 0.28)
-            ctx.rectangle(left, top, self.meter_width, height)
-            ctx.fill()
-            for start, end, color in ((0, 18, (0.15, 0.78, 0.47)), (18, 22, (0.95, 0.75, 0.25)),
-                                      (22, 24, (0.96, 0.32, 0.32))):
+    def draw(self, levels, selected):
+        """Paint each channel as a quantized three-color bar on an opaque patch."""
+        edge = SELECTED * 3 if selected else BACKGROUND * 3
+        padding = BACKGROUND * 5
+        track_width = self.width - 16
+        empty_row = edge + BACKGROUND * (self.width - 3)
+        pixels = bytearray(empty_row * self.height)
+        bar_height = max(3, self.height // 6)
+        stride = self.width * 4
+        for top, level in zip((self.height // 2 - bar_height - 2, self.height // 2 + 2), levels):
+            track = bytearray(TRACK * track_width)
+            for start, stop, color in SEGMENTS:
                 if level > start:
-                    ctx.set_source_rgb(*color)
-                    ctx.rectangle(left + self.meter_width * start / 24, top,
-                                  self.meter_width * (min(level, end) - start) / 24, height)
-                    ctx.fill()
-        self.surface.flush()
-        return bytes(self.surface.get_data())
+                    left = track_width * start // 24
+                    right = track_width * min(level, stop) // 24
+                    track[left * 4:right * 4] = color * (right - left)
+            row = edge + padding + bytes(track) + BACKGROUND * 8
+            pixels[top * stride:(top + bar_height) * stride] = row * bar_height
+        return bytes(pixels)
 
-    def push(self, Gst, pts, duration, name, levels, selected):
-        """Submit a fresh timestamp while reusing the pixels between meter changes."""
-        key = (name, levels, selected)
+    def push(self, Gst, pts, duration, levels, selected):
+        """Submit the meter patch on the mosaic's video timeline."""
+        key = levels, selected
         if key != self.key:
             self.pixels = self.draw(*key)
             self.key = key
         buffer = Gst.Buffer.new_wrapped(self.pixels)
         buffer.pts, buffer.duration = pts, duration
         if self.app.emit("push-buffer", buffer) != Gst.FlowReturn.OK:
-            raise WorkerDiagnostic("pipeline_error", "The CUDA compositor rejected a tile overlay.")
+            raise WorkerDiagnostic("pipeline_error", "The CUDA compositor rejected a tile meter patch.")

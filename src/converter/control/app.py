@@ -541,4 +541,21 @@ def webrtc_player(node_id: str):
     return FileResponse(WEB / "watch.html")
 
 
+@app.get("/watch/{node_id}/{asset}")
+def webrtc_player_asset(node_id: str, asset: Literal["player.js", "player.css"]):
+    """Serve only the public player assets explicitly enabled by the watched module."""
+    canonical_id(node_id)
+    node_type = NODES.get(node_id)["type"]
+    if MODULES.get_worker_socket(node_type, WEBRTC_SIGNALLING) is None:
+        raise HTTPException(404, "Ноду WebRTC не знайдено.")
+    manifest = MODULES.get(node_type)["manifest"]
+    if not manifest["ui"].get("player_overlay"):
+        raise HTTPException(404, "Накладка плеєра недоступна.")
+    directory = MODULES.directory / node_type
+    path = directory / asset
+    if directory.is_symlink() or path.resolve() != path or not path.is_file():
+        raise HTTPException(404, "Ресурс модуля недоступний.")
+    return FileResponse(path, media_type="text/javascript" if asset == "player.js" else "text/css")
+
+
 app.mount("/assets", StaticFiles(directory=WEB / "assets"), name="assets")

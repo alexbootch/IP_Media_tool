@@ -13,7 +13,7 @@
     "live_settings": ["tile_names"],
     "sockets": { "webrtc-signalling": "webrtc.sock" }
   },
-  "ui": { "path": "ui.js", "stylesheet": "styles.css" },
+  "ui": { "path": "ui.js", "stylesheet": "styles.css", "player_overlay": true },
   "config_schema": "config.schema.json",
   "ports": [],
   "input_port_groups": [

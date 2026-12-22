@@ -1,0 +1,38 @@
+.multiviewer-player-stage {
+  position: relative;
+  overflow: hidden;
+  border-radius: 0.5rem;
+  background: #000;
+}
+
+.multiviewer-player-stage video {
+  object-fit: contain;
+  object-position: center;
+  border-radius: 0;
+}
+
+.multiviewer-player-stage:fullscreen video {
+  height: 100%;
+  max-height: none;
+}
+
+.multiviewer-player-titles {
+  position: absolute;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.multiviewer-player-titles span {
+  position: absolute;
+  align-content: center;
+  padding-inline: 0.4em;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  background: var(--panel, #0d141c);
+  color: var(--text, #deedf9);
+  line-height: 1;
+}
+
+.multiviewer-player-fullscreen { margin-top: 0.5rem; }
+.multiviewer-player-fullscreen[hidden] { display: none; }
