@@ -396,7 +396,7 @@ export function mount(container, { readOnly, nodeId, request, manifest }) {
   port.parentElement.firstElementChild.append(status);
   const defaultProfile = manifest.resource_bindings.find(({ provider }) => provider === "decklink")?.profile?.default;
   const profile = deckLinkProfileField(capture, readOnly, defaultProfile);
-  const channels = appendField(capture, "Вбудовані аудіоканали",
+  const channels = appendField(capture, "Аудіоканали",
     selectField([["", "Оберіть кількість"], ["2", "2"], ["8", "8"], ["16", "16"]], ""),
     { readOnly });
   channels.required = true;
