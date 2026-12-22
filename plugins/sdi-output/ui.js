@@ -248,19 +248,23 @@ export function mount(container, { readOnly, nodeId, request, manifest }) {
   container.append(fields);
   const routing = document.createElement("div");
   routing.className = "node-sdi-output__routing";
-  fields.append(routing);
+  const timing = document.createElement("div");
+  timing.className = "node-sdi-output__pair";
+  const video = document.createElement("div");
+  video.className = "node-sdi-output__pair";
+  fields.append(routing, timing, video);
   const board = appendField(routing, "Плата DeckLink", document.createElement("select"), { readOnly });
   const port = appendField(routing, "Роз’єм DeckLink", document.createElement("select"), { readOnly });
   port.required = true;
   const status = document.createElement("span");
   port.parentElement.firstElementChild.append(status);
   const defaultProfile = manifest.resource_bindings.find(({ provider }) => provider === "decklink")?.profile?.default;
-  const profile = deckLinkProfileField(fields, readOnly, defaultProfile);
-  const mode = appendField(fields, "Режим SDI", document.createElement("select"), { readOnly });
+  const profile = deckLinkProfileField(timing, readOnly, defaultProfile);
+  const mode = appendField(timing, "Режим SDI", document.createElement("select"), { readOnly });
   mode.required = true;
-  const format = appendField(fields, "Формат відео",
+  const format = appendField(video, "Формат відео",
     selectField([["UYVY", "UYVY · 8 біт"], ["v210", "v210 · 10 біт"]], "UYVY"), { readOnly });
-  const deinterlaceMethod = appendField(fields, "Метод деінтерлейсу",
+  const deinterlaceMethod = appendField(video, "Метод деінтерлейсу",
     selectField(DEINTERLACE_METHODS, DEFAULT_DEINTERLACE_METHOD), {
       readOnly, help: "Застосовується, коли вихід перетворює поля джерела на прогресивні кадри.",
     });

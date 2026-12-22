@@ -3,14 +3,22 @@
   gap: var(--node-field-gap);
 }
 
-[data-node-type="sdi-output"] .node-sdi-output__routing {
+[data-node-type="sdi-output"] :is(.node-sdi-output__routing, .node-sdi-output__pair) {
   display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
   gap: var(--node-field-gap);
+}
+
+[data-node-type="sdi-output"] .node-sdi-output__routing {
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
   align-items: end;
 }
 
-[data-node-type="sdi-output"] .node-sdi-output__routing :is(label, select) { min-width: 0; }
+[data-node-type="sdi-output"] .node-sdi-output__pair {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+}
+
+[data-node-type="sdi-output"] :is(.node-sdi-output__routing, .node-sdi-output__pair) :is(label, select) { min-width: 0; }
 
 [data-node-type="sdi-output"] .node-sdi-output__profile-info {
   color: var(--muted);
