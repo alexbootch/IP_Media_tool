@@ -66,6 +66,8 @@ class WorkerContext:
         self._journal = deque(maxlen=64)
         self.media_root = None
         self.worker_sockets = MappingProxyType({})
+        self._input_source_names = {}
+        self.input_source_names = MappingProxyType(self._input_source_names)
         self.generations = {}
         self.live_generations = {}
         self.contract_revisions = {}

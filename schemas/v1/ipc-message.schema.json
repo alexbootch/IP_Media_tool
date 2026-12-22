@@ -21,6 +21,7 @@
         "properties": {
           "local_port_id": { "$ref": "common.schema.json#/$defs/identifier" },
           "contract": { "anyOf": [{ "type": "null" }, { "$ref": "media-contract.schema.json" }] },
+            "source_name": { "type": ["string", "null"], "minLength": 1, "maxLength": 100 },
           "route": {
             "type": "object", "additionalProperties": false, "required": ["revision", "source"],
             "properties": {

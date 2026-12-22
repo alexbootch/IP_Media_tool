@@ -24,6 +24,7 @@
       "required": ["path", "class_name"],
       "properties": {
         "path": { "const": "worker.py" }, "class_name": { "const": "Worker" },
+        "source_names": { "type": "boolean" },
         "sockets": {
           "type": "object", "maxProperties": 16,
           "propertyNames": { "$ref": "common.schema.json#/$defs/identifier" },

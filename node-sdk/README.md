@@ -20,6 +20,8 @@ SDK context надає `publish_status(status)`, `set_state(state, error=None)`,
 
 `hot: true` у `input_port_groups` дозволяє змінювати з’єднання всіх увімкнених входів групи під час роботи. `hot_setting` дозволяє вказати список окремих входів через налаштування. SDK передає ці ID у `context.live_inputs`. Runtime зберігає зміни з’єднань із перевіркою ревізії й надсилає поточний контракт або `None` через `on_contract`. Воркер отримує свій конфіг і ревізію запуску в `context.config`.
 
+`worker.source_names: true` у manifest додає назви підключених нод до підписки. `context.input_source_names` надає доступну лише для читання відповідність ID локального входу та назви джерела. Назва може оновитися без зміни медіаконтракту й виклику `on_contract`.
+
 `create_shm_reference_generation()` підтримує посилання на відеокільце разом із власними аудіокільцями через `owned_audio`, `buffers` та `audio_order`. Власний звук використовує часовий домен відео. Runtime перевіряє фізичні заголовки власних кілець і залежності посилань окремо. `open_shm(contract, endpoints=...)` відкриває вказані кільця, а `read_timing(endpoint_id)` читає заголовок останнього кадру без медіаданих.
 
 Resource leases надає runtime через context після центральної перевірки; worker не має власної глобальної таблиці бронювань. У `resource_bindings` для DeckLink модуль може оголосити `"profile": { "setting": "profile", "default": "two-sub-devices-half" }`. Runtime читає значення з вказаного поля конфігу, застосовує профіль перед запуском і бронює порт за persistent ID. Значення `default` залишає активний профіль плати. Контракт та status — immutable snapshots для споживачів. Worker не змінює вкладені об’єкти вже опублікованого snapshot.

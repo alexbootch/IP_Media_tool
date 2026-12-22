@@ -13,6 +13,8 @@ from converter.node_sdk.gst_shm import gst, to_gst_buffer, video_flag_map, video
 from converter.node_sdk.shm_wakeup import ShmWakeup
 from converter.runtime.protocol import peer_credentials, read_frame, write_frame
 
+from .audio import BLOCK_NS, NS, SILENCE, TileAudio, build_audio
+from .overlay import OVERLAY_FPS, TileOverlay
 from .peer import Peer
 from .video import SIZES, build_canvas, input_chain, link_tile, tile_bounds
 
@@ -21,6 +23,7 @@ SIGNALLING = "webrtc-signalling"
 SIGNAL_TIMEOUT = 0.75
 VIEWER_LEASE = 30
 MAX_VIEWERS = 16
+OVERLAY_NS = NS // OVERLAY_FPS
 
 
 class Worker(NodeWorker):
@@ -28,9 +31,11 @@ class Worker(NodeWorker):
 
     async def start(self):
         """Start the fixed canvas and open the declared private signalling socket."""
-        self.server = self.pipeline = self.monitor_task = None
+        self.server = self.pipeline = self.monitor_task = self.playout_task = None
         self.tasks, self.tiles, self.peers, self.handlers = {}, {}, {}, set()
-        self.metrics = dict.fromkeys(("video_buffers", "shm_skipped", "timestamp_drops", "input_errors"), 0)
+        self.audio_tasks, self.tile_audio, self.tile_clocks = {}, {}, {}
+        self.audio_pair, self.audio_revision = 1, 0
+        self.metrics = dict.fromkeys(("video_buffers", "audio_buffers", "shm_skipped", "timestamp_drops", "input_errors"), 0)
         self.Gst = gst()
         import gi
 
@@ -52,6 +57,12 @@ class Worker(NodeWorker):
         self.pipeline = self.Gst.Pipeline.new("multiviewer")
         self.compositor, self.tee = build_canvas(self.Gst, self.pipeline, self.width, self.height,
                                                  self.fps, settings.get("bitrate_kbps", 4000))
+        self.audio_app, self.audio_tee = build_audio(self.Gst, self.pipeline)
+        self.overlays = {
+            port: TileOverlay(self.Gst, self.pipeline, self.compositor,
+                              tile_bounds(index, len(self.inputs), self.width, self.height))
+            for port, index in self.inputs.items()
+        }
         path = self.context.socket_path(SIGNALLING)
         try:
             self.server = await asyncio.start_unix_server(self.handle_signalling, path, backlog=16)
@@ -63,6 +74,7 @@ class Worker(NodeWorker):
         self.tee.get_static_pad("sink").add_probe(self.Gst.PadProbeType.BUFFER, self.first_picture)
         await self.context.set_state("waiting_signal")
         self.monitor_task = asyncio.create_task(self.monitor())
+        self.playout_task = asyncio.create_task(self.playout())
 
     def first_picture(self, _pad, _info):
         """Notify asyncio once the encoder has delivered the first H.264 picture."""
@@ -92,15 +104,88 @@ class Worker(NodeWorker):
         """Replace only the affected tile when its connection or generation changes."""
         if local_port_id not in self.inputs:
             return
-        previous = self.tasks.pop(local_port_id, None)
-        if previous is not None:
-            previous.cancel()
-            await asyncio.gather(previous, return_exceptions=True)
+        previous = [task for task in (self.tasks.pop(local_port_id, None), self.audio_tasks.pop(local_port_id, None))
+                    if task is not None]
+        for task in previous:
+            task.cancel()
+        await asyncio.gather(*previous, return_exceptions=True)
         if contract is not None:
             if contract["video"] is None:
                 self.report_input_error(local_port_id, "Вхідний контракт не містить відео.")
             else:
                 self.tasks[local_port_id] = asyncio.create_task(self.feed_tile(local_port_id, contract))
+                audio = TileAudio(contract["audio"])
+                if audio.endpoints:
+                    self.audio_tasks[local_port_id] = asyncio.create_task(self.feed_audio(local_port_id, contract, audio))
+
+    async def feed_audio(self, port, contract, audio):
+        """Open only two PCM channels and leave video unaffected by a failed audio ring."""
+        reader = watch = None
+        ready = asyncio.Event()
+        try:
+            reader = self.context.open_shm(contract, endpoints=set(audio.endpoints))
+            watch = ShmWakeup(reader.rings.values(), ready.set)
+            self.tile_audio[port] = audio
+            await audio.consume(reader, ready)
+        except GenerationRetired:
+            pass
+        except (ConfigError, OSError):
+            self.report_input_error(port, "Не вдалося прочитати аудіо плитки.")
+        finally:
+            self.tile_audio.pop(port, None)
+            if watch is not None:
+                watch.close()
+            if reader is not None:
+                reader.close()
+
+    def running_time(self):
+        """Get the common running time for video, overlays, and routed audio."""
+        clock, base = self.pipeline.get_clock(), self.pipeline.get_base_time()
+        return max(0, clock.get_time() - base) if clock is not None and base not in (0, self.Gst.CLOCK_TIME_NONE) else None
+
+    def tile_name(self, port):
+        """Show the upstream config display name or the fixed input number when unassigned."""
+        return self.context.input_source_names.get(port) or f"Джерело {self.inputs[port] + 1}"
+
+    async def playout(self):
+        """Pace audio every 20 ms and overlay updates at 10 Hz from the pipeline clock."""
+        next_audio = next_overlay = 0
+        overlay_lead = NS // self.fps
+        while True:
+            now = self.running_time()
+            if now is None:
+                await asyncio.sleep(BLOCK_NS / NS)
+                continue
+            if next_audio + BLOCK_NS <= now:
+                # Give the matching source PCM a block to arrive, keeping its video-clock PTS.
+                next_audio = max(next_audio, (now // BLOCK_NS - 1) * BLOCK_NS)
+                self.push_audio(next_audio)
+                next_audio += BLOCK_NS
+            if next_overlay <= now + overlay_lead:
+                next_overlay = (now + overlay_lead) // OVERLAY_NS * OVERLAY_NS
+                for port, overlay in self.overlays.items():
+                    audio = self.tile_audio.get(port)
+                    levels = audio.take_levels(port in self.tile_clocks) if audio is not None else (0, 0)
+                    overlay.push(self.Gst, next_overlay, OVERLAY_NS, self.tile_name(port), levels,
+                                 self.inputs[port] + 1 == self.audio_pair)
+                next_overlay += OVERLAY_NS
+            deadline = min(next_audio + BLOCK_NS, next_overlay - overlay_lead)
+            elapsed = self.running_time()
+            await asyncio.sleep(BLOCK_NS / NS if elapsed is None else max(0, (deadline - elapsed) / NS))
+
+    def push_audio(self, pts):
+        """Fill one PCM block from the selected tile's video-clock mapping or silence."""
+        port = f"source-{self.audio_pair:02d}"
+        audio, timing = self.tile_audio.get(port), self.tile_clocks.get(port)
+        payload = SILENCE
+        if audio is not None and timing is not None:
+            origin, anchor = timing
+            payload = audio.render(origin + pts - anchor)
+        buffer = self.Gst.Buffer.new_wrapped(payload)
+        buffer.pts, buffer.duration = pts, BLOCK_NS
+        if self.audio_app.emit("push-buffer", buffer) != self.Gst.FlowReturn.OK:
+            raise WorkerDiagnostic("pipeline_error", "The Opus encoder rejected multiviewer audio.")
+        self.metrics["audio_buffers"] += 1
 
     async def feed_tile(self, port, contract):
         """Follow one video ring and leave its cell black on loss or incompatible caps."""
@@ -139,11 +224,9 @@ class Worker(NodeWorker):
                 last_sample = loop.time()
                 if tile is None:
                     tile = self.add_tile(port, video)
-                clock = self.pipeline.get_clock()
-                base = self.pipeline.get_base_time()
-                if clock is None or base in (0, self.Gst.CLOCK_TIME_NONE):
+                now = self.running_time()
+                if now is None:
                     continue
-                now = max(0, clock.get_time() - base)
                 self.metrics["shm_skipped"] += frame.skipped if last_pts is not None else 0
                 if last_pts == frame.pts:
                     self.metrics["timestamp_drops"] += 1
@@ -153,6 +236,7 @@ class Worker(NodeWorker):
                         or abs(anchor + frame.pts - origin - now) > 120 * self.Gst.MSECOND):
                     origin = frame.pts
                     anchor = now if output_pts is None else max(now, output_pts + 1)
+                    self.tile_clocks[port] = (origin, anchor)
                     discontinuity = True
                 self.push_video(tile[1], frame, origin, anchor, discontinuity)
                 last_pts = frame.pts
@@ -194,6 +278,7 @@ class Worker(NodeWorker):
 
     def remove_tile(self, port):
         """Release the compositor pad before stopping its producer thread."""
+        self.tile_clocks.pop(port, None)
         tile = self.tiles.pop(port, None)
         if tile is not None:
             branch, _, source, pad = tile
@@ -241,11 +326,13 @@ class Worker(NodeWorker):
 
     async def get_status(self):
         """Return session metrics and surface failures from the shared media task."""
-        for task in (self.monitor_task, *self.tasks.values()):
+        for task in (self.monitor_task, self.playout_task, *self.tasks.values(), *self.audio_tasks.values()):
             if task is not None and task.done() and not task.cancelled():
                 task.result()
         status = await super().get_status()
-        status["metrics"] = {**self.metrics, "live_tiles": len(self.tiles), "webrtc_viewers": len(self.peers)}
+        status["metrics"] = {**self.metrics, "live_tiles": len(self.tiles), "webrtc_viewers": len(self.peers),
+                             "audio_tile": self.audio_pair, "audio_tile_revision": self.audio_revision,
+                             **{f"tile_name_{index + 1}": self.tile_name(port) for port, index in self.inputs.items()}}
         return status
 
     async def handle_signalling(self, reader, writer):
@@ -277,6 +364,15 @@ class Worker(NodeWorker):
         if self.context.status_snapshot()["state"] != "running":
             return {"status": 409, "detail": "Мультив’ювер запускається."}
         operation, owner = request.get("operation"), request.get("owner")
+        if operation == "audio-pair":
+            pair = request.get("pair")
+            if type(pair) is not int or not 1 <= pair <= len(self.inputs):
+                return {"status": 409, "detail": "Ця плитка недоступна."}
+            if pair != self.audio_pair:
+                self.audio_pair = pair
+                self.audio_revision += 1
+            return {"status": 200, "pair": self.audio_pair, "revision": self.audio_revision,
+                    "instance_id": self.context.instance_id}
         if operation == "offer":
             if len(self.peers) >= MAX_VIEWERS:
                 return {"status": 503, "detail": "Досягнуто ліміту глядачів мультив’ювера."}
@@ -311,7 +407,7 @@ class Worker(NodeWorker):
 
         peer = self.peers[peer_id] = Peer(self.Gst, self.GstSdp, self.GstWebRTC, self.pipeline, owner, failed)
         try:
-            peer.attach(self.tee)
+            peer.attach(self.tee, self.audio_tee)
             offer = await peer.offer()
             self.renew_peer(peer_id, peer)
         except BaseException:
@@ -338,7 +434,7 @@ class Worker(NodeWorker):
             await self.server.wait_closed()
             with suppress(FileNotFoundError):
                 self.context.socket_path(SIGNALLING).unlink()
-        tasks = (*self.handlers, *self.tasks.values(), self.monitor_task)
+        tasks = (*self.handlers, *self.tasks.values(), *self.audio_tasks.values(), self.monitor_task, self.playout_task)
         pending = [task for task in tasks if task is not None]
         for task in pending:
             task.cancel()

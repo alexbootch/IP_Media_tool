@@ -63,6 +63,11 @@ async def commands(reader, worker, context, subscriptions, changed):
             if (connection is None and (route is None or contract is not None)) or (
                     contract is not None and any(contract[key] != connection[key] for key in ("source_node_id", "source_port_id"))):
                 raise ConfigError("invalid_config", "Contract does not match the input connection.")
+            if "source_name" in payload:
+                if payload["source_name"] is None:
+                    context._input_source_names.pop(local, None)
+                else:
+                    context._input_source_names[local] = payload["source_name"]
             subscriptions[local] = (route["revision"] if route else 0, contract)
             changed.set()
             continue

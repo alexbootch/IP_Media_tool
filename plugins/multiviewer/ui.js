@@ -41,7 +41,7 @@ export function mount(container, { readOnly, manifest }) {
 }
 
 /** Provide the browser link and active tile count on the graph card. */
-export function mountCard(container, { config }) {
+export function mountCard(container, { config, request, canEdit }) {
   const row = document.createElement("div");
   row.className = "node-multiviewer__playback";
   const link = document.createElement("a");
@@ -59,18 +59,80 @@ export function mountCard(container, { config }) {
   address.addEventListener("focus", selectAddress);
   const active = document.createElement("span");
   active.hidden = true;
-  row.append(link, address, active);
+  const audio = selectField([], "1");
+  const audioField = document.createElement("label");
+  audioField.className = "node-multiviewer__audio";
+  audioField.append("Звук WebRTC", audio);
+  audioField.hidden = true;
+  const error = document.createElement("small");
+  error.setAttribute("role", "alert");
+  error.hidden = true;
+  const tileCount = config.settings.input_count ?? 4;
+  let instance = null;
+  let revision = -1;
+  let selected = 1;
+  let labels = [];
+  let pending = false;
+
+  /** Switch the shared audio at the worker's next PCM block boundary. */
+  async function changeAudio() {
+    const target = instance;
+    pending = audio.disabled = true;
+    error.hidden = true;
+    try {
+      const applied = await request(`/api/nodes/${encodeURIComponent(config.id)}/webrtc/audio-pair`, {
+        method: "POST", body: { pair: Number(audio.value) },
+      });
+      if (target === instance && applied.instance_id === target && applied.revision >= revision) {
+        selected = applied.pair;
+        revision = applied.revision;
+      }
+    } catch (failure) {
+      if (target === instance) {
+        error.textContent = failure.message;
+        error.hidden = false;
+      }
+    } finally {
+      pending = false;
+      audio.value = String(selected);
+      audio.disabled = !canEdit || !instance || tileCount < 2;
+    }
+  }
+
+  audio.addEventListener("change", changeAudio);
+  row.append(link, address, active, audioField, error);
   container.append(row);
   return {
-    /** Update the number of visible inputs after the worker publishes status. */
+    /** Reconcile tile labels and the selected audio route with the active worker. */
     updateStatus(worker) {
-      const count = worker?.metrics?.live_tiles;
+      const metrics = worker?.metrics ?? {};
+      const count = metrics.live_tiles;
       active.hidden = !Number.isInteger(count);
-      if (!active.hidden) active.textContent = `Джерела ${count}/${config.settings.input_count ?? 4}`;
+      if (!active.hidden) active.textContent = `Джерела ${count}/${tileCount}`;
+      if (instance !== (worker?.instance_id ?? null)) {
+        instance = worker?.instance_id ?? null;
+        revision = -1;
+        error.hidden = true;
+      }
+      audioField.hidden = !Number.isInteger(metrics.audio_tile);
+      audio.disabled = pending || !canEdit || !instance || tileCount < 2;
+      if (audioField.hidden) return;
+      const nextLabels = Array.from({ length: tileCount }, (_, index) => metrics[`tile_name_${index + 1}`] ?? `Джерело ${index + 1}`);
+      if (nextLabels.some((label, index) => label !== labels[index])) {
+        labels = nextLabels;
+        audio.replaceChildren(...labels.map((label, index) => new Option(`${index + 1} · ${label}`, String(index + 1))));
+      }
+      if (metrics.audio_tile_revision >= revision) {
+        revision = metrics.audio_tile_revision;
+        selected = metrics.audio_tile;
+      }
+      if (!pending) audio.value = String(selected);
     },
     /** Remove the link and release its listener. */
     unmount() {
       address.removeEventListener("focus", selectAddress);
+      audio.removeEventListener("change", changeAudio);
+      instance = null;
       row.remove();
     },
   };

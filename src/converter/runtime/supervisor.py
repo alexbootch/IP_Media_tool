@@ -97,6 +97,7 @@ class Supervisor:
         """Bind this daemon to one immutable release and the shared config store."""
         self.root, self.modules, self.nodes = Path(root).resolve(), modules, nodes
         self.entries = {}
+        self.node_names = {}
         self.resource_owners = {}
         self.decklink_assignments = {}
         self.decklink_lock = asyncio.Lock()
@@ -196,9 +197,10 @@ class Supervisor:
         return self.control_locks.setdefault(node_id, asyncio.Lock())
 
     async def initialize_configs(self):
-        """Index saved DeckLink assignments and provision node logs at startup."""
+        """Index saved names and DeckLink assignments and provision node logs."""
         inventory = await asyncio.to_thread(self.nodes.snapshot)
         for config in inventory["nodes"]:
+            self.node_names[config["id"]] = config["name"]
             self._index_decklink_settings(config)
             if self.node_logs is not None:
                 self.node_logs.prepare(config)
@@ -476,6 +478,8 @@ class Supervisor:
                     entry.removed_inputs.add(local)
                     if local in entry.media_pending:
                         entry.media_pending[local] = None
+                    if self._wants_source_names(entry):
+                        self._queue_media(entry, local, None)
             entry.config = {**entry.config, "connections": connections}
 
     async def _store_write(self, method, *arguments, after_commit=None):
@@ -486,8 +490,11 @@ class Supervisor:
                 result = await asyncio.to_thread(method, *arguments)
                 if "deleted" in result:
                     self.decklink_assignments.pop(result["deleted"], None)
+                    self.node_names.pop(result["deleted"], None)
                 else:
-                    self._index_decklink_settings(result["node"])
+                    config = result["node"]
+                    self._index_decklink_settings(config)
+                    self._update_source_name(config["id"], config["name"])
                 if after_commit is not None:
                     after_commit(result)
                 return result
@@ -709,6 +716,23 @@ class Supervisor:
         entry.media_pending[local] = contract
         entry.media_changed.set()
 
+    def _wants_source_names(self, entry):
+        """Return whether this worker requested display names in subscriptions."""
+        module = self.modules.modules.get(entry.config["type"], {})
+        return module.get("manifest", {}).get("worker", {}).get("source_names", False)
+
+    def _update_source_name(self, node_id, name):
+        """Refresh labels for opted-in consumers without replacing their SHM generation."""
+        if self.node_names.get(node_id) == name:
+            return
+        self.node_names[node_id] = name
+        for entry in self.entries.values():
+            if entry.process is None or not entry.desired_running or not self._wants_source_names(entry):
+                continue
+            for local, source in entry.config["connections"].items():
+                if source["source_node_id"] == node_id:
+                    self._queue_media(entry, local, self.contracts.get((node_id, source["source_port_id"])))
+
     def _seed_subscriptions(self, entry):
         """Populate the current snapshot for late joins and explicit resync."""
         for local, connection in entry.config["connections"].items():
@@ -793,6 +817,7 @@ class Supervisor:
 
     async def _send_subscriptions(self, entry):
         """Deliver ordered changes per consumer with independent IPC deadlines."""
+        source_names = self._wants_source_names(entry)
         while True:
             await entry.media_changed.wait()
             entry.media_changed.clear()
@@ -800,8 +825,11 @@ class Supervisor:
                 local = next(iter(entry.media_pending))
                 contract = entry.media_pending.pop(local)
                 payload = {"local_port_id": local, "contract": contract}
+                source = entry.config["connections"].get(local)
+                if source_names:
+                    payload["source_name"] = self.node_names.get(source["source_node_id"]) if source else None
                 if local in entry.route_revisions:
-                    payload["route"] = {"revision": entry.route_revisions[local], "source": entry.config["connections"].get(local)}
+                    payload["route"] = {"revision": entry.route_revisions[local], "source": source}
                 message = envelope(entry.config["id"], entry.instance_id, "media_subscription", payload)
                 await write_frame(entry.writer, message)
 

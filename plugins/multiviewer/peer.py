@@ -42,14 +42,24 @@ class Peer:
         if not self.closed and self.transport.get_property("connection-state").value_nick in {"failed", "closed"}:
             self.on_failure()
 
-    def attach(self, tee):
-        """Link a bounded H.264 branch to the viewer's send-only transport."""
-        Gst = self.Gst
+    def attach(self, video_tee, audio_tee):
+        """Link the fixed H.264 and stereo Opus tracks before negotiating the viewer."""
         self.pipeline.add(self.bin)
-        queue = make(Gst, "queue", max_size_buffers=8, max_size_bytes=0, max_size_time=100 * Gst.MSECOND)
+        video_pay = make(self.Gst, "rtph264pay", pt=96, config_interval=-1, mtu=1200)
+        set_enum(video_pay, "aggregate-mode", "zero-latency")
+        self.add_track("video", video_tee, video_pay)
+        self.add_track("audio", audio_tee, make(self.Gst, "rtpopuspay", pt=97, mtu=1200))
+        if not self.bin.sync_state_with_parent():
+            raise WorkerDiagnostic("pipeline_error", "Cannot start the WebRTC transport.")
+        for _, source, ghost in self.outputs:
+            if source.link(ghost) != self.Gst.PadLinkReturn.OK:
+                raise WorkerDiagnostic("pipeline_error", "Cannot link the WebRTC distribution pad.")
+
+    def add_track(self, kind, tee, pay):
+        """Queue each track independently so a blocked viewer cannot stall an encoder."""
+        Gst = self.Gst
+        queue = make(Gst, "queue", max_size_buffers=12, max_size_bytes=0, max_size_time=100 * Gst.MSECOND)
         set_enum(queue, "leaky", "downstream")
-        pay = make(Gst, "rtph264pay", pt=96, config_interval=-1, mtu=1200)
-        set_enum(pay, "aggregate-mode", "zero-latency")
         link_chain(self.bin, queue, pay)
         sink = self.transport.request_pad_simple("sink_%u")
         if sink is None:
@@ -58,18 +68,13 @@ class Peer:
         sink.get_property("transceiver").set_property(
             "direction", self.GstWebRTC.WebRTCRTPTransceiverDirection.SENDONLY)
         self.watch(sink, "notify::caps", self.notify)
-        ghost = Gst.GhostPad.new("video", queue.get_static_pad("sink"))
+        ghost = Gst.GhostPad.new(kind, queue.get_static_pad("sink"))
         if pay.get_static_pad("src").link(sink) != Gst.PadLinkReturn.OK or not self.bin.add_pad(ghost):
             raise WorkerDiagnostic("pipeline_error", "Cannot attach the WebRTC RTP branch.")
         source = tee.request_pad_simple("src_%u")
         if source is None:
             raise WorkerDiagnostic("pipeline_error", "Cannot allocate the WebRTC distribution pad.")
         self.outputs.append((tee, source, ghost))
-        if not self.bin.sync_state_with_parent():
-            raise WorkerDiagnostic("pipeline_error", "Cannot start the WebRTC transport.")
-        for _, source, ghost in self.outputs:
-            if source.link(ghost) != Gst.PadLinkReturn.OK:
-                raise WorkerDiagnostic("pipeline_error", "Cannot link the WebRTC distribution pad.")
 
     async def action(self, signal, argument):
         """Wait for one GStreamer SDP action without blocking the worker event loop."""
@@ -125,12 +130,16 @@ class Peer:
         if self.answered or self.answering:
             raise WorkerDiagnostic("invalid_config", "WebRTC answer was already received.")
         result, message = self.GstSdp.SDPMessage.new_from_text(sdp)
-        if result != self.GstSdp.SDPResult.OK or message.medias_len() != 1:
+        if result != self.GstSdp.SDPResult.OK or message.medias_len() != len(self.inputs):
             raise WorkerDiagnostic("invalid_config", "Invalid WebRTC SDP answer.")
-        media = message.get_media(0)
-        attributes = {media.get_attribute(position).key for position in range(media.attributes_len())}
-        if media.get_media() != "video" or media.get_port() == 0 or "recvonly" not in attributes:
-            raise WorkerDiagnostic("invalid_config", "WebRTC answer must receive the offered video track.")
+        for index, kind in enumerate(("video", "audio")):
+            media = message.get_media(index)
+            attributes = {media.get_attribute(position).key for position in range(media.attributes_len())}
+            # A browser can reject the audio m-line and still subscribe to the mosaic.
+            if media.get_media() != kind or (media.get_port() == 0 and index == 0 and "bundle-only" not in attributes):
+                raise WorkerDiagnostic("invalid_config", "WebRTC answer must receive the offered video track.")
+            if (media.get_port() != 0 or "bundle-only" in attributes) and "recvonly" not in attributes:
+                raise WorkerDiagnostic("invalid_config", "WebRTC answer must receive the offered media.")
         self.answering = True
         try:
             description = self.GstWebRTC.WebRTCSessionDescription.new(self.GstWebRTC.WebRTCSDPType.ANSWER, message)

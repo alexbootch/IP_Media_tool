@@ -18,3 +18,14 @@
 [data-node-type="multiviewer"] .node-multiviewer__playback span {
   color: var(--muted);
 }
+
+[data-node-type="multiviewer"] .node-multiviewer__audio {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0.5rem;
+}
+
+[data-node-type="multiviewer"] .node-multiviewer__audio[hidden] { display: none; }
+
+[data-node-type="multiviewer"] .node-multiviewer__playback small { color: var(--danger); }

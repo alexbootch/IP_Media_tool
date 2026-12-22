@@ -9,6 +9,7 @@
   "worker": {
     "path": "worker.py",
     "class_name": "Worker",
+    "source_names": true,
     "sockets": { "webrtc-signalling": "webrtc.sock" }
   },
   "ui": { "path": "ui.js", "stylesheet": "styles.css" },
@@ -18,11 +19,12 @@
     { "id_prefix": "source-", "name": "Джерело", "contract_type": "raw_av", "count": 16,
       "count_setting": "input_count", "default_count": 4, "required": false, "hot": true, "collapsible": true }
   ],
-  "session_counters": ["video_buffers", "shm_skipped", "timestamp_drops", "input_errors"],
+  "session_counters": ["video_buffers", "audio_buffers", "shm_skipped", "timestamp_drops", "input_errors"],
   "requirements": {
     "gstreamer_factories": [
       "appsrc", "videotestsrc", "videoconvert", "deinterlace", "cudaupload", "cudacompositor",
-      "nvh264enc", "capsfilter", "h264parse", "tee", "queue", "rtph264pay", "webrtcbin", "nicesrc", "nicesink"
+      "nvh264enc", "capsfilter", "h264parse", "tee", "queue", "rtph264pay", "webrtcbin", "nicesrc", "nicesink",
+      "audioconvert", "opusenc", "rtpopuspay"
     ],
     "capabilities": [{ "provider": "gpu", "name": "nvenc-h264", "required": true }]
   }
