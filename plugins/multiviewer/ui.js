@@ -16,6 +16,7 @@ export function mount(container, { readOnly, manifest }) {
   const size = appendField(form, "Розмір кадру", selectField([["720p", "720p"], ["1080p", "1080p"]], "1080p"), { readOnly });
   const fps = appendField(form, "Кадрів за секунду", selectField([["25", "25"], ["30", "30"], ["50", "50"], ["60", "60"]], "50"), { readOnly });
   const bitrate = appendField(form, "Бітрейт, кбіт/с", numberInput(250, 50000), { readOnly });
+  let tileNames;
   container.append(form);
   return {
     /** Return the canvas settings after checking the numeric fields. */
@@ -23,11 +24,13 @@ export function mount(container, { readOnly, manifest }) {
       if (!readOnly && (!inputs.validity.valid || !bitrate.validity.valid)) {
         throw new Error(`Вкажіть від 1 до ${group.count} входів і бітрейт від 250 до 50 000 кбіт/с.`);
       }
-      return { input_count: inputs.valueAsNumber, video_size: size.value, fps: Number(fps.value), bitrate_kbps: bitrate.valueAsNumber };
+      return { input_count: inputs.valueAsNumber, video_size: size.value, fps: Number(fps.value), bitrate_kbps: bitrate.valueAsNumber,
+        ...(tileNames === undefined ? {} : { tile_names: tileNames }) };
     },
     /** Restore saved values or initialize a new multiviewer. */
     updateConfig(config) {
       const settings = config?.settings ?? {};
+      tileNames = settings.tile_names;
       inputs.value = settings.input_count ?? group.default_count;
       size.value = settings.video_size ?? "1080p";
       fps.value = settings.fps ?? 50;
@@ -41,7 +44,7 @@ export function mount(container, { readOnly, manifest }) {
 }
 
 /** Provide the browser link and active tile count on the graph card. */
-export function mountCard(container, { config, request, canEdit }) {
+export function mountCard(container, { config, request, canEdit, saveSettings }) {
   const row = document.createElement("div");
   row.className = "node-multiviewer__playback";
   const link = document.createElement("a");
@@ -67,12 +70,46 @@ export function mountCard(container, { config, request, canEdit }) {
   const error = document.createElement("small");
   error.setAttribute("role", "alert");
   error.hidden = true;
+  const nameError = document.createElement("small");
+  nameError.setAttribute("role", "alert");
+  nameError.hidden = true;
   const tileCount = config.settings.input_count ?? 4;
+  const nameFields = new Map();
+  const nameDrafts = new Map();
+  let savingName = false;
   let instance = null;
   let revision = -1;
   let selected = 1;
   let labels = [];
   let pending = false;
+
+  /** Save one alias by port ID. An empty field removes the override. */
+  async function saveTileName(port, input) {
+    const name = input.value.trim();
+    const names = { ...config.settings.tile_names };
+    if (savingName) return;
+    if (name === (names[port] ?? "")) {
+      input.value = name;
+      nameDrafts.delete(port);
+      return;
+    }
+    if (name) names[port] = name;
+    else delete names[port];
+    savingName = true;
+    nameError.hidden = true;
+    for (const field of nameFields.values()) field.readOnly = true;
+    try {
+      await saveSettings({ tile_names: names });
+      nameDrafts.delete(port);
+    } catch (failure) {
+      // A failed save can rebuild the port rows. Keep the typed name available for retry.
+      nameError.textContent = failure.message;
+      nameError.hidden = false;
+    } finally {
+      savingName = false;
+      for (const field of nameFields.values()) field.readOnly = !canEdit;
+    }
+  }
 
   /** Switch the shared audio at the worker's next PCM block boundary. */
   async function changeAudio() {
@@ -100,9 +137,36 @@ export function mountCard(container, { config, request, canEdit }) {
   }
 
   audio.addEventListener("change", changeAudio);
-  row.append(link, address, active, audioField, error);
+  row.append(link, address, active, audioField, error, nameError);
   container.append(row);
   return {
+    /** Add the matching tile name input beside its graph port. */
+    mountInput(portRow, { port, sourceName }) {
+      if (!Number.isInteger(port.index) || port.index > tileCount) return;
+      const input = document.createElement("input");
+      input.type = "text";
+      input.className = "node-multiviewer__tile-name";
+      input.maxLength = 100;
+      input.value = nameDrafts.get(port.id) ?? config.settings.tile_names?.[port.id] ?? "";
+      input.placeholder = sourceName || "Назва плитки";
+      input.title = "Порожнє поле використовує назву підключеної ноди";
+      input.setAttribute("aria-label", `Назва плитки · ${port.name}`);
+      input.readOnly = !canEdit || savingName;
+      /** Keep the draft across graph redraws until the operator saves it. */
+      input.addEventListener("input", () => nameDrafts.set(port.id, input.value));
+      /** Save a name when leaving its field. */
+      input.addEventListener("change", () => { void saveTileName(port.id, input); });
+      /** Commit the inline name with Enter without activating graph shortcuts. */
+      input.addEventListener("keydown", (event) => {
+        if (event.key !== "Enter" || event.isComposing || input.readOnly) return;
+        event.preventDefault();
+        event.stopPropagation();
+        void saveTileName(port.id, input);
+      });
+      nameFields.set(port.id, input);
+      portRow.classList.add("node-multiviewer__input-row");
+      portRow.append(input);
+    },
     /** Reconcile tile labels and the selected audio route with the active worker. */
     updateStatus(worker) {
       const metrics = worker?.metrics ?? {};
@@ -133,6 +197,8 @@ export function mountCard(container, { config, request, canEdit }) {
       address.removeEventListener("focus", selectAddress);
       audio.removeEventListener("change", changeAudio);
       instance = null;
+      nameFields.clear();
+      nameDrafts.clear();
       row.remove();
     },
   };

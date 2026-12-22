@@ -436,6 +436,7 @@ export function initializeGraph({ request, role, notify }) {
       disconnect.setAttribute("aria-label", `Роз’єднати ${port.name}`);
       row.append(disconnect);
     }
+    if (port.direction === "input") card.controls?.mountInput?.(row, { port, sourceName: upstream?.name });
     container.append(row);
     card.ports.push({ id: port.id, direction: port.direction, contractType: port.contract_type, button: item, disconnect });
     card.anchors.set(`${port.direction}:${port.id}`, item);
@@ -621,8 +622,18 @@ export function initializeGraph({ request, role, notify }) {
       if (!mountCard || cards.get(config.id) !== card) return;
       ensureModuleStyle(module);
       if (!cardViews.has(config.id)) cardViews.set(config.id, {});
-      const controller = mountCard(host, { config, request, canEdit, viewState: cardViews.get(config.id) });
+      /** Merge a module's inline setting edits with the latest saved graph configuration. */
+      async function saveSettings(settings) {
+        const current = nodes.get(config.id);
+        if (!canEdit || cards.get(config.id) !== card || !current) throw new Error("Картка більше недоступна для редагування.");
+        await saveConfig({ ...current, settings: { ...current.settings, ...settings } }, current);
+      }
+      const controller = mountCard(host, { config, request, canEdit, viewState: cardViews.get(config.id), saveSettings });
       card.controls = controller;
+      if (controller.mountInput) {
+        renderPorts(card, config, module);
+        queueEdges();
+      }
       controller.updateVisibility?.(!document.hidden && !$("workspace-view").hidden);
       const worker = workers.get(config.id);
       controller.updateStatus?.(runtimeReady && worker?.state === "running" && !commands.has(config.id) ? worker : null);

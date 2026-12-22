@@ -10,6 +10,7 @@
     "path": "worker.py",
     "class_name": "Worker",
     "source_names": true,
+    "live_settings": ["tile_names"],
     "sockets": { "webrtc-signalling": "webrtc.sock" }
   },
   "ui": { "path": "ui.js", "stylesheet": "styles.css" },

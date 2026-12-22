@@ -25,6 +25,10 @@
       "properties": {
         "path": { "const": "worker.py" }, "class_name": { "const": "Worker" },
         "source_names": { "type": "boolean" },
+        "live_settings": {
+          "type": "array", "uniqueItems": true, "maxItems": 32,
+          "items": { "$ref": "common.schema.json#/$defs/identifier" }
+        },
         "sockets": {
           "type": "object", "maxProperties": 16,
           "propertyNames": { "$ref": "common.schema.json#/$defs/identifier" },

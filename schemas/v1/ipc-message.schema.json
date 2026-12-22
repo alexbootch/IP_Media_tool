@@ -10,10 +10,17 @@
     "request_id": { "anyOf": [{ "type": "null" }, { "$ref": "common.schema.json#/$defs/uuid" }] },
     "node_id": { "$ref": "common.schema.json#/$defs/uuid" },
     "instance_id": { "$ref": "common.schema.json#/$defs/uuid" },
-    "kind": { "enum": ["command", "ack", "status", "journal", "contract", "contract_withdrawn", "media_subscription", "error"] },
+    "kind": { "enum": ["command", "ack", "status", "journal", "contract", "contract_withdrawn", "media_subscription", "settings_update", "error"] },
     "payload": { "type": "object" }
   },
   "allOf": [
+    {
+      "if": { "properties": { "kind": { "const": "settings_update" } } },
+      "then": { "properties": { "payload": {
+        "type": "object", "additionalProperties": false, "required": ["settings"],
+        "properties": { "settings": { "type": "object", "maxProperties": 32 } }
+      } } }
+    },
     {
       "if": { "properties": { "kind": { "const": "media_subscription" } } },
       "then": { "properties": { "payload": {

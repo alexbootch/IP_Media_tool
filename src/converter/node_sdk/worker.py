@@ -68,6 +68,8 @@ class WorkerContext:
         self.worker_sockets = MappingProxyType({})
         self._input_source_names = {}
         self.input_source_names = MappingProxyType(self._input_source_names)
+        self.live_setting_keys = frozenset()
+        self._live_settings = {}
         self.generations = {}
         self.live_generations = {}
         self.contract_revisions = {}
@@ -79,6 +81,11 @@ class WorkerContext:
     def config(self):
         """Return a detached copy so plugins cannot change the applied revision."""
         return copy.deepcopy(self._config)
+
+    @property
+    def live_settings(self):
+        """Return a detached snapshot of the operator settings declared live by this module."""
+        return copy.deepcopy(self._live_settings)
 
     def status_snapshot(self):
         """Return a detached status without hardware access or live dict exposure."""

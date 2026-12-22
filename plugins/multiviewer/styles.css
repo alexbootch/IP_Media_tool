@@ -29,3 +29,19 @@
 [data-node-type="multiviewer"] .node-multiviewer__audio[hidden] { display: none; }
 
 [data-node-type="multiviewer"] .node-multiviewer__playback small { color: var(--danger); }
+
+[data-node-type="multiviewer"] .graph-port-group[data-direction="input"] { grid-column: 1 / -1; }
+
+[data-node-type="multiviewer"] .node-multiviewer__input-row {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+[data-node-type="multiviewer"] .node-multiviewer__tile-name {
+  flex: 1 1 8rem;
+  min-width: 0;
+  min-height: 0;
+  padding: 0.125rem 0.35rem;
+  font: inherit;
+}

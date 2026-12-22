@@ -52,6 +52,12 @@ async def commands(reader, worker, context, subscriptions, changed):
         if message["kind"] == "ack":
             context.acknowledge_media(message["request_id"], message["payload"]["accepted"])
             continue
+        if message["kind"] == "settings_update":
+            settings = message["payload"]["settings"]
+            if not context.live_setting_keys or not settings.keys() <= context.live_setting_keys:
+                raise ConfigError("invalid_config", "Settings update includes an undeclared field.")
+            context._live_settings = settings
+            continue
         if message["kind"] == "media_subscription":
             payload = message["payload"]
             local = payload["local_port_id"]
@@ -185,6 +191,9 @@ async def run(descriptor):
         context.ports = tuple(configured_ports(module, context.config).values())
         context.live_inputs = live_input_ports(module, context.config)
         context.worker_sockets = MappingProxyType(module["manifest"]["worker"].get("sockets", {}))
+        context.live_setting_keys = frozenset(module["manifest"]["worker"].get("live_settings", ()))
+        context._live_settings = {key: value for key, value in bootstrap["config"]["settings"].items()
+                                  if key in context.live_setting_keys}
         loop = asyncio.get_running_loop()
         loop.add_signal_handler(signal.SIGTERM, context.cancelled.set)
         loop.add_signal_handler(signal.SIGINT, context.cancelled.set)

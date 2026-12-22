@@ -143,9 +143,9 @@ class Worker(NodeWorker):
         clock, base = self.pipeline.get_clock(), self.pipeline.get_base_time()
         return max(0, clock.get_time() - base) if clock is not None and base not in (0, self.Gst.CLOCK_TIME_NONE) else None
 
-    def tile_name(self, port):
-        """Show the upstream config display name or the fixed input number when unassigned."""
-        return self.context.input_source_names.get(port) or f"Джерело {self.inputs[port] + 1}"
+    def tile_name(self, port, names):
+        """Prefer a manual tile name, then the connected node name and the input number."""
+        return names.get(port, "").strip() or self.context.input_source_names.get(port) or f"Джерело {self.inputs[port] + 1}"
 
     async def playout(self):
         """Pace audio every 20 ms and overlay updates at 10 Hz from the pipeline clock."""
@@ -163,10 +163,11 @@ class Worker(NodeWorker):
                 next_audio += BLOCK_NS
             if next_overlay <= now + overlay_lead:
                 next_overlay = (now + overlay_lead) // OVERLAY_NS * OVERLAY_NS
+                names = self.context.live_settings.get("tile_names", {})
                 for port, overlay in self.overlays.items():
                     audio = self.tile_audio.get(port)
                     levels = audio.take_levels(port in self.tile_clocks) if audio is not None else (0, 0)
-                    overlay.push(self.Gst, next_overlay, OVERLAY_NS, self.tile_name(port), levels,
+                    overlay.push(self.Gst, next_overlay, OVERLAY_NS, self.tile_name(port, names), levels,
                                  self.inputs[port] + 1 == self.audio_pair)
                 next_overlay += OVERLAY_NS
             deadline = min(next_audio + BLOCK_NS, next_overlay - overlay_lead)
@@ -330,9 +331,10 @@ class Worker(NodeWorker):
             if task is not None and task.done() and not task.cancelled():
                 task.result()
         status = await super().get_status()
+        names = self.context.live_settings.get("tile_names", {})
         status["metrics"] = {**self.metrics, "live_tiles": len(self.tiles), "webrtc_viewers": len(self.peers),
                              "audio_tile": self.audio_pair, "audio_tile_revision": self.audio_revision,
-                             **{f"tile_name_{index + 1}": self.tile_name(port) for port, index in self.inputs.items()}}
+                             **{f"tile_name_{index + 1}": self.tile_name(port, names) for port, index in self.inputs.items()}}
         return status
 
     async def handle_signalling(self, reader, writer):

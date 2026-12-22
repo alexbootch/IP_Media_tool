@@ -83,6 +83,7 @@ class WorkerEntry:
     failure_reason: str | None = None
     launch_stage: str = "config"
     media_pending: dict = field(default_factory=dict)
+    settings_pending: dict | None = None
     route_revisions: dict = field(default_factory=dict)
     removed_inputs: set = field(default_factory=set)
     media_changed: object = None
@@ -428,18 +429,25 @@ class Supervisor:
             raise ConfigError("invalid_message", "Unsupported runtime operation.")
 
     async def _save_live_connections(self, entry, config, revision):
-        """Commit only declared live connection edits and deliver them in the same node transaction."""
+        """Commit declared live settings and connections in the same node transaction."""
         module = self.modules.get(entry.config["type"])
         allowed = live_input_ports(module, entry.config)
-        if not allowed:
+        live_settings = set(module["manifest"]["worker"].get("live_settings", ()))
+        if not allowed and not live_settings:
             raise ConfigError("resource_busy", "Stop this node before editing its config.", 409)
         self.modules.validate_config(config)
         current = await asyncio.to_thread(self.nodes.get, entry.config["id"])
         if type(revision) is not int or current["revision"] != revision:
-            raise ConfigError("revision_conflict", "Reload the config before editing its connections.", 409)
+            raise ConfigError("revision_conflict", "Reload the config before editing it.", 409)
         if any(current.get(key) != config.get(key) for key in current.keys() | config.keys()
-               if key not in {"connections", "revision"}):
-            raise ConfigError("resource_busy", "Only live input connections can be edited while this node is running.", 409)
+               if key not in {"connections", "settings", "revision"}):
+            raise ConfigError("resource_busy", "Stop this node before changing fields that require a restart.", 409)
+        previous_settings, proposed_settings = current["settings"], config["settings"]
+        missing = object()
+        changed_settings = {key for key in previous_settings.keys() | proposed_settings.keys()
+                            if previous_settings.get(key, missing) != proposed_settings.get(key, missing)}
+        if not changed_settings <= live_settings:
+            raise ConfigError("resource_busy", "Stop this node before changing settings that require a restart.", 409)
         if not same_worker_config(entry.config, current):
             raise ConfigError("revision_conflict", "The running node does not match its saved config.", 409)
         previous, proposed = current["connections"], config["connections"]
@@ -448,9 +456,12 @@ class Supervisor:
             raise ConfigError("resource_busy", "Stop this node before changing this connection.", 409)
 
         def apply(result):
-            """Use the saved connections for routing while retaining the worker's bootstrap revision."""
+            """Use the saved live values while retaining the worker's bootstrap revision."""
             saved = result["node"]
-            entry.config = {**entry.config, "connections": saved["connections"]}
+            entry.config = {**entry.config, "connections": saved["connections"], "settings": saved["settings"]}
+            if changed_settings:
+                entry.settings_pending = {key: value for key, value in saved["settings"].items() if key in live_settings}
+                entry.media_changed.set()
             for local in sorted(changed):
                 entry.route_revisions[local] = saved["revision"]
                 source = saved["connections"].get(local)
@@ -674,6 +685,7 @@ class Supervisor:
         entry.worker_counters.clear()
         entry.failure_reason = None
         entry.media_pending.clear()
+        entry.settings_pending = None
         entry.route_revisions.clear()
         entry.removed_inputs.clear()
         entry.media_changed = asyncio.Event()
@@ -816,11 +828,15 @@ class Supervisor:
             shutil.rmtree(self.media_root / entry.instance_id, ignore_errors=True)
 
     async def _send_subscriptions(self, entry):
-        """Deliver ordered changes per consumer with independent IPC deadlines."""
+        """Deliver committed live settings and subscriptions in the worker's ordered IPC stream."""
         source_names = self._wants_source_names(entry)
         while True:
             await entry.media_changed.wait()
             entry.media_changed.clear()
+            if entry.settings_pending is not None:
+                settings, entry.settings_pending = entry.settings_pending, None
+                await write_frame(entry.writer, envelope(entry.config["id"], entry.instance_id, "settings_update",
+                                                         {"settings": settings}))
             while entry.media_pending:
                 local = next(iter(entry.media_pending))
                 contract = entry.media_pending.pop(local)

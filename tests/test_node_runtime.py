@@ -276,6 +276,33 @@ class AudioMuxTests(unittest.IsolatedAsyncioTestCase):
             await supervisor._save_live_connections(entry, {**proposed, "connections": {"video": source}}, proposed["revision"])
         store.save.assert_called_once()
 
+    async def test_live_tile_name_save_preserves_the_worker_revision(self):
+        """Publish the saved alias alone and keep encoder settings protected while running."""
+        modules = ModuleRegistry(ROOT / "plugins", SchemaRegistry(ROOT / "schemas" / "v1"))
+        modules.scan()
+        config = {**node_config(), "type": "multiviewer"}
+        proposed = {**config, "revision": config["revision"] + 1, "settings": {"tile_names": {"source-01": "Камера"}}}
+        store = Mock()
+        store.get.return_value = config
+        store.save.return_value = {"node": proposed}
+        supervisor = Supervisor(ROOT, modules, store)
+        entry = WorkerEntry(config=config, instance_id=INSTANCE_ID, media_changed=asyncio.Event())
+
+        result = await supervisor._save_live_connections(entry, proposed, config["revision"])
+
+        self.assertFalse(result["restart_required"])
+        self.assertEqual(entry.config["revision"], config["revision"])
+        self.assertEqual(entry.config["settings"], proposed["settings"])
+        self.assertEqual(entry.settings_pending, proposed["settings"])
+        self.assertTrue(entry.media_changed.is_set())
+        self.assertFalse(entry.media_pending)
+        store.get.return_value = proposed
+        invalid = {**proposed, "revision": proposed["revision"] + 1,
+                   "settings": {**proposed["settings"], "fps": 25}}
+        with self.assertRaisesRegex(ConfigError, "settings that require a restart"):
+            await supervisor._save_live_connections(entry, invalid, proposed["revision"])
+        store.save.assert_called_once()
+
 
 class ShmWakeupTests(unittest.IsolatedAsyncioTestCase):
     def test_preview_waits_only_for_audio_commits_or_its_deadline(self):
