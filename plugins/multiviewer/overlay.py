@@ -40,7 +40,7 @@ class TileOverlay:
         self.meter_width = max(34, min(120, width // 4))
         self.surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, self.height)
         self.context = cairo.Context(self.surface)
-        self.layout = PangoCairo.create_layout(self.context)
+        self.layout = self.PangoCairo.create_layout(self.context)
         font = Pango.FontDescription.from_string("Sans Medium")
         font.set_absolute_size((self.height - 7) * Pango.SCALE)
         self.layout.set_font_description(font)
