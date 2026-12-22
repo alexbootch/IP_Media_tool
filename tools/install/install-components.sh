@@ -312,6 +312,23 @@ try:
     stage = "resolve GstWebRTC session description type"
     assert GstSdp.SDPMessage and GstWebRTC.WebRTCSessionDescription
     print("OK Python GI / Gst / GstSdp / GstWebRTC", flush=True)
+
+    stage = "load PyCairo (python3-cairo)"
+    import cairo
+
+    stage = "load PyGObject Cairo bridge (python3-gi-cairo)"
+    gi.require_foreign("cairo")
+
+    stage = "load Pango and PangoCairo (gir1.2-pango-1.0)"
+    gi.require_version("Pango", "1.0")
+    gi.require_version("PangoCairo", "1.0")
+    from gi.repository import Pango, PangoCairo
+
+    stage = "verify the PangoCairo bridge with a Cairo context"
+    surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 8, 8)
+    layout = PangoCairo.create_layout(cairo.Context(surface))
+    assert isinstance(layout, Pango.Layout)
+    print("OK Python GI / Cairo / PangoCairo", flush=True)
 except Exception:
     print("FAILED stage:", stage, file=sys.stderr, flush=True)
     traceback.print_exc()

@@ -9,22 +9,31 @@ from .video import link_tile
 OVERLAY_FPS = 10
 
 
+def renderer_bindings():
+    """Load the text renderer and name the failing dependency in the worker log."""
+    component = "PyCairo (python3-cairo)"
+    try:
+        import cairo
+
+        component = "PyGObject Cairo bridge (python3-gi-cairo)"
+        import gi
+
+        gi.require_foreign("cairo")
+        component = "Pango and PangoCairo typelibs (gir1.2-pango-1.0)"
+        gi.require_version("Pango", "1.0")
+        gi.require_version("PangoCairo", "1.0")
+        from gi.repository import Pango, PangoCairo
+    except (ImportError, ValueError) as error:
+        raise WorkerDiagnostic("dependency_unavailable", f"Cannot load {component} for multiviewer tile labels.") from error
+    return cairo, Pango, PangoCairo
+
+
 class TileOverlay:
     """Cache a tile's overlay pixels until its name, audio selection or levels change."""
 
     def __init__(self, Gst, pipeline, compositor, bounds):
         """Prepare the text surface and a bounded CUDA upload branch above the tile."""
-        try:
-            import cairo
-            import gi
-
-            gi.require_foreign("cairo")
-            gi.require_version("Pango", "1.0")
-            gi.require_version("PangoCairo", "1.0")
-            from gi.repository import Pango, PangoCairo
-        except (ImportError, ValueError) as error:
-            raise WorkerDiagnostic("dependency_unavailable", "Pango and Python Cairo bindings are required for tile labels.") from error
-        self.Pango, self.PangoCairo = Pango, PangoCairo
+        cairo, Pango, self.PangoCairo = renderer_bindings()
         x, y, width, height = bounds
         self.width = width
         self.height = max(20, min(32, height // 10 // 2 * 2))

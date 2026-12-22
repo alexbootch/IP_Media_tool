@@ -22,7 +22,7 @@ die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 
 # Select binaries, libraries, plugins and typelibs from the same prefix.
 select_runtime() {
-    local prefix=$1 version=$2 font_config registry_suffix=
+    local prefix=$1 version=$2 font_config registry_suffix= system_cairo=/usr/lib/x86_64-linux-gnu/libcairo.so.2
     export PATH="$prefix/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     export LD_LIBRARY_PATH="$prefix/lib"
     export GI_TYPELIB_PATH="$prefix/lib/girepository-1.0"
@@ -32,6 +32,10 @@ select_runtime() {
     export GST_PLUGIN_SCANNER="$prefix/libexec/gstreamer-1.0/gst-plugin-scanner"
     export GST_PLUGIN_SCANNER_1_0="$GST_PLUGIN_SCANNER"
     if [[ "$version" == "$PRIMARY" ]]; then
+        # Existing packages can contain a Cairo build without the Xlib ABI used by system PyCairo.
+        if [[ -r "$prefix/lib/libcairo.so.2" && -r "$system_cairo" ]]; then
+            export LD_PRELOAD="$system_cairo${LD_PRELOAD:+:$LD_PRELOAD}"
+        fi
         # The Ubuntu runtime package ships a versioned library, which NVCodec does not try by default.
         if [[ -z "${GST_CUDA_NVRTC_LIBNAME:-}" && -r /usr/lib/x86_64-linux-gnu/libnvrtc.so.12 ]]; then
             export GST_CUDA_NVRTC_LIBNAME=/usr/lib/x86_64-linux-gnu/libnvrtc.so.12
@@ -124,6 +128,7 @@ build_runtime() {
     meson install -C "$WORK/build" --no-rebuild --destdir "$WORK/stage"
     staged="$WORK/stage$prefix"
     if [[ "$version" == "$PRIMARY" ]]; then
+        [[ ! -e "$staged/lib/libcairo.so.2" ]] || die 'Primary runtime must link to Ubuntu Cairo. Install libcairo2-dev on the build host.'
         # gst-python installs both its Python sources and compiled bindings under gi/overrides by default.
         mapfile -t overrides < <(find "$staged" -path '*/gi/overrides/Gst.py' -type f)
         ((${#overrides[@]} == 1)) || die "Expected one installed gst-python gi/overrides directory for GStreamer $version."
