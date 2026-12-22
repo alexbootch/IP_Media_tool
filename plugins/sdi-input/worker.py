@@ -61,10 +61,8 @@ class Worker(NodeWorker):
         audio = make(self.Gst, "decklinkaudiosrc", persistent_id=persistent_id)
         set_enum(audio, "connection", "embedded")
         set_enum(audio, "channels", str(settings["audio_channels"]))
-        capture_format = settings.get("audio_format", "S32LE")
-        self.audio_capture_sample_bytes = 2 if capture_format == "S16LE" else PCM_SAMPLE_BYTES
         capture_caps = make(self.Gst, "capsfilter", caps=self.Gst.Caps.from_string(
-            f"audio/x-raw,format={capture_format},rate={AUDIO_RATE},layout=interleaved"))
+            f"audio/x-raw,format=S32LE,rate={AUDIO_RATE},layout=interleaved"))
         float_caps = make(self.Gst, "capsfilter", caps=self.Gst.Caps.from_string(
             f"audio/x-raw,format=F32LE,rate={AUDIO_RATE},channels={settings['audio_channels']},layout=interleaved"))
         self.sinks = {
@@ -239,7 +237,7 @@ class Worker(NodeWorker):
             audio.append(description)
         size = validate_caps(video, audio)["video"][1]
         # Keep the same sample capacity per channel that the capture bank had.
-        samples = AUDIO_CAPTURE_SLOT_BYTES // (channels * self.audio_capture_sample_bytes)
+        samples = AUDIO_CAPTURE_SLOT_BYTES // (channels * PCM_SAMPLE_BYTES)
         audio_dimensions = (AUDIO_SINK_BUFFERS, samples * PCM_SAMPLE_BYTES)
         audio_bytes = channels * ring_size(*audio_dimensions)
         video_slots = min(8, (MAX_BYTES - audio_bytes - HEADER.size) // (size + SLOT.size))

@@ -31,11 +31,12 @@
       ]
     },
     "audio_format": {
+      "description": "Legacy setting. SDI capture always uses S32LE.",
+      "deprecated": true,
       "enum": [
         "S16LE",
         "S32LE"
-      ],
-      "default": "S32LE"
+      ]
     },
     "measure_av": {
       "type": "boolean",

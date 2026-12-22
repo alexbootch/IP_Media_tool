@@ -3,6 +3,30 @@
   gap: var(--node-field-gap);
 }
 
+[data-node-type="sdi-input"] :is(.node-sdi-input__routing, .node-sdi-input__capture) {
+  display: grid;
+  gap: var(--node-field-gap);
+  align-items: start;
+}
+
+[data-node-type="sdi-input"] .node-sdi-input__routing {
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  align-items: end;
+}
+
+[data-node-type="sdi-input"] .node-sdi-input__capture {
+  grid-template-columns: minmax(0, 5fr) minmax(0, 4fr);
+}
+
+[data-node-type="sdi-input"] .node-sdi-input__fields :is(label, select) { min-width: 0; }
+
+[data-node-type="sdi-input"] .node-sdi-input__profile-info {
+  color: var(--muted);
+  cursor: help;
+}
+
+[data-node-type="sdi-input"] .node-sdi-input__profile-info:focus-visible { outline: 1px solid var(--accent); }
+
 [data-node-type="sdi-input"] [data-port-usage="active"] { color: var(--danger); }
 [data-node-type="sdi-input"] [data-port-usage="assigned"] { color: var(--warning, #e4bd76); }
 [data-node-type="sdi-input"] [data-port-usage="free"] { color: var(--accent); }
