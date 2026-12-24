@@ -48,13 +48,22 @@ if ($PrepareSdk) {
 }
 
 $twoSource = Join-Path $root 'twolame-0.4.0.tar.gz'
-$gstSource = Join-Path $root 'gst-plugins-good-1.28.9.tar.xz'
 Get-VerifiedSource 'https://github.com/njh/twolame/releases/download/0.4.0/twolame-0.4.0.tar.gz' $twoSource 'CC35424F6019A88C6F52570B63E1BAF50F62963A3EAC52A03A800BB070D7C87D'
-Get-VerifiedSource 'https://gstreamer.freedesktop.org/src/gst-plugins-good/gst-plugins-good-1.28.9.tar.xz' $gstSource 'E518CD97483706A252E95E60312A22D23DEC6F5E7673AF6F5BDE719C3A9CA7F4'
 Invoke-Native 'tar.exe' @('-xf', $twoSource, '-C', $root)
-Invoke-Native 'tar.exe' @('-xf', $gstSource, '-C', $root)
 $twoRoot = Join-Path $root 'twolame-0.4.0'
+
+# These are the only inputs used from gst-plugins-good at the 1.28.9 tag.
 $goodRoot = Join-Path $root 'gst-plugins-good-1.28.9'
+$goodUrl = 'https://raw.githubusercontent.com/GStreamer/gstreamer/3ced45da096032bdac8e0922faa492a079c3180e/subprojects/gst-plugins-good'
+$goodFiles = [ordered]@{
+    'ext/twolame/gsttwolamemp2enc.c' = '1AC0F004DEA4D24B4CEB27A011474118DC0CDFC0408AB6E9C96A703AE268F446'
+    'ext/twolame/gsttwolamemp2enc.h' = 'C4BEE3A4C0ACF3C5435AAEE26B16C60BD127A7AF4C79881E4510325AD873A94B'
+    'COPYING' = '6095E9FFA777DD22839F7801AA845B31C9ED07F3D6BF8A26DC5D2DEC8CCC0EF3'
+}
+New-Item -ItemType Directory -Path (Join-Path $goodRoot 'ext\twolame') -Force | Out-Null
+foreach ($name in $goodFiles.Keys) {
+    Get-VerifiedSource "$goodUrl/$name" (Join-Path $goodRoot $name) $goodFiles[$name]
+}
 
 Write-Host 'Building TwoLAME and gsttwolame with MSVC...'
 Invoke-Native 'cmake' @(
