@@ -16,6 +16,8 @@ list(TRANSFORM twolame_sources PREPEND "${TWOLAME_ROOT}/libtwolame/")
 list(TRANSFORM twolame_sources APPEND ".c")
 add_library(twolame SHARED ${twolame_sources})
 target_compile_definitions(twolame PRIVATE LIBTWOLAME_BUILD DLL_EXPORT _CRT_SECURE_NO_WARNINGS)
+# TwoLAME 0.4.0 declares this function without TL_API in its public header.
+target_link_options(twolame PRIVATE "/EXPORT:twolame_encode_buffer_float32_interleaved")
 target_include_directories(twolame PUBLIC "${TWOLAME_ROOT}/libtwolame")
 
 add_library(gsttwolame MODULE "${GST_GOOD_ROOT}/ext/twolame/gsttwolamemp2enc.c")

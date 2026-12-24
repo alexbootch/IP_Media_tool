@@ -85,7 +85,7 @@ Invoke-Native (Join-Path $gstBin 'gst-inspect-1.0.exe') @($plugin)
 $mp2 = Join-Path $root 'dual-mono.mp2'
 Invoke-Native (Join-Path $gstBin 'gst-launch-1.0.exe') @(
     '-q', 'audiotestsrc', 'wave=silence', 'num-buffers=8', 'samplesperbuffer=1152',
-    '!', 'audio/x-raw,format=S16LE,layout=interleaved,rate=48000,channels=2',
+    '!', 'audio/x-raw,format=F32LE,layout=interleaved,rate=48000,channels=2',
     '!', 'twolamemp2enc', 'mode=dual', 'bitrate=192', '!', 'filesink', "location=$mp2"
 )
 $frame = [IO.File]::ReadAllBytes($mp2)
