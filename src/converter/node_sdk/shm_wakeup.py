@@ -68,3 +68,7 @@ class ShmWakeup:
         if self.events.fd is not None:
             self.loop.remove_reader(self.events.fd)
             self.events.close()
+
+
+if os.name == "nt":
+    from converter.node_sdk.windows_shm import ShmWakeup as ShmWakeup

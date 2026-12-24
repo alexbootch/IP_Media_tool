@@ -170,7 +170,8 @@ class NodeLogs:
                 with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.directory,
                                                  prefix=".node-log-", delete=False) as destination:
                     temporary = Path(destination.name)
-                    os.fchmod(destination.fileno(), stat.S_IMODE(os.fstat(source.fileno()).st_mode))
+                    if os.name != "nt":
+                        os.fchmod(destination.fileno(), stat.S_IMODE(os.fstat(source.fileno()).st_mode))
                     for raw in source:
                         line = text_line(raw, node_id)
                         if line:

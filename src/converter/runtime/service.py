@@ -1,7 +1,6 @@
 """Private Unix RPC daemon and systemd-owned worker process tree."""
 
 import asyncio
-import fcntl
 import logging
 import os
 from pathlib import Path
@@ -16,6 +15,9 @@ from converter.runtime.diagnostics import exception_details
 from converter.runtime.protocol import peer_credentials, read_frame, write_frame
 from converter.runtime.supervisor import Supervisor
 
+if os.name != "nt":
+    import fcntl
+
 
 LOGGER = logging.getLogger("ip-media-tool.runtime")
 OPERATIONS = {"start", "stop", "status", "list", "logs", "preview_source", "worker_socket", "save_config", "delete_config", "move_node", "decklink_port_usage"}
@@ -24,13 +26,14 @@ OPERATIONS = {"start", "stop", "status", "list", "logs", "preview_source", "work
 class RuntimeServer:
     """Authenticate local peers and isolate malformed requests from worker supervision."""
 
-    def __init__(self, supervisor):
+    def __init__(self, supervisor, *, authenticate=None):
         """Track bounded concurrent handlers for cancellation before service shutdown."""
         self.supervisor = supervisor
+        self.authenticate = authenticate
         self.handlers = set()
 
     async def handle(self, reader, writer):
-        """Serve one framed request from root or the runtime service UID."""
+        """Serve one framed request after the platform's local peer check."""
         task = asyncio.current_task()
         if len(self.handlers) >= 32:
             writer.close()
@@ -39,7 +42,9 @@ class RuntimeServer:
         request_id = operation = node_id = None
         phase = "request"
         try:
-            if peer_credentials(writer.get_extra_info("socket"))[1] not in {0, os.getuid()}:
+            if self.authenticate is not None:
+                await self.authenticate(reader, writer)
+            elif peer_credentials(writer.get_extra_info("socket"))[1] not in {0, os.getuid()}:
                 raise ConfigError("forbidden", "Runtime peer is not authorized.", 403)
             request = await read_frame(reader)
             request_id = canonical_id(request.get("request_id"))
@@ -160,9 +165,14 @@ async def serve():
 
 
 def main():
-    """Run only when explicitly started by systemd/operator, with no config autostart."""
+    """Run only on explicit request, with no config autostart."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-7s %(message)s")
-    asyncio.run(serve())
+    if os.name == "nt":
+        from converter.runtime.windows_service import serve_windows
+
+        asyncio.run(serve_windows(RuntimeServer))
+    else:
+        asyncio.run(serve())
 
 
 if __name__ == "__main__":

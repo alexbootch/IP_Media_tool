@@ -2,7 +2,6 @@
 
 from contextlib import contextmanager
 import copy
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -11,6 +10,11 @@ import tempfile
 from threading import RLock
 
 from converter.config.validation import ConfigError, MAX_BYTES, canonical_id, issue, read_json
+
+if os.name == "nt":
+    from converter.node_sdk import windows_shm
+else:
+    import fcntl
 
 
 class NodeConfigStore:
@@ -26,7 +30,7 @@ class NodeConfigStore:
     def initialize(self):
         """Create private directories; refuse symlink roots before any transaction."""
         for directory in (self.directory, self.backups):
-            if directory.is_symlink():
+            if directory.is_symlink() or (os.name == "nt" and directory.is_junction()):
                 raise ConfigError("unsafe_path", "Config storage directory must not be a symlink.", 503)
             directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         with self.transaction():
@@ -34,13 +38,20 @@ class NodeConfigStore:
 
     @contextmanager
     def transaction(self):
-        """Hold a thread and Linux process lock across read/check/commit."""
+        """Hold a thread and process lock across read/check/commit."""
         with self.lock:
-            descriptor = os.open(self.directory / ".writer.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+            path = self.directory / ".writer.lock"
+            if os.name == "nt":
+                descriptor = windows_shm.open_lock(path)
+            else:
+                descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
             try:
                 if not stat.S_ISREG(os.fstat(descriptor).st_mode):
                     raise ConfigError("unsafe_path", "Config lock must be a regular file.", 503)
-                fcntl.flock(descriptor, fcntl.LOCK_EX)
+                if os.name == "nt":
+                    windows_shm.lock_range(descriptor, 0, 1, windows_shm.WRITE_LOCK, blocking=True)
+                else:
+                    fcntl.flock(descriptor, fcntl.LOCK_EX)
                 yield
             finally:
                 os.close(descriptor)
@@ -176,7 +187,9 @@ class NodeConfigStore:
 
     @staticmethod
     def _fsync_directory(directory):
-        """Make a rename/unlink durable in the containing directory."""
+        """Sync the containing directory on Linux; Windows replacements use write-through."""
+        if os.name == "nt":
+            return
         descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
         try:
             os.fsync(descriptor)
@@ -195,7 +208,10 @@ class NodeConfigStore:
                 target.write(data)
                 target.flush()
                 os.fsync(target.fileno())
-            os.replace(temporary, directory / name)
+            if os.name == "nt":
+                windows_shm.replace_file(temporary, directory / name)
+            else:
+                os.replace(temporary, directory / name)
             temporary = None
             self._fsync_directory(directory)
         except OSError:

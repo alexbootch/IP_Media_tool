@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import errno
-import fcntl
 import mmap
 import os
 from pathlib import Path
@@ -14,6 +13,11 @@ import struct
 from typing import TYPE_CHECKING
 
 from converter.config.validation import ConfigError, canonical_id
+
+if os.name == "nt":
+    from converter.node_sdk import windows_shm
+else:
+    import fcntl
 
 if TYPE_CHECKING:
     from converter.node_sdk.gst_shm import BorrowedVideo
@@ -48,6 +52,10 @@ REPEAT_FIRST_FIELD = 8
 ONE_FIELD = 16
 INTERLACED = 32
 KNOWN_FLAGS = DISCONT | GAP | TOP_FIELD_FIRST | REPEAT_FIRST_FIELD | ONE_FIELD | INTERLACED
+if os.name == "nt":
+    READ_LOCK, WRITE_LOCK, UNLOCK = windows_shm.READ_LOCK, windows_shm.WRITE_LOCK, windows_shm.UNLOCK
+else:
+    READ_LOCK, WRITE_LOCK, UNLOCK = fcntl.F_RDLCK, fcntl.F_WRLCK, fcntl.F_UNLCK
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,14 +191,20 @@ class Ring:
         self.cursor = 0
         self.dropped = 0
         self.mapping = None
-        self.fd = os.open(path, os.O_NOFOLLOW | os.O_NONBLOCK | (os.O_CREAT | os.O_EXCL | os.O_RDWR if create else os.O_RDONLY), 0o600)
+        if os.name == "nt":
+            self.fd = windows_shm.open_backing(self.path, create=create)
+        else:
+            self.fd = os.open(path, os.O_NOFOLLOW | os.O_NONBLOCK | (os.O_CREAT | os.O_EXCL | os.O_RDWR if create else os.O_RDONLY), 0o600)
         try:
-            if create:
-                os.posix_fallocate(self.fd, 0, self.size)
-            info = os.fstat(self.fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size != self.size or stat.S_IMODE(info.st_mode) != 0o600:
-                raise ConfigError("transport_error", "SHM backing file has invalid ownership, permissions or size.")
-            self.mapping = mmap.mmap(self.fd, self.size, access=mmap.ACCESS_WRITE if create else mmap.ACCESS_READ)
+            if os.name == "nt":
+                self.mapping = windows_shm.map_backing(self.fd, self.size, create=create)
+            else:
+                if create:
+                    os.posix_fallocate(self.fd, 0, self.size)
+                info = os.fstat(self.fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size != self.size or stat.S_IMODE(info.st_mode) != 0o600:
+                    raise ConfigError("transport_error", "SHM backing file has invalid ownership, permissions or size.")
+                self.mapping = mmap.mmap(self.fd, self.size, access=mmap.ACCESS_WRITE if create else mmap.ACCESS_READ)
             if create:
                 HEADER.pack_into(self.mapping, 0, magic, slots, slot_bytes, 0)
             if HEADER.unpack_from(self.mapping)[:3] != (magic, slots, slot_bytes):
@@ -217,11 +231,11 @@ class Ring:
         """Lock the current physical slot or swap in an available spare without waiting."""
         current = self.slot_map[logical]
         offset = self._physical_offset(current)
-        if self._lock_slot(offset, fcntl.F_WRLCK):
+        if self._lock_slot(offset, WRITE_LOCK):
             return offset
         for spare in self.spare_slots:
             offset = self._physical_offset(spare)
-            if self._lock_slot(offset, fcntl.F_WRLCK):
+            if self._lock_slot(offset, WRITE_LOCK):
                 self.slot_map[logical] = spare
                 self.spare_slots.remove(spare)
                 self.spare_slots.add(current)
@@ -231,10 +245,9 @@ class Ring:
     def _published_slot(self, sequence):
         """Read an index entry, retrying later if the writer has advanced past it."""
         logical = (sequence - 1) % self.slots
-        entry = os.pread(self.fd, SEQUENCE.size, self._index_offset(logical))
-        if len(entry) != SEQUENCE.size:
-            raise ConfigError("transport_error", "Incomplete SHM index read.")
-        packed = SEQUENCE.unpack(entry)[0]
+        packed = self._read_word(self._index_offset(logical), "index")
+        if packed is None:
+            return None
         indexed, physical = packed >> SLOT_INDEX_BITS, packed & SLOT_INDEX_MASK
         if indexed > sequence:
             return None
@@ -243,7 +256,9 @@ class Ring:
         return self._physical_offset(physical)
 
     def _lock(self, fd, offset, length, kind):
-        """Acquire an OFD byte-range lock without waiting for another worker."""
+        """Acquire a byte-range lock without waiting for another worker."""
+        if os.name == "nt":
+            return windows_shm.lock_range(fd, offset, length, kind)
         request = FILE_LOCK.pack(kind, os.SEEK_SET, offset, length, 0)
         try:
             fcntl.fcntl(fd, fcntl.F_OFD_SETLK, request)
@@ -253,19 +268,42 @@ class Ring:
             raise
         return True
 
+    def _read_word(self, offset, field):
+        """Read an aligned ring header word through the platform publication primitive."""
+        if os.name == "nt":
+            if not self._lock(self.fd, SEQUENCE_OFFSET, SEQUENCE.size, READ_LOCK):
+                return None
+            try:
+                return SEQUENCE.unpack_from(self.mapping, offset)[0]
+            finally:
+                self._lock(self.fd, SEQUENCE_OFFSET, SEQUENCE.size, UNLOCK)
+        data = os.pread(self.fd, SEQUENCE.size, offset)
+        if len(data) != SEQUENCE.size:
+            raise ConfigError("transport_error", f"Incomplete SHM {field} read.")
+        return SEQUENCE.unpack(data)[0]
+
+    def _write_word(self, offset, value, field):
+        """Publish the slot index or sequence after writing its payload."""
+        if os.name == "nt":
+            SEQUENCE.pack_into(self.mapping, offset, value)
+        elif os.pwrite(self.fd, SEQUENCE.pack(value), offset) != SEQUENCE.size:
+            raise ConfigError("transport_error", f"Incomplete SHM {field} commit.")
+
     def _lock_slot(self, offset, kind):
         """Lock one slot on the cursor or producer's file description."""
         return self._lock(self.fd, offset, SLOT.size + self.slot_bytes, kind)
 
     def _borrow(self, offset, length, wrap):
         """Transfer a separate slot lock to the consumer's buffer, subject to both quotas."""
+        if os.name == "nt":
+            return None
         try:
             # Reopen the validated inode, including after unlink, with an independent OFD.
             fd = os.open(f"/proc/self/fd/{self.fd}", os.O_RDWR | os.O_CLOEXEC)
         except OSError:
             return None
         try:
-            acquire = fcntl.F_WRLCK
+            acquire = WRITE_LOCK
             # Locks beyond EOF consume no ring storage and vanish with the buffer's fd.
             worker_base = self.size + RESERVE_SLOTS + os.getpid() * VIDEO_LEASES_PER_WORKER
             if not any(self._lock(fd, worker_base + i, 1, acquire)
@@ -274,7 +312,7 @@ class Ring:
             if not any(self._lock(fd, self.size + i, 1, acquire) for i in range(RESERVE_SLOTS)):
                 return None
             # The cursor already holds a shared lock, so the verified frame is still here.
-            if not self._lock(fd, offset, SLOT.size + self.slot_bytes, fcntl.F_RDLCK):
+            if not self._lock(fd, offset, SLOT.size + self.slot_bytes, READ_LOCK):
                 return None
             owned_fd, fd = fd, None
             return wrap(owned_fd, offset + SLOT.size, length)
@@ -290,13 +328,29 @@ class Ring:
         size = len(data)
         if not 0 < size <= self.slot_bytes or frame.pts < 0 or frame.duration <= 0 or frame.dts < -1 or frame.flags & ~KNOWN_FLAGS:
             raise ValueError("Invalid SHM frame")
+        if os.name != "nt":
+            return self._commit(frame, size)
+        if not self._lock(self.fd, SEQUENCE_OFFSET, SEQUENCE.size, WRITE_LOCK):
+            self.dropped += 1
+            return False
+        try:
+            committed = self._commit(frame, size)
+        finally:
+            self._lock(self.fd, SEQUENCE_OFFSET, SEQUENCE.size, UNLOCK)
+        if committed:
+            windows_shm.notify_commit(self.fd)
+        return committed
+
+    def _commit(self, frame, size):
+        """Write a valid sample and publish it; Windows holds the metadata lock throughout."""
+        data = frame.data
         sequence = self.cursor + 1
         logical = (sequence - 1) % self.slots
         if self.reserved:
             offset = self._reserve_write_slot(logical)
         else:
             offset = self._offset(sequence)
-            if not self._lock_slot(offset, fcntl.F_WRLCK):
+            if not self._lock_slot(offset, WRITE_LOCK):
                 offset = None
         if offset is None:
             self.dropped += 1
@@ -310,14 +364,11 @@ class Ring:
                 self.mapping[start:start + size] = data
             SLOT.pack_into(self.mapping, offset, sequence, frame.pts, frame.dts, frame.duration, flags, size)
             if self.reserved:
-                entry = SEQUENCE.pack((sequence << SLOT_INDEX_BITS) | self.slot_map[logical])
-                if os.pwrite(self.fd, entry, self._index_offset(logical)) != SEQUENCE.size:
-                    raise ConfigError("transport_error", "Incomplete SHM index commit.")
+                self._write_word(self._index_offset(logical), (sequence << SLOT_INDEX_BITS) | self.slot_map[logical], "index")
         finally:
-            self._lock_slot(offset, fcntl.F_UNLCK)
+            self._lock_slot(offset, UNLOCK)
         # Publish after unlocking so a reader woken by the header write can take the slot.
-        if os.pwrite(self.fd, SEQUENCE.pack(sequence), SEQUENCE_OFFSET) != SEQUENCE.size:
-            raise ConfigError("transport_error", "Incomplete SHM sequence commit.")
+        self._write_word(SEQUENCE_OFFSET, sequence, "sequence")
         self.cursor = sequence
         self.dropped = 0
         return True
@@ -326,15 +377,12 @@ class Ring:
         """Return the next retained sample, lending reserved slots when requested."""
         if self.writable or self.mapping is None:
             raise ValueError("SHM reader is closed or writable")
-        committed = os.pread(self.fd, SEQUENCE.size, SEQUENCE_OFFSET)
-        if len(committed) != SEQUENCE.size:
-            raise ConfigError("transport_error", "Incomplete SHM sequence read.")
-        latest = SEQUENCE.unpack(committed)[0]
-        if latest <= self.cursor:
+        latest = self._read_word(SEQUENCE_OFFSET, "sequence")
+        if latest is None or latest <= self.cursor:
             return None
         sequence = latest if newest else max(self.cursor + 1, latest - self.slots + 1)
         offset = self._published_slot(sequence) if self.reserved else self._offset(sequence)
-        if offset is None or not self._lock_slot(offset, fcntl.F_RDLCK):
+        if offset is None or not self._lock_slot(offset, READ_LOCK):
             return None
         try:
             stored, pts, dts, duration, flags, length = SLOT.unpack_from(self.mapping, offset)
@@ -352,7 +400,7 @@ class Ring:
             self.cursor = sequence
             return result
         finally:
-            self._lock_slot(offset, fcntl.F_UNLCK)
+            self._lock_slot(offset, UNLOCK)
 
     def close(self):
         """Release the mapping and descriptor without waiting for another process."""

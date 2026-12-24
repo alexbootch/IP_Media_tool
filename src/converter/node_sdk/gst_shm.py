@@ -35,6 +35,8 @@ class BorrowedVideo:
 
 def video_slot_wrapper():
     """Return a native fd-backed wrapper, or use copied reads if GI lacks it."""
+    if os.name == "nt":
+        return None
     import gi
 
     try:

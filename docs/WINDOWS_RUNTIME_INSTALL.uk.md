@@ -1,33 +1,20 @@
-# Базовий рантайм Windows x64
+# Інсталяція IP Media Tool для Windows x64
 
-Перший етап встановлює Python, GStreamer і NVIDIA NVRTC з локального ZIP. Перевірка імпортує Python GI та читає реєстр плагінів GStreamer. Встановлення програми з GitHub, реєстрація служб і запуск медіапайплайнів належать до наступного етапу. Драйвери Blackmagic та NVIDIA для цього етапу залишаються наявними.
+Перший етап встановлює Python, GStreamer і NVIDIA NVRTC з локального ZIP. Перевірка імпортує Python GI та читає реєстр плагінів GStreamer. Після успішної перевірки інсталятор завантажує Windows-пакет програми з окремого релізу на GitHub. Використовуються наявні драйвери Blackmagic та NVIDIA.
 
 ## Файли архіву
 
-Поклади файли у `tools\install`. У ZIP вони мають бути в корені.
+Скрипт розрахований на готовий `tools\install\windows-runtime-x64.zip`. Усі компоненти лежать у корені ZIP.
 
 | Файл | Призначення |
 | --- | --- |
-| `python-3.14.11-amd64.exe` | Обов’язковий офлайн-інсталятор Python x64. [Python 3.14.11](https://www.python.org/downloads/release/python-31411/) |
-| `gstreamer-1.0-msvc-x86_64-1.28.9.exe` | Обов’язковий інсталятор GStreamer MSVC x64. [Офіційний архів Windows](https://gstreamer.freedesktop.org/data/pkg/windows/1.28.9/msvc/) |
+| `python-3.13.17-amd64.exe` | Обов’язковий офлайн-інсталятор Python x64. [Python 3.13.17](https://www.python.org/downloads/release/python-31317/) |
+| `gstreamer-1.0-msvc-x86_64-1.28.10.exe` | Обов’язковий інсталятор GStreamer MSVC x64. [Офіційний архів Windows](https://gstreamer.freedesktop.org/data/pkg/windows/1.28.10/msvc/) |
+| `gstreamer_python-1.28.10-cp313-cp313-win_amd64.whl` | Офіційні Python GI та GStreamer overrides для CPython 3.13 x64. [GStreamer Python 1.28.10](https://pypi.org/project/gstreamer-python/1.28.10/) |
 | `cuda_nvrtc-windows-x86_64-12.6.20-archive.zip` | Обов’язковий архів NVRTC. Інсталятор сам дістає потрібні бібліотеки з `bin`. [Архів NVIDIA](https://developer.download.nvidia.com/compute/cuda/redist/cuda_nvrtc/windows-x86_64/cuda_nvrtc-windows-x86_64-12.6.20-archive.zip) |
-| `ndi-runtime-6.exe` або `NDI 6 Runtime.exe` | Необов’язковий офіційний NDI Runtime 6. Інсталятор NDI 6 SDK тримай окремо. За відсутності runtime скрипт усе одно покаже, чи зареєструвалися NDI-фабрики. [NDI Runtime 6](https://ndi.link/NDIRedistV6) · [Документація NDI](https://docs.ndi.video/all/developing-with-ndi/sdk/dynamic-loading-of-ndi-libraries) |
-| `vc_redist.x64.exe` | Обов’язковий Visual C++ v14 Redistributable x64. Скрипт встановлює його перед Python і GStreamer, якщо на машині ще немає такої самої або новішої версії. [Завантаження з Microsoft](https://aka.ms/vc14/vc_redist.x64.exe) |
-
-З кореня проєкту створи ZIP. За наявності правильного NDI Runtime команда включить його автоматично.
-
-```powershell
-$files = @(
-    '.\tools\install\python-3.14.11-amd64.exe'
-    '.\tools\install\gstreamer-1.0-msvc-x86_64-1.28.9.exe'
-    '.\tools\install\vc_redist.x64.exe'
-    '.\tools\install\cuda_nvrtc-windows-x86_64-12.6.20-archive.zip'
-)
-$ndi = @('.\tools\install\ndi-runtime-6.exe', '.\tools\install\NDI 6 Runtime.exe') |
-    Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
-if ($ndi) { $files += $ndi }
-Compress-Archive -LiteralPath $files -DestinationPath '.\tools\install\windows-runtime-x64.zip' -Force
-```
+| `NDI 6 Runtime.exe` | Офіційний NDI Runtime 6. Скрипт запускає його інсталятор, якщо NDI 6 Runtime ще відсутній. [NDI Runtime 6](https://ndi.link/NDIRedistV6) |
+| `VC_redist.x64.exe` | Visual C++ v14 Redistributable x64. Скрипт встановлює його, якщо на машині ще немає такої самої або новішої версії. [Завантаження з Microsoft](https://aka.ms/vc14/vc_redist.x64.exe) |
+| `gst-twolame-1.28.10-win-x64.zip` | Готовий пакет зі `gsttwolame.dll`, `twolame.dll` та ліцензіями в корені. Потрібен для MP2 Dual Mono. |
 
 ## Запуск на тестовій машині
 
@@ -37,24 +24,26 @@ Compress-Archive -LiteralPath $files -DestinationPath '.\tools\install\windows-r
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install-windows-runtime.ps1
 ```
 
-Скрипт звіряє SHA-256 Python, GStreamer і NVRTC з опублікованими значеннями та перевіряє підписи інсталяторів Visual C++ і NDI. Базові файли встановлюються у `%ProgramFiles%\IP Media Tool\runtime`, журнали — у `%ProgramData%\IP Media Tool\logs`. Якщо ZIP містить NDI Runtime і наявного runtime немає, відкриється його інсталятор. Для ZIP в іншій папці передай `-Archive`.
+За замовчуванням береться найпізніше опублікований Windows-реліз. Для конкретної версії передай `-WindowsReleaseTag windows-v0.1.0`. Якщо потрібна лише інсталяція або перевірка рантайму, передай `-RuntimeOnly`.
 
-Ознака успіху першого етапу — `Python GI: GStreamer 1.28.9` та `Windows base runtime verified`. Відсутність обов’язкових програмних фабрик завершує перевірку помилкою. Якщо доступний `nvh264enc`, перевірка також вимагає `cudaupload`, `cudaconvert` і `cudacompositor`. Рядки DeckLink, NVIDIA та NDI показують стан компонентів на конкретній машині. Навіть `OK` для фабрики потребує окремого тесту з платою або потоком для підтвердження сумісності драйвера й режиму.
+Скрипт перевіряє контрольні суми компонентів і підписи інсталяторів Visual C++ та NDI. SHA-256 пакета TwoLAME зафіксовано у скрипті для цього комплекту. Для ZIP в іншій папці передай `-Archive`.
 
-Вивід перевірки зберігається в `runtime-verification.stdout.log` і `runtime-verification.stderr.log` у папці журналів. Якщо перевірка завершилась помилкою, ці файли містять результат перевірки фабрик і повідомлення Python GI.
+Під час першого запуску GStreamer, Python GI, NVRTC і TwoLAME розгортаються в окремому тимчасовому каталозі. Після успішної перевірки комплект переміщується в `%ProgramFiles%\IP Media Tool\runtime\windows-1.28.10`. Наступний запуск повторно перевіряє встановлений комплект. Python 3.13.17 використовує власний каталог `runtime\python-3.13.17`.
+
+Ознаки успіху першого етапу — `Python GI: GStreamer 1.28.10`, `twolamemp2enc=OK`, `Windows base runtime verified` і статус `OK` для чотирьох NDI-фабрик. Якщо доступний `nvh264enc`, перевірка також вимагає `cudaupload`, `cudaconvert` і `cudacompositor`. Доступність фабрики підтверджує реєстрацію плагіна. Роботу з конкретною платою або потоком перевіряють окремо.
+
+Вивід перевірки зберігається в `runtime-verification.stdout.log` і `runtime-verification.stderr.log` у `%ProgramData%\IP Media Tool\logs`.
+
+## Реліз застосунку Windows
+
+У публічному `alexbootch/IP_Media_tool` опублікуй готовий x64 MSI як `ip-media-tool-windows-x64.msi` у релізі з тегом `windows-vX.Y.Z`, наприклад `windows-v0.1.0`. Познач його як **pre-release**, щоб канал Linux `stable` продовжував використовувати свій реліз. Потрібен MSI з нативною Windows-версією програми. Автоматичний архів вихідного коду GitHub для встановлення не використовується.
+
+MSI встановлює застосунок на рівні машини та керує його ярликами, оновленням і видаленням. Інсталятор передає йому публічні властивості `IPMEDIATOOL_PYTHON` з абсолютним шляхом до `python.exe` і `IPMEDIATOOL_GSTREAMER` з коренем перевіреного GStreamer. Якщо MSI використовує ці значення у відкладених діях, додай властивості до `SecureCustomProperties` та передай їх відповідним діям через `CustomActionData`.
+
+Перед запуском MSI інсталятор звіряє розмір і SHA-256 з метаданими GitHub. Журнал Windows Installer зберігається в `%ProgramData%\IP Media Tool\logs\windows-application-install.log`. Якщо Windows-реліз ще не опубліковано або завантаження не вдалося, перевірений локальний рантайм доступний для повторної спроби. [GitHub Releases API](https://docs.github.com/en/rest/releases/releases)
 
 ## MP2 Dual Mono
 
 Робочий процес GitHub Actions **Build Windows TwoLAME plugin** запускається вручну. Він збирає `gsttwolame.dll` із GStreamer Good 1.28.9 та `twolame.dll` із TwoLAME 0.4.0 для MSVC x64. Перевірка кодує тестові MP2-кадри й звіряє режим Dual Channel у заголовку MPEG-1 Layer II. [GStreamer TwoLAME](https://gstreamer.freedesktop.org/documentation/twolame/index.html) · [TwoLAME 0.4.0](https://github.com/njh/twolame/releases/tag/0.4.0)
 
-1. Завантаж артефакт `gst-twolame-1.28.9-win-x64` із власного запуску workflow. Усередині є `gst-twolame-1.28.9-win-x64.zip` і `gst-twolame-1.28.9-win-x64.zip.sha256`.
-2. Поклади ZIP плагіна поруч із `windows-runtime-x64.zip` і додай його в корінь базового архіву. Файл SHA-256 з GitHub збережи окремо поруч зі скриптом на тестовій машині.
-
-```powershell
-Compress-Archive -Update -LiteralPath .\gst-twolame-1.28.9-win-x64.zip `
-    -DestinationPath .\windows-runtime-x64.zip
-$hash = (Get-Content -LiteralPath .\gst-twolame-1.28.9-win-x64.zip.sha256 -Raw).Trim()
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install-windows-runtime.ps1 -TwoLameSha256 $hash
-```
-
-Інсталятор кладе DLL у приватний каталог `runtime\twolame-1.28.9` і перевіряє, що `twolamemp2enc` зареєстровано саме з цього пакета. У результаті очікується `twolamemp2enc=OK`. Базовий архів без пакета TwoLAME залишається придатним для MP2 Stereo через `avenc_mp2`.
+У готовому архіві лежить ZIP із DLL. Інсталятор перевіряє, що `twolamemp2enc` завантажено саме з приватного каталогу `twolame\plugins`.

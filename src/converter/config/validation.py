@@ -102,9 +102,16 @@ def decode_json(data, max_bytes=MAX_BYTES):
 
 def read_json(path):
     """Read a regular file without following its final symlink and bound its size."""
-    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    if os.name == "nt":
+        from converter.node_sdk.windows_shm import open_read_only
+
+        descriptor = open_read_only(path)
+    else:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(descriptor, "rb") as source:
-        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode) or (
+                os.name == "nt" and info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
             raise ConfigError("invalid_file", "A regular JSON file is required.")
         return decode_json(source.read(MAX_BYTES + 1))
 

@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import signal
 import socket
+import sys
 import traceback
 from types import MappingProxyType
 
@@ -165,13 +166,16 @@ def failure_location(error):
     return f"{type(cause).__name__} at {Path(last.filename).name}:{last.lineno} ({last.name})."
 
 
-async def run(descriptor):
-    """Authenticate the inherited channel and cleanly stop on EOF, failure or signal."""
-    connection = socket.socket(fileno=descriptor)
-    pid, uid, _ = peer_credentials(connection)
-    if pid != os.getppid() or uid != os.getuid():
-        connection.close()
-        return 78
+async def run(descriptor=None, *, shared_socket=None):
+    """Authenticate the bootstrap channel and stop cleanly on EOF, failure or signal."""
+    if shared_socket is None:
+        connection = socket.socket(fileno=descriptor)
+        pid, uid, _ = peer_credentials(connection)
+        if pid != os.getppid() or uid != os.getuid():
+            connection.close()
+            return 78
+    else:
+        connection = shared_socket
     reader, writer = await asyncio.open_connection(sock=connection)
     context, worker, beat = None, None, None
     tasks = []
@@ -195,8 +199,9 @@ async def run(descriptor):
         context._live_settings = {key: value for key, value in bootstrap["config"]["settings"].items()
                                   if key in context.live_setting_keys}
         loop = asyncio.get_running_loop()
-        loop.add_signal_handler(signal.SIGTERM, context.cancelled.set)
-        loop.add_signal_handler(signal.SIGINT, context.cancelled.set)
+        if os.name != "nt":
+            loop.add_signal_handler(signal.SIGTERM, context.cancelled.set)
+            loop.add_signal_handler(signal.SIGINT, context.cancelled.set)
         await context.set_state("starting")
         worker = load_worker(root, context.config["type"])(context)
         startup = asyncio.create_task(initialize_worker(worker, context))
@@ -276,11 +281,19 @@ async def run(descriptor):
 
 
 def main():
-    """Accept only an inherited FD; settings/secrets never appear in process argv."""
+    """Accept the platform's private channel without passing settings in argv."""
     parser = argparse.ArgumentParser()
-    parser.add_argument("--ipc-fd", required=True, type=int)
+    if os.name == "nt":
+        parser.add_argument("--ipc-share", required=True, action="store_true")
+    else:
+        parser.add_argument("--ipc-fd", required=True, type=int)
     arguments = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-7s %(message)s")
+    if os.name == "nt":
+        from converter.runtime.windows_ipc import receive_worker_socket
+
+        with receive_worker_socket(sys.stdin.buffer) as connection:
+            return asyncio.run(run(shared_socket=connection))
     return asyncio.run(run(arguments.ipc_fd))
 
 

@@ -25,6 +25,7 @@ from converter.runtime.diagnostics import exception_details
 from converter.runtime.node_logs import FORMATTER, NodeLogs, node_log_record, preview_line
 from converter.runtime.protocol import MAX_STATUS, encode_frame, envelope, read_frame, worker_socket_path, write_frame
 
+FORCE_STOP = getattr(signal, "SIGKILL", None)
 
 RETRY_LIMIT = 3
 HEARTBEAT_TIMEOUT = 15
@@ -659,7 +660,7 @@ class Supervisor:
     async def _probe(self, arguments, environment, timeout, capture=True):
         """Run bounded dependency discovery without starting a media pipeline."""
         with tempfile.TemporaryFile() as output:
-            process = await asyncio.create_subprocess_exec(*arguments, env=environment, stdin=asyncio.subprocess.DEVNULL, stdout=output, stderr=asyncio.subprocess.DEVNULL, start_new_session=True)
+            process = await asyncio.create_subprocess_exec(*arguments, env=environment, stdin=asyncio.subprocess.DEVNULL, stdout=output, stderr=asyncio.subprocess.DEVNULL, start_new_session=os.name != "nt")
             try:
                 await asyncio.wait_for(process.wait(), timeout)
                 if process.returncode != 0:
@@ -672,13 +673,15 @@ class Supervisor:
                 return decode_json(output.read(2_000_001), max_bytes=2_000_000)
             finally:
                 if process.returncode is None:
-                    self._signal(process, signal.SIGKILL)
+                    self._signal(process, FORCE_STOP)
                     await process.wait()
 
     async def _spawn(self, entry):
-        """Create a process group and private inherited FD, then send validated bootstrap."""
+        """Create the platform's private worker channel and send validated bootstrap."""
         entry.launch_stage = "ipc_socket"
-        parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        parent = child = None
+        if os.name != "nt":
+            parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
         entry.instance_id = str(uuid4())
         entry.last_worker_revision = 0
         entry.spawned_at = entry.last_seen = time.monotonic()
@@ -696,8 +699,13 @@ class Supervisor:
             entry.launch_stage = "shm_directory"
             (self.media_root / entry.instance_id).mkdir(mode=0o700)
             entry.launch_stage = "worker_process"
-            entry.process = await asyncio.create_subprocess_exec(sys.executable, "-m", "converter.node_sdk.runner", "--ipc-fd", str(child.fileno()), pass_fds=(child.fileno(),), env=self._environment(), cwd=self.root, stdin=asyncio.subprocess.DEVNULL, start_new_session=True)
-            child.close()
+            if os.name == "nt":
+                from converter.runtime.windows_ipc import launch_worker
+
+                entry.process, parent = await launch_worker(self.root, self._environment())
+            else:
+                entry.process = await asyncio.create_subprocess_exec(sys.executable, "-m", "converter.node_sdk.runner", "--ipc-fd", str(child.fileno()), pass_fds=(child.fileno(),), env=self._environment(), cwd=self.root, stdin=asyncio.subprocess.DEVNULL, start_new_session=True)
+                child.close()
             entry.launch_stage = "worker_bootstrap"
             reader, entry.writer = await asyncio.open_connection(sock=parent)
             bootstrap = {"schema_version": 1, "config": entry.config, "instance_id": entry.instance_id, "leases": entry.leases, "media_root": str(self.media_root)}
@@ -712,12 +720,14 @@ class Supervisor:
             entry.watcher = asyncio.create_task(self._watch(entry, reader))
             self._log(entry, "worker.spawned")
         except BaseException:
-            parent.close()
-            child.close()
+            if parent is not None:
+                parent.close()
+            if child is not None:
+                child.close()
             if entry.writer is not None:
                 entry.writer.close()
             if entry.process is not None:
-                self._signal(entry.process, signal.SIGKILL)
+                self._signal(entry.process, FORCE_STOP)
                 await entry.process.wait()
                 entry.process = None
             self._cleanup_media(entry)
@@ -996,7 +1006,7 @@ class Supervisor:
                 task.cancel()
             await asyncio.gather(events, exited, watchdog, sender, return_exceptions=True)
             code = entry.process.returncode
-            self._signal(entry.process, signal.SIGKILL)
+            self._signal(entry.process, FORCE_STOP)
             entry.last_exit_code = code
             self._log(entry, "worker.exited")
             entry.process = None
@@ -1058,22 +1068,25 @@ class Supervisor:
 
     @staticmethod
     def _signal(process, value):
-        """Signal only this spawned worker/probe process group."""
+        """Signal this child, including its process group on POSIX."""
         try:
-            os.killpg(process.pid, value)
+            if os.name != "nt":
+                os.killpg(process.pid, value)
+            elif process.returncode is None:
+                (process.kill if value is FORCE_STOP else process.terminate)()
         except ProcessLookupError:
             pass
 
     async def _terminate(self, process):
         """Bound graceful termination, then kill and reap an unresponsive process group."""
         if process.returncode is not None:
-            self._signal(process, signal.SIGKILL)
+            self._signal(process, FORCE_STOP)
             return
         self._signal(process, signal.SIGTERM)
         try:
             await asyncio.wait_for(asyncio.shield(process.wait()), 2)
         except TimeoutError:
-            self._signal(process, signal.SIGKILL)
+            self._signal(process, FORCE_STOP)
             await process.wait()
 
     def _release(self, entry):

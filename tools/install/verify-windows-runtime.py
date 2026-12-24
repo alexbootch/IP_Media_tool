@@ -7,6 +7,10 @@ import sys
 import winreg
 
 
+GSTREAMER_VERSION = "1.28.10"
+PYTHON_VERSION = (3, 13, 17)
+
+
 def ndi_directory():
     """Find the NDI 6 redistributable, including one just installed in this session."""
     paths = [os.environ.get("NDI_RUNTIME_DIR_V6")]
@@ -30,49 +34,43 @@ def configure_gstreamer(root, registry):
     library = root / "lib"
     plugins = library / "gstreamer-1.0"
     typelibs = library / "girepository-1.0"
-    nvrtc = root.parent / "nvrtc-12.6.20" / "bin" / "nvrtc64_120_0.dll"
+    nvrtc = root / "nvrtc" / "bin" / "nvrtc64_120_0.dll"
+    twolame_plugin = root / "twolame" / "plugins" / "gsttwolame.dll"
+    twolame_dll = root / "twolame" / "bin" / "twolame.dll"
     for path in (binary / "gst-inspect-1.0.exe", typelibs / "Gst-1.0.typelib",
-                 nvrtc, nvrtc.with_name("nvrtc-builtins64_126.dll")):
+                 nvrtc, nvrtc.with_name("nvrtc-builtins64_126.dll"), twolame_plugin, twolame_dll):
         if not path.is_file():
             raise SystemExit(f"Missing GStreamer runtime file: {path}")
-    binding = next(
-        (path for path in root.rglob("_gi.cp314-win_amd64.pyd") if path.parent.name == "gi"), None
-    )
-    if binding is None:
-        raise SystemExit("GStreamer 1.28.9 has no bundled PyGObject binding for CPython 3.14 x64.")
+    bindings = root / "python-gi"
+    for path in (bindings / "gi" / "_gi.cp313-win_amd64.pyd",
+                 bindings / "gi" / "overrides" / "_gi_gst.cp313-win_amd64.pyd"):
+        if not path.is_file():
+            raise SystemExit(f"Missing file from the GStreamer {GSTREAMER_VERSION} CPython 3.13 wheel: {path}")
 
-    library_handles = [os.add_dll_directory(str(binary)), os.add_dll_directory(str(nvrtc.parent))]
-    path_entries = [str(binary), str(nvrtc.parent), str(Path(sys.executable).parent)]
-    os.environ["GST_CUDA_NVRTC_LIBNAME"] = str(nvrtc)
     ndi = ndi_directory()
-    if ndi is not None:
-        library_handles.append(os.add_dll_directory(str(ndi)))
-        os.environ["NDI_RUNTIME_DIR_V6"] = str(ndi)
-        path_entries.append(str(ndi))
-    path_entries.append(os.environ.get("PATH", ""))
-    os.environ["PATH"] = os.pathsep.join(path_entries)
+    if ndi is None:
+        raise SystemExit("NDI Runtime 6: DLL not found through NDI_RUNTIME_DIR_V6.")
+    scanner = next(root.rglob("gst-plugin-scanner.exe"), None)
+    if scanner is None:
+        raise SystemExit(f"Missing GStreamer plugin scanner under {root}.")
+
+    dll_directories = (binary, nvrtc.parent, twolame_dll.parent, ndi)
+    library_handles = [os.add_dll_directory(str(directory)) for directory in dll_directories]
+    system_root = Path(os.environ["SystemRoot"])
+    path_entries = (*dll_directories, Path(sys.executable).parent, system_root / "System32", system_root)
+    os.environ["GST_CUDA_NVRTC_LIBNAME"] = str(nvrtc)
+    os.environ["NDI_RUNTIME_DIR_V6"] = str(ndi)
+    os.environ["PATH"] = os.pathsep.join(map(str, path_entries))
+    os.environ["PYGI_DLL_DIRS"] = str(binary)
     os.environ["GI_TYPELIB_PATH"] = str(typelibs)
     os.environ["GST_PLUGIN_PATH"] = ""
-    twolame = root.parent / "twolame-1.28.9"
-    twolame_plugin = None
-    if twolame.is_dir():
-        twolame_plugin = twolame / "plugins" / "gsttwolame.dll"
-        twolame_dll = twolame / "bin" / "twolame.dll"
-        for path in (twolame_plugin, twolame_dll):
-            if not path.is_file():
-                raise SystemExit(f"Incomplete TwoLAME install: {path}")
-        library_handles.append(os.add_dll_directory(str(twolame_dll.parent)))
-        os.environ["PATH"] = str(twolame_dll.parent) + os.pathsep + os.environ["PATH"]
-    os.environ["GST_PLUGIN_PATH_1_0"] = str(twolame_plugin.parent) if twolame_plugin else ""
+    os.environ["GST_PLUGIN_PATH_1_0"] = str(twolame_plugin.parent)
     os.environ["GST_PLUGIN_SYSTEM_PATH_1_0"] = str(plugins)
     os.environ["GST_REGISTRY"] = str(registry)
     os.environ.pop("GST_REGISTRY_1_0", None)
-    os.environ.pop("GST_PLUGIN_SCANNER", None)
     os.environ.pop("GST_PLUGIN_SCANNER_1_0", None)
-    scanner = next(root.rglob("gst-plugin-scanner.exe"), None)
-    if scanner is not None:
-        os.environ["GST_PLUGIN_SCANNER"] = str(scanner)
-    sys.path.insert(0, str(binding.parent.parent))
+    os.environ["GST_PLUGIN_SCANNER"] = str(scanner)
+    sys.path.insert(0, str(bindings))
     return library_handles, ndi, twolame_plugin
 
 
@@ -87,6 +85,7 @@ def verify_factories(gst, twolame_plugin):
         "mpegvideoparse", "av1parse", "avdec_h264", "avdec_h265", "avdec_mpeg2video",
         "x264enc", "svtjpegxsenc", "svtjpegxsdec",
         "webrtcbin", "nicesrc", "nicesink", "opusenc", "rtph264pay", "rtpopuspay",
+        "ndisrc", "ndisrcdemux", "ndisinkcombiner", "ndisink", "twolamemp2enc",
     )
     cuda_composition = ("cudaupload", "cudaconvert", "cudacompositor")
     groups = {
@@ -105,25 +104,31 @@ def verify_factories(gst, twolame_plugin):
     for label, names in groups.items():
         status = ", ".join(f"{name}={'OK' if find(name) is not None else 'missing'}" for name in names)
         print(f"{label}: {status}")
-    if twolame_plugin is not None:
-        factory = find("twolamemp2enc")
-        plugin = factory.get_plugin() if factory is not None else None
-        filename = plugin.get_filename() if plugin is not None else None
-        if not filename or Path(filename).resolve() != twolame_plugin.resolve():
-            raise SystemExit(f"twolamemp2enc was not registered from {twolame_plugin}")
+    factory = find("twolamemp2enc")
+    plugin = factory.get_plugin() if factory is not None else None
+    filename = plugin.get_filename() if plugin is not None else None
+    if not filename or Path(filename).resolve() != twolame_plugin.resolve():
+        raise SystemExit(f"twolamemp2enc was not registered from {twolame_plugin}")
     if missing:
         raise SystemExit(f"Missing required GStreamer factories: {', '.join(missing)}")
 
 
 def main():
     """Validate the expected Python/GStreamer pairing and list factory availability."""
-    if sys.version_info[:3] != (3, 14, 11) or sys.maxsize <= 2**32:
-        raise SystemExit(f"Expected CPython 3.14.11 x64, got {sys.version} ({sys.executable}).")
+    if sys.version_info[:3] != PYTHON_VERSION or sys.maxsize <= 2**32:
+        expected = ".".join(map(str, PYTHON_VERSION))
+        raise SystemExit(f"Expected CPython {expected} x64, got {sys.version} ({sys.executable}).")
     root, registry = map(Path, sys.argv[1:])
     root = root.resolve(strict=True)
     handles, ndi, twolame_plugin = configure_gstreamer(root, registry)
 
     try:
+        try:
+            ctypes.WinDLL(str(ndi / "Processing.NDI.Lib.x64.dll"))
+        except OSError as error:
+            raise SystemExit(f"NDI Runtime 6: DLL load failed ({error})") from error
+        print(f"NDI Runtime 6: DLL loaded from {ndi}")
+
         import gi
 
         for namespace in ("Gst", "GstVideo", "GstAudio", "GstSdp", "GstWebRTC"):
@@ -132,21 +137,13 @@ def main():
         from gi.overrides import Gst as overrides, _gi_gst
 
         Gst.init(None)
-        if Gst.version_string() != "GStreamer 1.28.9" or not all(
-            Path(module.__file__).resolve().is_relative_to(root) for module in (gi, overrides, _gi_gst)
+        if Gst.version_string() != f"GStreamer {GSTREAMER_VERSION}" or not all(
+            Path(module.__file__).resolve().is_relative_to(root / "python-gi") for module in (gi, overrides, _gi_gst)
         ):
             raise SystemExit(f"Unexpected GStreamer runtime or GI binding: {Gst.version_string()} ({gi.__file__})")
         print(f"Python GI: {Gst.version_string()} ({gi.__file__})")
         print(f"Typelibs: {', '.join(module.__name__.rsplit('.', 1)[-1] for module in (GstVideo, GstAudio, GstSdp, GstWebRTC))}")
 
-        if ndi is not None:
-            try:
-                ctypes.WinDLL(str(ndi / "Processing.NDI.Lib.x64.dll"))
-                print(f"NDI Runtime 6: DLL loaded from {ndi}")
-            except OSError as error:
-                print(f"NDI Runtime 6: DLL load failed ({error})")
-        else:
-            print("NDI Runtime 6: DLL not found through NDI_RUNTIME_DIR_V6")
         verify_factories(Gst, twolame_plugin)
     finally:
         for handle in handles:
