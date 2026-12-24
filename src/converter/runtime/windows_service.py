@@ -50,6 +50,8 @@ async def _serve_locked(server_type, directory):
     modules.scan()
     nodes = NodeConfigStore(os.environ.get("IP_MEDIA_TOOL_NODE_DIR", directory / "nodes"), modules)
     nodes.initialize()
+    node_logs = Path(os.environ.get("IP_MEDIA_TOOL_LOG_DIR", directory / "logs")) / "nodes"
+    node_logs.mkdir(mode=0o700, parents=True, exist_ok=True)
     key = secrets.token_hex(32)
 
     async def authenticate(reader, writer):
@@ -57,8 +59,7 @@ async def _serve_locked(server_type, directory):
         await authenticate_control(reader, writer, key)
 
     with tempfile.TemporaryDirectory(prefix="media-", dir=directory, ignore_cleanup_errors=True) as media:
-        log_dir = Path(os.environ.get("IP_MEDIA_TOOL_LOG_DIR", directory / "logs"))
-        supervisor = Supervisor(root, modules, nodes, media, log_dir / "nodes")
+        supervisor = Supervisor(root, modules, nodes, media, node_logs)
         endpoint = server_type(supervisor, authenticate=authenticate)
         server = None
         samples = []

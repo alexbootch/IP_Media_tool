@@ -84,6 +84,9 @@ async def check_ipc():
                 await call("stop", node_id=worker)
                 stopped = await wait_state(call, worker, "stopped", alive=False)
                 assert stopped["last_exit_code"] == 0 and not stopped["restart_pending"], stopped
+                journal = profile / "logs" / "nodes" / f"Windows-IPC-acceptance--{worker}.log"
+                entries = journal.read_text(encoding="utf-8")
+                assert "Воркер запущено" in entries and "Воркер завершився · код виходу 0" in entries, entries
                 print("PASS IPC: stopped, process_alive=false, exit_code=0", flush=True)
             finally:
                 server.cancel()
