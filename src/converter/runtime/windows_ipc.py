@@ -67,9 +67,14 @@ def receive_worker_socket(stream):
     return socket.fromshare(share)
 
 
+def runtime_path():
+    """Return the common per-account state root without accessing the filesystem."""
+    return Path(os.environ["LOCALAPPDATA"]) / "IP Media Tool Runtime"
+
+
 def runtime_directory(*, create=False):
     """Use a private directory in the initiating Windows account's local profile."""
-    root = Path(os.environ["LOCALAPPDATA"]) / "IP Media Tool Runtime"
+    root = runtime_path()
     if create:
         root.mkdir(mode=0o700, exist_ok=True)
     info = root.lstat()

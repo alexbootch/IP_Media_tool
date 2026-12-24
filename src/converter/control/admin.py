@@ -2,21 +2,20 @@
 
 import argparse
 import getpass
-import os
-from pathlib import Path
 import sys
 
-from converter.security.store import AccessError, IdentityStore, validate_password
+from converter.control.paths import identity_store, prepare_control_directory
+from converter.security.store import AccessError, validate_password
 
 
 def main():
+    """Bootstrap or recover the account used by the web service on this platform."""
     parser = argparse.ArgumentParser(prog="ip-media-tool-admin")
     parser.add_argument("action", choices=["bootstrap", "reset-password"])
     parser.add_argument("--username")
     args = parser.parse_args()
-    log_dir = os.environ.get("IP_MEDIA_TOOL_LOG_DIR")
-    store = IdentityStore(os.environ.get("IP_MEDIA_TOOL_SECURITY_DIR", "/var/lib/ip-media-tool/security"),
-                          audit_path=Path(log_dir) / "audit" / "admin.jsonl" if log_dir else None)
+    prepare_control_directory()
+    store = identity_store("admin.jsonl")
     store.initialize()
     try:
         if args.action == "bootstrap" and store.ready():

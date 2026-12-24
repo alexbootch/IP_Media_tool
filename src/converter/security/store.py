@@ -1,8 +1,7 @@
-"""Identity storage with a single atomic JSON transaction and Linux file locking."""
+"""Identity storage with a single atomic JSON transaction and platform file locking."""
 
 from contextlib import contextmanager
 from datetime import datetime, timezone
-import fcntl
 import hashlib
 import json
 import logging
@@ -11,12 +10,18 @@ import os
 from pathlib import Path
 import re
 import secrets
+import stat
 import tempfile
 from threading import RLock
 import time
 
 from argon2 import PasswordHasher
 from argon2.exceptions import VerificationError, InvalidHash
+
+if os.name == "nt":
+    from converter.node_sdk import windows_shm
+else:
+    import fcntl
 
 
 ROLES = {"admin", "operator", "viewer"}
@@ -57,8 +62,15 @@ class IdentityStore:
         self.audit = logging.getLogger("ip-media-tool.audit." + hashlib.sha256(str(self.audit_path.resolve()).encode()).hexdigest()[:16])
 
     def initialize(self):
+        """Prepare private account and audit storage before accepting requests."""
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if not self.audit.handlers:
+        if os.name == "nt":
+            self.audit_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            for directory in (self.directory, self.audit_path.parent):
+                if directory.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                    raise RuntimeError("Windows identity directories must not be reparse points.")
+            os.close(windows_shm.open_lock(self.audit_path))
+        elif not self.audit.handlers:
             audit_path = self.audit_path
             fd = os.open(audit_path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, self.audit_mode)
             os.close(fd)
@@ -71,42 +83,98 @@ class IdentityStore:
             pass
 
     @contextmanager
+    def _accounts_lock(self, write):
+        """Serialize cooperating processes across credential and session transactions."""
+        lock_path = self.directory / "accounts.lock"
+        fd = (windows_shm.open_lock(lock_path) if os.name == "nt"
+              else os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600))
+        try:
+            if os.name == "nt":
+                kind = windows_shm.WRITE_LOCK if write else windows_shm.READ_LOCK
+                windows_shm.lock_range(fd, 0, 1, kind, blocking=True)
+                try:
+                    yield
+                finally:
+                    windows_shm.lock_range(fd, 0, 1, windows_shm.UNLOCK)
+            else:
+                fcntl.flock(fd, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
+                yield
+        finally:
+            os.close(fd)
+
+    def _load_accounts(self):
+        """Load existing state and fail closed on malformed or redirected account files."""
+        if os.name == "nt":
+            try:
+                fd = windows_shm.open_read_only(self.path)
+            except FileNotFoundError:
+                return {"schema_version": 1, "users": [], "sessions": {}, "attempts": {}}
+            with os.fdopen(fd, encoding="utf-8") as source:
+                info = os.fstat(source.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                    raise RuntimeError("Windows account storage must be a regular file.")
+                state = json.load(source)
+        elif self.path.exists():
+            with self.path.open(encoding="utf-8") as source:
+                state = json.load(source)
+        else:
+            return {"schema_version": 1, "users": [], "sessions": {}, "attempts": {}}
+        if not isinstance(state, dict) or state.get("schema_version") != 1 or not isinstance(state.get("users"), list):
+            raise RuntimeError("Unsupported account file; restore or migrate it manually.")
+        if not isinstance(state.get("sessions"), dict) or not isinstance(state.get("attempts"), dict):
+            raise RuntimeError("Invalid account state.")
+        return state
+
+    def _save_accounts(self, state):
+        """Flush a private replacement and commit it under the transaction lock."""
+        descriptor, name = tempfile.mkstemp(prefix=".accounts-", dir=self.directory)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as target:
+                json.dump(state, target, ensure_ascii=False, indent=2)
+                target.write("\n")
+                target.flush()
+                os.fsync(target.fileno())
+            if os.name == "nt":
+                windows_shm.replace_file(name, self.path)
+            else:
+                os.replace(name, self.path)
+                directory_fd = os.open(self.directory, os.O_DIRECTORY)
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
+        finally:
+            if os.path.exists(name):
+                os.unlink(name)
+
+    @contextmanager
     def transaction(self, write=True):
-        with self.lock:
-            fd = os.open(self.directory / "accounts.lock", os.O_CREAT | os.O_RDWR, 0o600)
-            with os.fdopen(fd, "r+") as lock_file:
-                fcntl.flock(lock_file, fcntl.LOCK_EX if write else fcntl.LOCK_SH)
-                if self.path.exists():
-                    # Fail closed on malformed or unsupported state; never reset user data.
-                    with self.path.open(encoding="utf-8") as source:
-                        state = json.load(source)
-                    if state.get("schema_version") != 1 or not isinstance(state.get("users"), list):
-                        raise RuntimeError("Unsupported account file; restore or migrate it manually.")
-                    if not isinstance(state.get("sessions"), dict) or not isinstance(state.get("attempts"), dict):
-                        raise RuntimeError("Invalid account state.")
-                else:
-                    state = {"schema_version": 1, "users": [], "sessions": {}, "attempts": {}}
-                yield state
-                if write:
-                    descriptor, name = tempfile.mkstemp(prefix=".accounts-", dir=self.directory)
-                    try:
-                        with os.fdopen(descriptor, "w", encoding="utf-8") as target:
-                            json.dump(state, target, ensure_ascii=False, indent=2)
-                            target.write("\n")
-                            target.flush()
-                            os.fsync(target.fileno())
-                        os.replace(name, self.path)
-                        directory_fd = os.open(self.directory, os.O_DIRECTORY)
-                        try:
-                            os.fsync(directory_fd)
-                        finally:
-                            os.close(directory_fd)
-                    finally:
-                        if os.path.exists(name):
-                            os.unlink(name)
+        """Keep the account snapshot consistent through validation and replacement."""
+        with self.lock, self._accounts_lock(write):
+            state = self._load_accounts()
+            yield state
+            if write:
+                self._save_accounts(state)
 
     def record(self, action, actor, **fields):
-        self.audit.info(json.dumps({"time": utc_now(), "action": action, "actor": actor, **fields}, ensure_ascii=False))
+        """Append an audit event, allowing rotation between Windows processes."""
+        message = json.dumps({"time": utc_now(), "action": action, "actor": actor, **fields}, ensure_ascii=False)
+        if os.name != "nt":
+            self.audit.info(message)
+            return
+        fd = windows_shm.open_lock(self.audit_path.with_suffix(".lock"))
+        try:
+            windows_shm.lock_range(fd, 0, 1, windows_shm.WRITE_LOCK, blocking=True)
+            try:
+                handler = RotatingFileHandler(self.audit_path, maxBytes=2_000_000, backupCount=5, encoding="utf-8")
+                try:
+                    handler.handle(logging.LogRecord(self.audit.name, logging.INFO, "", 0, message, (), None))
+                finally:
+                    handler.close()
+            finally:
+                windows_shm.lock_range(fd, 0, 1, windows_shm.UNLOCK)
+        finally:
+            os.close(fd)
 
     def ready(self):
         with self.transaction(write=False) as state:

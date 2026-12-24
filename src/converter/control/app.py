@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from converter.security.store import AccessError, IdentityStore
+from converter.security.store import AccessError
 from converter.hardware.encoder_capabilities import EncoderCapabilityManager
 from converter.hardware.decklink_capabilities import DeckLinkCapabilityManager
 from converter.hardware.resource_usage import HostUsage, local_addresses
@@ -25,6 +25,7 @@ from converter.config.store import NodeConfigStore
 from converter.ndi.discovery import discover_sources
 from converter.runtime.client import RuntimeClient
 from converter.runtime.protocol import read_frame, write_frame
+from converter.control.paths import WINDOWS, identity_store, prepare_control_directory, state_path
 from converter.control.preview import BOUNDARY, PreviewPool
 from converter.control.update import UpdateError, request_update, update_status
 
@@ -33,20 +34,18 @@ ROOT = Path(__file__).resolve().parents[3]
 WEB = ROOT / "frontend" / "web"
 WEBRTC_SIGNALLING = "webrtc-signalling"
 COOKIE = "ip_media_tool_session"
-LOG_DIR = os.environ.get("IP_MEDIA_TOOL_LOG_DIR")
-STORE = IdentityStore(os.environ.get("IP_MEDIA_TOOL_SECURITY_DIR", "/var/lib/ip-media-tool/security"),
-                      audit_path=Path(LOG_DIR) / "audit" / "web.jsonl" if LOG_DIR else None)
+STORE = identity_store("web.jsonl")
 SECURE_COOKIE = os.environ.get("IP_MEDIA_TOOL_COOKIE_SECURE", "false").lower() == "true"
-ENCODERS = EncoderCapabilityManager(os.environ.get(
-    "IP_MEDIA_TOOL_GPU_CACHE", "/var/lib/ip-media-tool/hardware/encoder-capabilities.json"
+ENCODERS = EncoderCapabilityManager(state_path(
+    "IP_MEDIA_TOOL_GPU_CACHE", "/var/lib/ip-media-tool/hardware/encoder-capabilities.json", "hardware/encoder-capabilities.json"
 ))
-DECKLINK = DeckLinkCapabilityManager(os.environ.get(
-    "IP_MEDIA_TOOL_DECKLINK_CACHE", "/var/lib/ip-media-tool/hardware/decklink-capabilities.json"
+DECKLINK = DeckLinkCapabilityManager(state_path(
+    "IP_MEDIA_TOOL_DECKLINK_CACHE", "/var/lib/ip-media-tool/hardware/decklink-capabilities.json", "hardware/decklink-capabilities.json"
 ))
 SCHEMAS = None
 MODULES = None
 NODES = None
-RUNTIME = RuntimeClient(os.environ.get("IP_MEDIA_TOOL_RUNTIME_SOCKET", "/run/ip-media-tool/runtime.sock"), ROOT.name)
+RUNTIME = RuntimeClient(state_path("IP_MEDIA_TOOL_RUNTIME_SOCKET", "/run/ip-media-tool/runtime.sock", "endpoint.json"), ROOT.name)
 PREVIEWS = PreviewPool(ROOT, RUNTIME.path)
 PreviewViewerId = Annotated[str, Query(pattern="^[0-9a-f]{32}$")]
 
@@ -66,16 +65,20 @@ class PreviewResponse(StreamingResponse):
 async def lifespan(application):
     """Initialize shared services and keep telemetry outside request processing."""
     global SCHEMAS, MODULES, NODES
+    prepare_control_directory()
     STORE.initialize()
     SCHEMAS = SchemaRegistry(ROOT / "schemas" / "v1")
     MODULES = ModuleRegistry(ROOT / "plugins", SCHEMAS)
     MODULES.scan()
-    NODES = NodeConfigStore(os.environ.get("IP_MEDIA_TOOL_NODE_DIR", "/etc/ip-media-tool/nodes"), MODULES)
+    NODES = NodeConfigStore(state_path("IP_MEDIA_TOOL_NODE_DIR", "/etc/ip-media-tool/nodes", "nodes"), MODULES)
     NODES.initialize()
-    ENCODERS.initialize()
-    DECKLINK.initialize()
     usage = application.state.host_usage = HostUsage()
-    samples = [asyncio.create_task(usage.sample_host()), asyncio.create_task(usage.sample_gpu())]
+    if not WINDOWS:
+        ENCODERS.initialize()
+        DECKLINK.initialize()
+        samples = [asyncio.create_task(usage.sample_host()), asyncio.create_task(usage.sample_gpu())]
+    else:
+        samples = [asyncio.create_task(usage.sample_gpu())]
     try:
         yield
     finally:
@@ -140,12 +143,17 @@ def administrator(current=Depends(identity)):
 @app.get("/api/system/update")
 def system_update_status(actor=Depends(administrator)):
     """Show the status of the manually requested update to administrators."""
+    if WINDOWS:
+        return {"state": "unavailable", "can_start": False, "revision": ROOT.name}
     return {**update_status(), "revision": ROOT.name}
 
 
 @app.post("/api/system/update", status_code=202)
 def start_system_update(actor=Depends(administrator)):
     """Audit and queue the fixed main-channel update through systemd."""
+    if WINDOWS:
+        raise HTTPException(503, "Оновлення Windows встановлюється через Windows-інсталятор.")
+
     def audit():
         """Record who requested the update before the web process can be stopped."""
         STORE.record("system.update.request", actor["username"], channel="main")
@@ -196,7 +204,8 @@ def setup():
 @app.post("/api/auth/login")
 def login(body: Login, request: Request):
     if not STORE.ready():
-        raise HTTPException(503, "Спочатку створіть адміністратора командою ip-media-tool-admin bootstrap на сервері.")
+        command = "python -m converter.control.admin bootstrap" if WINDOWS else "ip-media-tool-admin bootstrap"
+        raise HTTPException(503, f"Спочатку створіть адміністратора командою {command} на сервері.")
     token, csrf, user = STORE.login(body.username, body.password, request.client.host if request.client else "unknown")
     response = JSONResponse({"user": user, "csrf": csrf})
     response.set_cookie(COOKIE, token, max_age=STORE.session_seconds, httponly=True, secure=SECURE_COOKIE, samesite="strict", path="/")
@@ -218,7 +227,11 @@ def node_editor(current=Depends(identity)):
 @app.get("/api/node-modules")
 def node_modules(current=Depends(identity)):
     """List registered node types without importing or starting their workers."""
-    return MODULES.snapshot()
+    catalog = MODULES.snapshot()
+    if WINDOWS:
+        for module in catalog["modules"]:
+            module.pop("preview", None)
+    return catalog
 
 
 @app.get("/assets/node-modules/{node_type}/{asset}")
@@ -341,6 +354,8 @@ async def webrtc_signalling(node_id: str, body: WebRtcRequest):
 async def exchange_webrtc_request(node_id, payload):
     """Deliver a validated player or operator request to the private WebRTC socket."""
     canonical_id(node_id)
+    if WINDOWS:
+        raise HTTPException(503, "Сигналізація WebRTC у Windows ще недоступна.")
     route = await run_in_threadpool(RUNTIME.call, "worker_socket", node_id=node_id, endpoint=WEBRTC_SIGNALLING)
     if route["socket"] is None:
         raise HTTPException(409, "Нода WebRTC очікує сигнал або зупинена.")
@@ -363,6 +378,8 @@ async def exchange_webrtc_request(node_id, payload):
 @app.get("/api/nodes/{node_id}/preview.mjpg")
 async def node_preview(node_id: str, request: Request, viewer: PreviewViewerId, current=Depends(identity)):
     """Stream an authenticated input preview as multipart in-memory JPEG frames."""
+    if WINDOWS:
+        raise HTTPException(503, "Прев’ю у Windows ще недоступне.")
     config = await run_in_threadpool(NODES.get, node_id)
     preview = MODULES.get_preview(config["type"])
     if preview is None:
@@ -419,7 +436,17 @@ async def discover_ndi(request: Request, actor=Depends(node_editor)):
 
 @app.get("/api/hardware/encoder-capabilities")
 def encoder_capabilities(current=Depends(identity)):
-    return ENCODERS.snapshot()
+    return capability_snapshot(ENCODERS)
+
+
+def capability_snapshot(manager):
+    """Expose hardware status without running the Linux capability probes on Windows."""
+    state = manager.snapshot()
+    if WINDOWS:
+        state.update(initialized=True, last_error="Перевірка можливостей обладнання у Windows ще недоступна.")
+        if "query_status" in state:
+            state["query_status"] = "unavailable"
+    return state
 
 
 @app.get("/api/hardware/resource-usage")
@@ -431,13 +458,15 @@ async def resource_usage(request: Request, current=Depends(identity)):
 @app.get("/api/hardware/local-addresses")
 def hardware_local_addresses(current=Depends(identity)):
     """List the server's local addresses for authenticated node settings."""
-    return {"addresses": local_addresses()}
+    return {"addresses": None if WINDOWS else local_addresses()}
 
 
 @app.post("/api/hardware/encoder-capabilities/refresh", status_code=202)
 def refresh_encoder_capabilities(current=Depends(identity)):
     if current[0]["role"] not in {"admin", "operator"}:
         raise HTTPException(403, "Повторна перевірка доступна адміністратору та оператору.")
+    if WINDOWS:
+        return {"started": False, **capability_snapshot(ENCODERS)}
     started = ENCODERS.start_query(force=True)
     if started:
         STORE.record("hardware.encoder_refresh", current[0]["username"])
@@ -446,7 +475,7 @@ def refresh_encoder_capabilities(current=Depends(identity)):
 
 @app.get("/api/hardware/decklink-capabilities")
 def decklink_capabilities(current=Depends(identity)):
-    return DECKLINK.snapshot()
+    return capability_snapshot(DECKLINK)
 
 
 @app.get("/api/hardware/decklink-port-usage")
@@ -459,6 +488,8 @@ def decklink_port_usage(node_id: str, port_ids: Annotated[str, Query(max_length=
 def refresh_decklink_capabilities(current=Depends(identity)):
     if current[0]["role"] not in {"admin", "operator"}:
         raise HTTPException(403, "Повторна перевірка доступна адміністратору та оператору.")
+    if WINDOWS:
+        return {"started": False, **capability_snapshot(DECKLINK)}
     started = DECKLINK.start_query(force=True)
     if started:
         STORE.record("hardware.decklink_refresh", current[0]["username"])

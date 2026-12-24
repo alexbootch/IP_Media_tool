@@ -67,8 +67,7 @@ async def _serve_locked(server_type, directory):
             await supervisor.initialize_configs()
             server = await asyncio.start_server(endpoint.handle, host="127.0.0.1", port=0, limit=65540, backlog=32)
             _publish_endpoint(directory, server.sockets[0].getsockname()[1], key)
-            samples = [asyncio.create_task(supervisor.sample_process_usage()),
-                       asyncio.create_task(supervisor.sample_gpu_usage())]
+            samples = [asyncio.create_task(supervisor.sample_gpu_usage())]
             await asyncio.Future()
         finally:
             supervisor.closing = True
