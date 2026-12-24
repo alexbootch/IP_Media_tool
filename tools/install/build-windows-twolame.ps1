@@ -82,12 +82,18 @@ $env:GST_REGISTRY = Join-Path $root 'registry.bin'
 Write-Host 'Checking the plugin and the MP2 frame header...'
 Invoke-Native (Join-Path $gstBin 'gst-inspect-1.0.exe') @($plugin)
 
-$mp2 = Join-Path $root 'dual-mono.mp2'
-Invoke-Native (Join-Path $gstBin 'gst-launch-1.0.exe') @(
-    '-q', 'audiotestsrc', 'wave=silence', 'num-buffers=8', 'samplesperbuffer=1152',
+$mp2Name = 'dual-mono.mp2'
+$mp2 = Join-Path $root $mp2Name
+# Pass only the filename to the GStreamer parser, which interprets backslashes.
+$encode = Start-Process -FilePath (Join-Path $gstBin 'gst-launch-1.0.exe') -ArgumentList @(
+    'audiotestsrc', 'wave=silence', 'num-buffers=8', 'samplesperbuffer=1152',
     '!', 'audio/x-raw,format=F32LE,layout=interleaved,rate=48000,channels=2',
-    '!', 'twolamemp2enc', 'mode=dual', 'bitrate=192', '!', 'filesink', "location=$mp2"
-)
+    '!', 'twolamemp2enc', 'mode=dual', 'bitrate=192', '!', 'filesink', "location=$mp2Name"
+) -WorkingDirectory $root -NoNewWindow -Wait -PassThru
+if ($encode.ExitCode -ne 0) { throw "Dual Mono encoding failed with exit code $($encode.ExitCode)" }
+if (-not (Test-Path -LiteralPath $mp2 -PathType Leaf)) {
+    throw "The Dual Mono pipeline exited successfully but did not write $mp2."
+}
 $frame = [IO.File]::ReadAllBytes($mp2)
 if ($frame.Length -lt 4 -or $frame[0] -ne 0xff -or ($frame[1] -band 0xfe) -ne 0xfc -or
     ($frame[3] -band 0xc0) -ne 0x80) {
