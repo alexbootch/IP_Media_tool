@@ -16,9 +16,23 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Download and install the GStreamer SDK
+        timeout-minutes: 12
+        shell: pwsh
+        run: ./tools/install/build-windows-twolame.ps1 -PrepareSdk -OutputDirectory "$env:RUNNER_TEMP\windows-twolame-artifact"
+
       - name: Build, check and package the plugin
+        timeout-minutes: 10
         shell: pwsh
         run: ./tools/install/build-windows-twolame.ps1 -OutputDirectory "$env:RUNNER_TEMP\windows-twolame-artifact"
+
+      - name: Save SDK installation log on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-twolame-sdk-install-log
+          path: ${{ runner.temp }}/windows-twolame-build/gstreamer-sdk-install.log
+          if-no-files-found: ignore
 
       - name: Save the package and checksum
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

@@ -1,19 +1,12 @@
 # Build the pinned TwoLAME plugin on the Windows CI runner.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$OutputDirectory)
+param(
+    [Parameter(Mandatory)][string]$OutputDirectory,
+    [switch]$PrepareSdk
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-
-function Get-VerifiedSource {
-    <# Download one pinned input and reject a different digest. #>
-    param([string]$Url, [string]$Path, [string]$Sha256)
-
-    Invoke-WebRequest -Uri $Url -OutFile $Path
-    if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ne $Sha256) {
-        throw "SHA-256 mismatch for $Url"
-    }
-}
 
 function Invoke-Native {
     <# Fail the build if a command returns a nonzero exit status. #>
@@ -23,19 +16,36 @@ function Invoke-Native {
     if ($LASTEXITCODE -ne 0) { throw "$Program failed with exit code $LASTEXITCODE" }
 }
 
+function Get-VerifiedSource {
+    <# Download one pinned input with a bounded wait and reject a different digest. #>
+    param([string]$Url, [string]$Path, [string]$Sha256)
+
+    Write-Host "Downloading $(Split-Path -Leaf $Path)..."
+    Invoke-Native 'curl.exe' @('--fail', '--location', '--silent', '--show-error',
+        '--connect-timeout', '30', '--max-time', '300', '--retry', '2', '--retry-max-time', '360',
+        '--output', $Path, $Url)
+    if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ne $Sha256) {
+        throw "SHA-256 mismatch for $Url"
+    }
+}
+
 $root = Join-Path $env:RUNNER_TEMP 'windows-twolame-build'
 $sdk = Join-Path $root 'gst-sdk'
 $build = Join-Path $root 'build'
 $source = Join-Path $PSScriptRoot '..\..\packaging\gstreamer\windows-twolame'
 New-Item -ItemType Directory -Path $root, $OutputDirectory -Force | Out-Null
 
-$installer = Join-Path $root 'gstreamer-1.0-msvc-x86_64-1.28.9.exe'
-Get-VerifiedSource 'https://gstreamer.freedesktop.org/data/pkg/windows/1.28.9/msvc/gstreamer-1.0-msvc-x86_64-1.28.9.exe' $installer 'CE4008705E8C6FE92803535B82FB3D6551E183F438E6EF26682AC4D0ACA61076'
-$setup = Start-Process -FilePath $installer -Wait -PassThru -ArgumentList @(
-    '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', '/TYPE=devel',
-    '/portable=1', "/DIR=`"$sdk`""
-)
-if ($setup.ExitCode -ne 0) { throw "GStreamer SDK installer failed with exit code $($setup.ExitCode)" }
+if ($PrepareSdk) {
+    $installer = Join-Path $root 'gstreamer-1.0-msvc-x86_64-1.28.9.exe'
+    Get-VerifiedSource 'https://gstreamer.freedesktop.org/data/pkg/windows/1.28.9/msvc/gstreamer-1.0-msvc-x86_64-1.28.9.exe' $installer 'CE4008705E8C6FE92803535B82FB3D6551E183F438E6EF26682AC4D0ACA61076'
+    Write-Host 'Installing the GStreamer MSVC SDK and development headers...'
+    $setup = Start-Process -FilePath $installer -Wait -PassThru -ArgumentList @(
+        '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', '/TYPE=devel',
+        '/portable=1', "/DIR=`"$sdk`"", "/LOG=`"$root\gstreamer-sdk-install.log`""
+    )
+    if ($setup.ExitCode -ne 0) { throw "GStreamer SDK installer failed with exit code $($setup.ExitCode)" }
+    return
+}
 
 $twoSource = Join-Path $root 'twolame-0.4.0.tar.gz'
 $gstSource = Join-Path $root 'gst-plugins-good-1.28.9.tar.xz'
@@ -46,6 +56,7 @@ Invoke-Native 'tar.exe' @('-xf', $gstSource, '-C', $root)
 $twoRoot = Join-Path $root 'twolame-0.4.0'
 $goodRoot = Join-Path $root 'gst-plugins-good-1.28.9'
 
+Write-Host 'Building TwoLAME and gsttwolame with MSVC...'
 Invoke-Native 'cmake' @(
     '-S', $source, '-B', $build, '-G', 'Visual Studio 17 2022', '-A', 'x64',
     "-DTWOLAME_ROOT=$twoRoot", "-DGST_GOOD_ROOT=$goodRoot", "-DGST_SDK_ROOT=$sdk"
@@ -59,6 +70,7 @@ $env:Path = "$release;$gstBin;$env:Path"
 $env:GST_PLUGIN_PATH_1_0 = $release
 $env:GST_PLUGIN_SYSTEM_PATH_1_0 = Join-Path $sdk 'lib\gstreamer-1.0'
 $env:GST_REGISTRY = Join-Path $root 'registry.bin'
+Write-Host 'Checking the plugin and the MP2 frame header...'
 Invoke-Native (Join-Path $gstBin 'gst-inspect-1.0.exe') @($plugin)
 
 $mp2 = Join-Path $root 'dual-mono.mp2'
