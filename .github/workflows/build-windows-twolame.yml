@@ -1,0 +1,28 @@
+name: Build Windows TwoLAME plugin
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - name: Check out build files
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Build, check and package the plugin
+        shell: pwsh
+        run: ./tools/install/build-windows-twolame.ps1 -OutputDirectory "$env:RUNNER_TEMP\windows-twolame-artifact"
+
+      - name: Save the package and checksum
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gst-twolame-1.28.9-win-x64
+          path: ${{ runner.temp }}/windows-twolame-artifact/
+          if-no-files-found: error

@@ -295,7 +295,7 @@ class Worker(NodeWorker):
     async def consume(self, contract):
         """Manage the wakeup sources for one SDI output generation."""
         sources = self.build_pipeline(contract)
-        # Temporarily isolate borrowed SHM memory from same-format UYVY playout.
+        # DeckLink UYVY passthrough uses a copied frame because scheduling failed with FD-backed SHM memory.
         copy_video = contract["video"]["format"] == self.settings.get("video_format", "UYVY") == "UYVY"
         wakeup = CaptureWakeup(self.Gst)
         with ExitStack() as cleanup:

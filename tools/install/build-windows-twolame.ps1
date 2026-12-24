@@ -1,0 +1,86 @@
+# Build the pinned TwoLAME plugin on the Windows CI runner.
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$OutputDirectory)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+function Get-VerifiedSource {
+    <# Download one pinned input and reject a different digest. #>
+    param([string]$Url, [string]$Path, [string]$Sha256)
+
+    Invoke-WebRequest -Uri $Url -OutFile $Path
+    if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ne $Sha256) {
+        throw "SHA-256 mismatch for $Url"
+    }
+}
+
+function Invoke-Native {
+    <# Fail the build if a command returns a nonzero exit status. #>
+    param([string]$Program, [string[]]$Arguments)
+
+    & $Program @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "$Program failed with exit code $LASTEXITCODE" }
+}
+
+$root = Join-Path $env:RUNNER_TEMP 'windows-twolame-build'
+$sdk = Join-Path $root 'gst-sdk'
+$build = Join-Path $root 'build'
+$source = Join-Path $PSScriptRoot '..\..\packaging\gstreamer\windows-twolame'
+New-Item -ItemType Directory -Path $root, $OutputDirectory -Force | Out-Null
+
+$installer = Join-Path $root 'gstreamer-1.0-msvc-x86_64-1.28.9.exe'
+Get-VerifiedSource 'https://gstreamer.freedesktop.org/data/pkg/windows/1.28.9/msvc/gstreamer-1.0-msvc-x86_64-1.28.9.exe' $installer 'CE4008705E8C6FE92803535B82FB3D6551E183F438E6EF26682AC4D0ACA61076'
+$setup = Start-Process -FilePath $installer -Wait -PassThru -ArgumentList @(
+    '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NOICONS', '/TYPE=devel',
+    '/portable=1', "/DIR=`"$sdk`""
+)
+if ($setup.ExitCode -ne 0) { throw "GStreamer SDK installer failed with exit code $($setup.ExitCode)" }
+
+$twoSource = Join-Path $root 'twolame-0.4.0.tar.gz'
+$gstSource = Join-Path $root 'gst-plugins-good-1.28.9.tar.xz'
+Get-VerifiedSource 'https://github.com/njh/twolame/releases/download/0.4.0/twolame-0.4.0.tar.gz' $twoSource 'CC35424F6019A88C6F52570B63E1BAF50F62963A3EAC52A03A800BB070D7C87D'
+Get-VerifiedSource 'https://gstreamer.freedesktop.org/src/gst-plugins-good/gst-plugins-good-1.28.9.tar.xz' $gstSource 'E518CD97483706A252E95E60312A22D23DEC6F5E7673AF6F5BDE719C3A9CA7F4'
+Invoke-Native 'tar.exe' @('-xf', $twoSource, '-C', $root)
+Invoke-Native 'tar.exe' @('-xf', $gstSource, '-C', $root)
+$twoRoot = Join-Path $root 'twolame-0.4.0'
+$goodRoot = Join-Path $root 'gst-plugins-good-1.28.9'
+
+Invoke-Native 'cmake' @(
+    '-S', $source, '-B', $build, '-G', 'Visual Studio 17 2022', '-A', 'x64',
+    "-DTWOLAME_ROOT=$twoRoot", "-DGST_GOOD_ROOT=$goodRoot", "-DGST_SDK_ROOT=$sdk"
+)
+Invoke-Native 'cmake' @('--build', $build, '--config', 'Release', '--parallel')
+
+$release = Join-Path $build 'Release'
+$plugin = Join-Path $release 'gsttwolame.dll'
+$gstBin = Join-Path $sdk 'bin'
+$env:Path = "$release;$gstBin;$env:Path"
+$env:GST_PLUGIN_PATH_1_0 = $release
+$env:GST_PLUGIN_SYSTEM_PATH_1_0 = Join-Path $sdk 'lib\gstreamer-1.0'
+$env:GST_REGISTRY = Join-Path $root 'registry.bin'
+Invoke-Native (Join-Path $gstBin 'gst-inspect-1.0.exe') @($plugin)
+
+$mp2 = Join-Path $root 'dual-mono.mp2'
+Invoke-Native (Join-Path $gstBin 'gst-launch-1.0.exe') @(
+    '-q', 'audiotestsrc', 'wave=silence', 'num-buffers=8', 'samplesperbuffer=1152',
+    '!', 'audio/x-raw,format=S16LE,layout=interleaved,rate=48000,channels=2',
+    '!', 'twolamemp2enc', 'mode=dual', 'bitrate=192', '!', 'filesink', "location=$mp2"
+)
+$frame = [IO.File]::ReadAllBytes($mp2)
+if ($frame.Length -lt 4 -or $frame[0] -ne 0xff -or ($frame[1] -band 0xfe) -ne 0xfc -or
+    ($frame[3] -band 0xc0) -ne 0x80) {
+    throw 'The encoded MP2 frame did not declare MPEG-1 Layer II Dual Channel.'
+}
+
+$package = Join-Path $root 'package'
+New-Item -ItemType Directory -Path $package -Force | Out-Null
+Copy-Item -LiteralPath $plugin, (Join-Path $release 'twolame.dll') -Destination $package
+Copy-Item -LiteralPath (Join-Path $twoRoot 'COPYING') -Destination (Join-Path $package 'COPYING-TwoLAME')
+Copy-Item -LiteralPath (Join-Path $goodRoot 'COPYING') -Destination (Join-Path $package 'COPYING-GStreamer')
+$zipName = 'gst-twolame-1.28.9-win-x64.zip'
+$zip = Join-Path $OutputDirectory $zipName
+Compress-Archive -Path (Join-Path $package '*') -DestinationPath $zip
+$hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+Set-Content -LiteralPath "$zip.sha256" -Value $hash -Encoding ascii
+Write-Host "SHA-256 $zipName $hash"
