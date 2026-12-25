@@ -1,6 +1,6 @@
 # Provision the current Windows account's self-signed LAN certificate.
 [CmdletBinding()]
-param()
+param([switch]$RepairProfileAccess)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -40,12 +40,72 @@ function Assert-PrivateDirectory {
 
     Assert-LocalDirectory $Path
     $allowed = @([Security.Principal.WindowsIdentity]::GetCurrent().User.Value, 'S-1-5-18', 'S-1-5-32-544')
-    $rules = (Get-Acl -LiteralPath $Path).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+    $acl = Get-Acl -LiteralPath $Path
+    if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -in $allowed) {
+        $allowed += 'S-1-3-4'  # Owner Rights, only if the owner is already trusted.
+    }
+    $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
     foreach ($rule in $rules) {
         if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin $allowed) {
             throw "IP Media Tool TLS directory is accessible to another account: $Path"
         }
     }
+}
+
+function Repair-LocalProfileAccess {
+    <# Restore this Windows user's access to existing IP Media Tool state without deleting it. #>
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+    if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        throw 'Run the one-time profile repair in an elevated PowerShell under the same Windows account.'
+    }
+    $profileRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'IP Media Tool Runtime'
+    Assert-LocalDirectory $profileRoot
+    $endpoint = Get-Item -LiteralPath (Join-Path $profileRoot 'endpoint.json') -Force -ErrorAction SilentlyContinue
+    if ($endpoint) {
+        if ($endpoint.PSIsContainer -or ($endpoint.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Unexpected runtime endpoint path. Profile permissions were not changed.'
+        }
+        $record = Get-Content -LiteralPath $endpoint.FullName -Raw | ConvertFrom-Json
+        if (Get-NetTCPConnection | Where-Object {
+            $_.State -eq 'Listen' -and $_.LocalAddress -eq '127.0.0.1' -and $_.LocalPort -eq $record.port
+        }) {
+            throw 'Close the running IP Media Tool instance before repairing its profile.'
+        }
+    }
+
+    $paths = [Collections.Generic.List[IO.FileSystemInfo]]::new()
+    $pending = [Collections.Generic.Stack[IO.FileSystemInfo]]::new()
+    $paths.Add((Get-Item -LiteralPath $profileRoot -Force))
+    $managedNames = @('nodes', 'security', 'logs', 'hardware', 'https',
+        'endpoint.json', '.runtime.lock', 'gst-registry.bin')
+    foreach ($item in Get-ChildItem -LiteralPath $profileRoot -Force) {
+        if ($item.Name -in $managedNames) { $pending.Push($item) }
+    }
+    while ($pending.Count) {
+        $item = $pending.Pop()
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Unexpected link in the IP Media Tool profile: $($item.FullName)"
+        }
+        $paths.Add($item)
+        if ($item.Attributes -band [IO.FileAttributes]::Directory) {
+            foreach ($child in Get-ChildItem -LiteralPath $item.FullName -Force) {
+                $pending.Push($child)
+            }
+        }
+    }
+
+    $icacls = Join-Path $env:SystemRoot 'System32\icacls.exe'
+    $sid = $identity.User.Value
+    foreach ($item in $paths) {
+        $rights = if ($item.Attributes -band [IO.FileAttributes]::Directory) { '(OI)(CI)F' } else { 'F' }
+        $grant = '*{0}:{1}' -f $sid, $rights
+        & $icacls $item.FullName '/grant:r' $grant '/L' '/Q'
+        if ($LASTEXITCODE -ne 0) {
+            throw "Profile permission repair failed for $($item.FullName)."
+        }
+    }
+    Write-Host "IP Media Tool profile access restored for $($identity.Name)."
 }
 
 function Get-UsableIPv4 {
@@ -143,6 +203,11 @@ function New-LanCertificate {
         Remove-Item -LiteralPath ("Cert:\CurrentUser\My\" + $certificate.Thumbprint) -DeleteKey -Force
         $certificate.Dispose()
     }
+}
+
+if ($RepairProfileAccess) {
+    Repair-LocalProfileAccess
+    return
 }
 
 $root = Join-Path $env:LOCALAPPDATA 'IP Media Tool Runtime'

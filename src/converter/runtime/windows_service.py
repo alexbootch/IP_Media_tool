@@ -60,7 +60,7 @@ async def _serve_locked(server_type, directory, ready):
     nodes = NodeConfigStore(os.environ.get("IP_MEDIA_TOOL_NODE_DIR", directory / "nodes"), modules)
     nodes.initialize()
     node_logs = Path(os.environ.get("IP_MEDIA_TOOL_LOG_DIR", directory / "logs")) / "nodes"
-    node_logs.mkdir(mode=0o700, parents=True, exist_ok=True)
+    node_logs.mkdir(parents=True, exist_ok=True)
     key = secrets.token_hex(32)
 
     async def authenticate(reader, writer):

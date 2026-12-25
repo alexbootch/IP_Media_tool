@@ -63,9 +63,9 @@ class IdentityStore:
 
     def initialize(self):
         """Prepare private account and audit storage before accepting requests."""
-        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.directory.mkdir(mode=0o777 if os.name == "nt" else 0o700, parents=True, exist_ok=True)
         if os.name == "nt":
-            self.audit_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            self.audit_path.parent.mkdir(parents=True, exist_ok=True)
             for directory in (self.directory, self.audit_path.parent):
                 if directory.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
                     raise RuntimeError("Windows identity directories must not be reparse points.")

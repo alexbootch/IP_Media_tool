@@ -32,7 +32,7 @@ class NodeConfigStore:
         for directory in (self.directory, self.backups):
             if directory.is_symlink() or (os.name == "nt" and directory.is_junction()):
                 raise ConfigError("unsafe_path", "Config storage directory must not be a symlink.", 503)
-            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            directory.mkdir(mode=0o777 if os.name == "nt" else 0o700, parents=True, exist_ok=True)
         with self.transaction():
             pass
 

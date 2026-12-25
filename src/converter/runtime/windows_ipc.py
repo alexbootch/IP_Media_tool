@@ -80,7 +80,8 @@ def runtime_directory(*, create=False):
     """Use a private directory in the initiating Windows account's local profile."""
     root = runtime_path()
     if create:
-        root.mkdir(mode=0o700, exist_ok=True)
+        # Inherit the user profile ACL when no installer-created directory exists.
+        root.mkdir(exist_ok=True)
     info = root.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
         raise ConfigError("unsafe_path", "Windows runtime requires a private local profile directory.", 503)

@@ -2,7 +2,15 @@
 
 ## IPC і SHM
 
-Windows-runtime працює від імені користувача. Стан IPC лежить у `%LOCALAPPDATA%\IP Media Tool Runtime`. Під час створення цього каталогу режим `0o700` у Python 3.13 надає доступ поточному користувачеві й адміністраторам. Іменований об’єкт Windows обмежує запуск одним runtime на каталог профілю. Runtime записує локальну адресу та ключ сесії в цей каталог. RPC використовує випадковий порт на `127.0.0.1`, двосторонню перевірку HMAC і наявне фреймування JSON. [Python `os.mkdir`](https://docs.python.org/3.13/library/os.html#os.mkdir) · [Windows `CreateMutexExW`](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createmutexexw)
+Windows-runtime працює від імені користувача. Стан IPC лежить у `%LOCALAPPDATA%\IP Media Tool Runtime`. Каталоги постійного стану успадковують права профілю Windows. Іменований об’єкт Windows обмежує запуск одним runtime на каталог профілю. Runtime записує локальну адресу та ключ сесії в цей каталог. RPC використовує випадковий порт на `127.0.0.1`, двосторонню перевірку HMAC і наявне фреймування JSON. [Windows CreateMutexExW](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createmutexexw)
+
+Якщо після запуску старої версії з підвищеними правами звичайний запуск видає `Access is denied` для файлів профілю, повністю закрий IP Media Tool. У папці оновленого Windows-пакета виконай один раз у PowerShell від адміністратора під **тим самим Windows-акаунтом**:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\install\ensure-windows-tls.ps1 -RepairProfileAccess
+```
+
+Скрипт повертає цьому акаунту доступ до каталогу IP Media Tool та його постійного стану. Файли з акаунтами, конфігураціями нод, сертифікатом і журналами зберігаються. Після повідомлення `profile access restored` запусти EXE звичайним подвійним кліком. [Права каталогів Python під UAC](https://github.com/python/cpython/issues/157876)
 
 Воркери отримують окремий сокет через `socket.share(pid)`. Запис Winsock передається лише цільовому процесу через успадкований stdin. Після встановлення з’єднання діють чинні bootstrap-схема, команди та статуси. Закриття з’єднання повідомляє воркеру про зникнення runtime. [Python `socket.share`](https://docs.python.org/3.13/library/socket.html#socket.socket.share)
 

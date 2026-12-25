@@ -1,6 +1,7 @@
 """Backend session owned by the Windows desktop launcher."""
 
 import asyncio
+from contextlib import suppress
 from ipaddress import IPv4Address
 import logging
 import os
@@ -132,8 +133,14 @@ def main():
     if os.name != "nt":
         raise SystemExit("The desktop launcher requires Windows.")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    configure_media()
-    asyncio.run(run_session())
+    try:
+        configure_media()
+        asyncio.run(run_session())
+    except PermissionError as error:
+        raise SystemExit(
+            f"Windows refused access to the IP Media Tool profile. Close any running instance "
+            f"and run the Windows profile access repair once. Details: {error}"
+        ) from None
 
 
 if __name__ == "__main__":
