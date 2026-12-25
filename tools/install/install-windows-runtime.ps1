@@ -147,6 +147,7 @@ $publishers = [ordered]@{
 }
 $archiveFile = Get-Item -LiteralPath $Archive
 $verifyScript = Get-Item -LiteralPath (Join-Path $scriptDirectory 'verify-windows-runtime.py')
+$tlsScript = Get-Item -LiteralPath (Join-Path $scriptDirectory 'ensure-windows-tls.ps1')
 $runtimeRoot = Join-Path $env:ProgramFiles 'IP Media Tool\runtime'
 $pythonRoot = Join-Path $runtimeRoot "python-$pythonVersion"
 $installedGstRoot = Join-Path $runtimeRoot "windows-$gstVersion"
@@ -256,6 +257,23 @@ try {
         [IO.Directory]::Move($gstRoot, $installedGstRoot)
     }
     Write-Host "Windows base runtime verified at $installedGstRoot. Install logs: $logRoot"
+    $tlsHelper = Join-Path $runtimeRoot 'ensure-windows-tls.ps1'
+    Copy-Item -LiteralPath $tlsScript.FullName -Destination $tlsHelper -Force
+    $windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $tlsOutput = & $windowsPowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $tlsHelper
+    if ($LASTEXITCODE -ne 0) {
+        throw "Windows TLS certificate provisioning failed with exit code $LASTEXITCODE."
+    }
+    $tls = ($tlsOutput -join [Environment]::NewLine) | ConvertFrom-Json
+    $tlsBundle = Join-Path $env:LOCALAPPDATA 'IP Media Tool Runtime\https\server.pem'
+    & $pythonExe -I -B -c 'import ssl,sys; ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(sys.argv[1])' $tlsBundle
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Windows Python could not load the provisioned TLS certificate and key.'
+    }
+    Write-Host "IP Media Tool HTTPS certificate SHA-256: $($tls.fingerprint)"
+    foreach ($address in $tls.addresses) {
+        Write-Host "LAN web address: https://$($address):8080"
+    }
     if (-not $RuntimeOnly) {
         Install-WindowsApplication $WindowsReleaseTag $stage.FullName $pythonExe $installedGstRoot
     }

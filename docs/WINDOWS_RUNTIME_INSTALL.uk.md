@@ -1,6 +1,6 @@
 # Інсталяція IP Media Tool для Windows x64
 
-Перший етап встановлює Python, GStreamer і NVIDIA NVRTC з локального ZIP. Перевірка імпортує Python GI та читає реєстр плагінів GStreamer. Після успішної перевірки інсталятор завантажує Windows-пакет програми з окремого релізу на GitHub. Використовуються наявні драйвери Blackmagic та NVIDIA.
+Перший етап встановлює Python, GStreamer і NVIDIA NVRTC з локального ZIP. Перевірка імпортує Python GI та читає реєстр плагінів GStreamer. Після успішної перевірки інсталятор готує локальний сертифікат HTTPS і завантажує Windows-пакет програми з окремого релізу на GitHub. Використовуються наявні драйвери Blackmagic та NVIDIA.
 
 ## Файли архіву
 
@@ -18,13 +18,13 @@
 
 ## Запуск на тестовій машині
 
-Перенеси в одну папку `windows-runtime-x64.zip`, `install-windows-runtime.ps1` і `verify-windows-runtime.py`. Відкрий у цій папці 64-бітний PowerShell від адміністратора.
+Перенеси в одну папку `windows-runtime-x64.zip`, `install-windows-runtime.ps1`, `verify-windows-runtime.py` та `ensure-windows-tls.ps1`. Відкрий у цій папці 64-бітний PowerShell від адміністратора.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install-windows-runtime.ps1
 ```
 
-За замовчуванням береться найпізніше опублікований Windows-реліз. Для конкретної версії передай `-WindowsReleaseTag windows-v0.1.0`. Якщо потрібна лише інсталяція або перевірка рантайму, передай `-RuntimeOnly`.
+За замовчуванням береться найпізніше опублікований Windows-реліз. Для конкретної версії передай `-WindowsReleaseTag windows-v0.1.0`. `-RuntimeOnly` встановлює й перевіряє рантайм, готує HTTPS і пропускає завантаження MSI.
 
 Скрипт перевіряє контрольні суми компонентів і підписи інсталяторів Visual C++ та NDI. SHA-256 пакета TwoLAME зафіксовано у скрипті для цього комплекту. Для ZIP в іншій папці передай `-Archive`.
 
@@ -33,6 +33,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install-windows-runtim
 Ознаки успіху першого етапу — `Python GI: GStreamer 1.28.10`, `twolamemp2enc=OK`, `Windows base runtime verified` і статус `OK` для чотирьох NDI-фабрик. Якщо доступний `nvh264enc`, перевірка також вимагає `cudaupload`, `cudaconvert` і `cudacompositor`. Доступність фабрики підтверджує реєстрацію плагіна. Роботу з конкретною платою або потоком перевіряють окремо.
 
 Вивід перевірки зберігається в `runtime-verification.stdout.log` і `runtime-verification.stderr.log` у `%ProgramData%\IP Media Tool\logs`.
+
+Інсталятор виводить `LAN web address` для поточних IPv4-адрес і відбиток SHA-256 локального сертифіката. Сертифікат створюється у профілі Windows-акаунта, під яким запущено інсталятор. Якщо вебсервіс запускається під іншим акаунтом, він автоматично створить пару в його профілі. [Запуск і перший вхід через HTTPS](WINDOWS_PORT.uk.md#перший-вхід-через-https)
 
 ## Реліз застосунку Windows
 
