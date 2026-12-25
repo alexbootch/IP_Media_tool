@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 
 from converter.hardware.encoder_capabilities import CACHE_SCHEMA, MAX_OUTPUT_BYTES, EncoderCapabilityManager
 
@@ -17,9 +18,11 @@ class DeckLinkCapabilityManager(EncoderCapabilityManager):
     max_items = 1024
 
     def __init__(self, cache_path):
+        """Declare whether this host can change the active profile through the application."""
         super().__init__(cache_path)
         self._state.pop("adapters")
-        self._state.update(ports=[], boards=[], driver={}, scan_errors=[], query_status="pending", plugin_version=None)
+        driver = {"profile_switching": False} if os.name == "nt" else {}
+        self._state.update(ports=[], boards=[], driver=driver, scan_errors=[], query_status="pending", plugin_version=None)
 
     def _load_cache(self):
         try:

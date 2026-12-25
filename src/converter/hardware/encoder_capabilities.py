@@ -69,20 +69,33 @@ class EncoderCapabilityManager:
 
     @staticmethod
     def _kill(process):
+        """Terminate a Windows probe or the Linux probe's isolated process group."""
         try:
-            os.killpg(process.pid, signal.SIGKILL)
+            if os.name == "nt":
+                process.kill()
+            else:
+                os.killpg(process.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
 
     def _probe(self, inventory=False):
+        """Run a bounded probe with the application and its platform bindings on the import path."""
         arguments = [sys.executable, "-m", self.probe_module]
         if inventory:
             arguments.append("--inventory")
         environment = os.environ.copy()
         # Set explicitly: do not depend on the current working directory/module search side effects.
-        environment["PYTHONPATH"] = str(Path(__file__).resolve().parents[2])
+        source = Path(__file__).resolve().parents[2]
+        imports = [source]
+        options = {"start_new_session": True}
+        if os.name == "nt":
+            imports.append(source.parent / "vendor")
+            if gstreamer := environment.get("IP_MEDIA_TOOL_GSTREAMER"):
+                imports.append(Path(gstreamer) / "python-gi")
+            options = {"creationflags": subprocess.CREATE_NO_WINDOW}
+        environment["PYTHONPATH"] = os.pathsep.join(map(str, imports))
         with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
-            process = subprocess.Popen(arguments, stdout=stdout, stderr=stderr, env=environment, start_new_session=True)
+            process = subprocess.Popen(arguments, stdout=stdout, stderr=stderr, env=environment, **options)
             with self._lock:
                 self._process = process
             try:
@@ -134,6 +147,7 @@ class EncoderCapabilityManager:
             return None
 
     def _save_cache(self):
+        """Flush a complete snapshot and replace the cache atomically on the host OS."""
         state = self.snapshot()
         state["query_running"] = False
         state["from_cache"] = False
@@ -145,12 +159,17 @@ class EncoderCapabilityManager:
                 json.dump({"cache_schema": CACHE_SCHEMA, "state": state}, target, ensure_ascii=False, indent=2)
                 target.flush()
                 os.fsync(target.fileno())
-            os.replace(name, self.cache_path)
-            directory_fd = os.open(self.cache_path.parent, os.O_DIRECTORY)
-            try:
-                os.fsync(directory_fd)
-            finally:
-                os.close(directory_fd)
+            if os.name == "nt":
+                from converter.node_sdk.windows_shm import replace_file
+
+                replace_file(name, self.cache_path)
+            else:
+                os.replace(name, self.cache_path)
+                directory_fd = os.open(self.cache_path.parent, os.O_DIRECTORY)
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
         finally:
             if name is not None and os.path.exists(name):
                 os.unlink(name)

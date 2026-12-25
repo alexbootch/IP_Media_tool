@@ -99,7 +99,7 @@ function settingsController(container, fields, { board, port, status, profile, n
     refreshPortStatus();
     const selectedBoard = (capabilities?.boards ?? []).find((entry) => entry.board_id === board.value);
     const selectedPort = availablePorts().find((entry) => entry.persistent_id === port.value);
-    profile.updateModel(selectedBoard?.model_name || selectedPort?.model_name);
+    profile.updateModel(selectedBoard?.model_name || selectedPort?.model_name, capabilities?.driver?.profile_switching !== false);
   }
 
   fields.addEventListener("change", markDirty);
@@ -165,12 +165,15 @@ function deckLinkProfileField(container, readOnly, defaultProfile) {
   let requestedProfile = defaultProfile;
   let available = DECKLINK_PROFILES;
   let model = "";
+  let canSwitch = true;
 
   /** Explain the selected wiring or why an existing profile needs to be replaced. */
   function showHelp() {
     const option = available.find(([value]) => value === select.value);
     select.title = option?.[1] ?? "";
-    icon.title = option?.[2] ?? "Збережений профіль недоступний для цієї плати. Оберіть профіль зі списку.";
+    icon.title = canSwitch
+      ? option?.[2] ?? "Збережений профіль недоступний для цієї плати. Оберіть профіль зі списку."
+      : "Для зміни профілю відкрийте Blackmagic Desktop Video Setup.";
     icon.setAttribute("aria-label", icon.title);
   }
 
@@ -197,12 +200,15 @@ function deckLinkProfileField(container, readOnly, defaultProfile) {
       requestedProfile = value ?? defaultProfile;
       refresh();
     },
-    /** Apply the documented Duo 2 filter and use the correct 8K Pro full-duplex description. */
-    updateModel(name) {
+    /** Filter profile choices by the platform's switching support and the detected board. */
+    updateModel(name, profileSwitching) {
       const next = name ?? "";
-      if (model === next) return;
+      if (model === next && canSwitch === profileSwitching) return;
       model = next;
-      if (/\bduo\s*2\b/i.test(model)) {
+      canSwitch = profileSwitching;
+      if (!canSwitch) {
+        available = DECKLINK_PROFILES.filter(([value]) => value === defaultProfile);
+      } else if (/\bduo\s*2\b/i.test(model)) {
         available = DECKLINK_PROFILES.filter(([value]) => DUO_2_PROFILES.has(value));
       } else if (/\b8k\s*pro\b/i.test(model)) {
         available = DECKLINK_PROFILES.map((option) => option[0] === EIGHT_K_FULL_PROFILE[0] ? EIGHT_K_FULL_PROFILE : option);

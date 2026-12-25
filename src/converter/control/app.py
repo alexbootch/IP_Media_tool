@@ -73,9 +73,9 @@ async def lifespan(application):
     NODES = NodeConfigStore(state_path("IP_MEDIA_TOOL_NODE_DIR", "/etc/ip-media-tool/nodes", "nodes"), MODULES)
     NODES.initialize()
     usage = application.state.host_usage = HostUsage()
+    ENCODERS.initialize()
+    DECKLINK.initialize()
     if not WINDOWS:
-        ENCODERS.initialize()
-        DECKLINK.initialize()
         samples = [asyncio.create_task(usage.sample_host()), asyncio.create_task(usage.sample_gpu())]
     else:
         samples = [asyncio.create_task(usage.sample_gpu())]
@@ -436,17 +436,8 @@ async def discover_ndi(request: Request, actor=Depends(node_editor)):
 
 @app.get("/api/hardware/encoder-capabilities")
 def encoder_capabilities(current=Depends(identity)):
-    return capability_snapshot(ENCODERS)
-
-
-def capability_snapshot(manager):
-    """Expose hardware status without running the Linux capability probes on Windows."""
-    state = manager.snapshot()
-    if WINDOWS:
-        state.update(initialized=True, last_error="Перевірка можливостей обладнання у Windows ще недоступна.")
-        if "query_status" in state:
-            state["query_status"] = "unavailable"
-    return state
+    """Expose the current encoder inventory and scan status."""
+    return ENCODERS.snapshot()
 
 
 @app.get("/api/hardware/resource-usage")
@@ -465,8 +456,6 @@ def hardware_local_addresses(current=Depends(identity)):
 def refresh_encoder_capabilities(current=Depends(identity)):
     if current[0]["role"] not in {"admin", "operator"}:
         raise HTTPException(403, "Повторна перевірка доступна адміністратору та оператору.")
-    if WINDOWS:
-        return {"started": False, **capability_snapshot(ENCODERS)}
     started = ENCODERS.start_query(force=True)
     if started:
         STORE.record("hardware.encoder_refresh", current[0]["username"])
@@ -475,7 +464,8 @@ def refresh_encoder_capabilities(current=Depends(identity)):
 
 @app.get("/api/hardware/decklink-capabilities")
 def decklink_capabilities(current=Depends(identity)):
-    return capability_snapshot(DECKLINK)
+    """Expose the current DeckLink inventory and scan status."""
+    return DECKLINK.snapshot()
 
 
 @app.get("/api/hardware/decklink-port-usage")
@@ -488,8 +478,6 @@ def decklink_port_usage(node_id: str, port_ids: Annotated[str, Query(max_length=
 def refresh_decklink_capabilities(current=Depends(identity)):
     if current[0]["role"] not in {"admin", "operator"}:
         raise HTTPException(403, "Повторна перевірка доступна адміністратору та оператору.")
-    if WINDOWS:
-        return {"started": False, **capability_snapshot(DECKLINK)}
     started = DECKLINK.start_query(force=True)
     if started:
         STORE.record("hardware.decklink_refresh", current[0]["username"])

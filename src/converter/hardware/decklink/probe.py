@@ -14,6 +14,8 @@ import subprocess
 import sys
 import tempfile
 
+from converter.hardware.windows import gst_dll_directories
+
 
 def command(arguments):
     try:
@@ -24,6 +26,9 @@ def command(arguments):
 
 
 def driver_inventory():
+    """Read Linux driver metadata or the Windows PnP driver inventory."""
+    if os.name == "nt":
+        return windows_driver_inventory()
     devices = []
     root = Path("/sys/bus/pci/devices")
     if not root.is_dir():
@@ -47,6 +52,44 @@ def driver_inventory():
         "installed_driver_version": command(["modinfo", "-F", "version", "blackmagic_io"]),
         "desktop_video_package": command(["dpkg-query", "-W", "-f=${Version}", "desktopvideo"]),
     }
+
+
+def windows_driver_inventory():
+    """Read present Blackmagic PCI devices and their installed PnP driver versions."""
+    inventory = {
+        "pci_devices": [], "pnp_devices": [], "loaded_driver_version": None,
+        "installed_driver_version": None, "desktop_video_package": None, "profile_switching": False,
+    }
+    powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    query = (
+        "$ErrorActionPreference = 'Stop'; "
+        "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
+        "$drivers = @{}; "
+        "Get-CimInstance Win32_PnPSignedDriver -Filter \"DeviceID LIKE 'PCI%VEN_BDBD%'\" | "
+        "ForEach-Object { $drivers[$_.DeviceID] = $_.DriverVersion }; "
+        "$devices = @(Get-CimInstance Win32_PnPEntity -Filter \"Present = TRUE AND PNPDeviceID LIKE 'PCI%VEN_BDBD%'\" | "
+        r"Where-Object { $_.PNPDeviceID -like 'PCI\VEN_BDBD&*' } | "
+        "ForEach-Object { @{instance_id = $_.PNPDeviceID; name = $_.Name; service = $_.Service; "
+        "driver_version = $drivers[$_.PNPDeviceID]; config_error = $_.ConfigManagerErrorCode} }); "
+        "ConvertTo-Json -InputObject $devices -Compress"
+    )
+    try:
+        response = subprocess.run(
+            [str(powershell), "-NoProfile", "-NonInteractive", "-Command", query],
+            capture_output=True, encoding="utf-8", errors="replace", timeout=12, check=True,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        devices = json.loads(response.stdout)
+        if not isinstance(devices, list):
+            raise ValueError("invalid PnP inventory")
+    except (OSError, subprocess.SubprocessError, ValueError):
+        inventory["inventory_error"] = "Інвентаризація Blackmagic через Windows PnP недоступна."
+        return inventory
+    inventory["pnp_devices"] = devices
+    versions = {item["driver_version"] for item in devices if item["driver_version"]}
+    if len(versions) == 1:
+        inventory["installed_driver_version"] = versions.pop()
+    return inventory
 
 
 def property_value(properties, name):
@@ -119,14 +162,18 @@ def output_mode_names(Gst):
     return names
 
 
-def group_boards(ports, pci_devices):
+def group_boards(ports, pci_devices, pnp_devices=()):
     """Group by serial, with a PCI fallback only when the physical board is unambiguous."""
     serials = {port["serial_number"] for port in ports if port["serial_number"]}
     models = {port["model_name"] for port in ports}
     fallback_id = None
-    if (len(pci_devices) == 1 and pci_devices[0]["kernel_driver"] in {"blackmagic-io", "blackmagic_io", "blackmagic"}
-            and len(models) == 1 and len(serials) <= 1):
-        fallback_id = f"serial:{next(iter(serials))}" if serials else f"pci:{pci_devices[0]['pci_bus_id']}"
+    single_board = None
+    if len(pci_devices) == 1 and pci_devices[0]["kernel_driver"] in {"blackmagic-io", "blackmagic_io", "blackmagic"}:
+        single_board = f"pci:{pci_devices[0]['pci_bus_id']}"
+    if len(pnp_devices) == 1 and pnp_devices[0]["service"] and pnp_devices[0]["config_error"] == 0:
+        single_board = f"pnp:{pnp_devices[0]['instance_id']}"
+    if single_board and len(models) == 1 and len(serials) <= 1:
+        fallback_id = f"serial:{next(iter(serials))}" if serials else single_board
 
     boards = {}
     for port in ports:
@@ -144,6 +191,7 @@ def group_boards(ports, pci_devices):
 
 
 def scan():
+    """Read DeckLink devices and exact provider caps without opening media streams."""
     driver = driver_inventory()
     import gi
 
@@ -153,7 +201,8 @@ def scan():
     Gst.init(None)
     factory = Gst.DeviceProviderFactory.find("decklinkdeviceprovider")
     if factory is None:
-        raise RuntimeError("GStreamer DeckLink Device Provider відсутній. Перевірте gstreamer1.0-plugins-bad і Desktop Video.")
+        package = "плагін DeckLink" if os.name == "nt" else "gstreamer1.0-plugins-bad"
+        raise RuntimeError(f"GStreamer DeckLink Device Provider відсутній. Перевірте {package} і Desktop Video.")
     provider = factory.get()
     if provider is None:
         raise RuntimeError("Не вдалося створити GStreamer DeckLink Device Provider.")
@@ -236,8 +285,11 @@ def scan():
             port["identity_status"] = "ambiguous_persistent_id"
             port["query_status"] = "partial"
             port["warnings"].append("Persistent ID повторюється; для цієї сесії порти розрізняються device-number.")
-    boards = group_boards(result, driver["pci_devices"])
-    if driver["pci_devices"] and not result:
+    pnp_devices = driver.get("pnp_devices", [])
+    boards = group_boards(result, driver["pci_devices"], pnp_devices)
+    if driver.get("inventory_error"):
+        errors.append(driver["inventory_error"])
+    if (driver["pci_devices"] or pnp_devices) and not result:
         errors.append("PCI-пристрої Blackmagic присутні, але provider не надав відеопортів. Перевірте драйвер, профіль плати й доступ сервісу.")
     if any(not item["kernel_driver"] for item in driver["pci_devices"]):
         errors.append("Не всі PCI-пристрої Blackmagic прив’язані до драйвера.")
@@ -254,7 +306,8 @@ def scan():
 
 
 def main():
-    with tempfile.TemporaryDirectory(prefix="ip-media-decklink-registry-") as directory:
+    """Isolate the scan's GStreamer registry and Windows DLL registrations."""
+    with gst_dll_directories(), tempfile.TemporaryDirectory(prefix="ip-media-decklink-registry-") as directory:
         os.environ["GST_REGISTRY"] = str(Path(directory) / "registry.bin")
         print(json.dumps(scan()))
 

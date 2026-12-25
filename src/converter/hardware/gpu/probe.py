@@ -1,4 +1,4 @@
-"""Disposable Linux GPU probe, adapted from StreamMachine encoder_capabilities.
+"""Disposable GPU probe, adapted from StreamMachine encoder_capabilities.
 
 GStreamer/device initialization is kept out of the web process. All stdout is JSON.
 No element is transitioned out of NULL and no frames are encoded.
@@ -18,6 +18,7 @@ import tempfile
 import uuid
 
 from converter.hardware.gpu import nvenc
+from converter.hardware.windows import gst_dll_directories, nvidia_smi_path
 from converter.node_sdk.nvenc_video import FACTORY, encoder_modes, tuning_options
 
 
@@ -34,12 +35,19 @@ FORMATS_444 = {"Y444", "Y444_10LE", "Y444_10BE", "Y444_12LE", "Y444_16LE", "VUYA
 
 
 def command(arguments, timeout=8):
+    """Run a bounded inventory command and capture its diagnostic if it fails."""
     try:
-        result = subprocess.run(arguments, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, check=False)
+        result = subprocess.run(
+            arguments, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
     except (OSError, subprocess.TimeoutExpired) as error:
         return None, str(error)[:400]
     if result.returncode:
-        return None, (result.stderr.strip() or "Command exited with code " + str(result.returncode))[:400]
+        detail = result.stderr.strip()
+        if os.name == "nt":
+            detail = detail or result.stdout.strip()
+        return None, (detail or "Command exited with code " + str(result.returncode))[:400]
     return result.stdout, None
 
 
@@ -52,8 +60,10 @@ def pci_id(value):
 
 
 def inventory():
+    """Read NVIDIA identities and fingerprint the installed host runtime."""
     smi, smi_error = command([
-        "nvidia-smi", "--query-gpu=index,uuid,name,pci.bus_id,driver_version,memory.total",
+        nvidia_smi_path() if os.name == "nt" else "nvidia-smi",
+        "--query-gpu=index,uuid,name,pci.bus_id,driver_version,memory.total",
         "--format=csv,noheader,nounits",
     ])
     nvidia = {}
@@ -69,6 +79,8 @@ def inventory():
             "nvidia_index": int(index), "driver_version": driver,
             "memory_mib": int(memory) if memory.isdecimal() else None,
         }
+    if os.name == "nt":
+        return windows_inventory(nvidia, smi_error)
     pci_output, _ = command(["lspci", "-D", "-nn"])
     names = {}
     for line in (pci_output or "").splitlines():
@@ -154,9 +166,45 @@ def inventory():
     return {"schema_version": 1, "adapters": adapters, "fingerprint": hashlib.sha256(json.dumps(signature, sort_keys=True).encode()).hexdigest()}
 
 
+def windows_inventory(nvidia, smi_error):
+    """Fingerprint Windows GPU identities, driver DLLs and the configured nvcodec plugin."""
+    if smi_error and "no devices were found" not in smi_error.lower():
+        raise RuntimeError(f"nvidia-smi не надав інвентаризацію GPU: {smi_error}")
+    adapters = [
+        {**details, "pci_bus_id": bus, "vendor": "NVIDIA", "kernel_driver": None,
+         "cuda_device_id": None, "backend": "nvenc", "query_status": "pending", "message": None, "codecs": []}
+        for bus, details in sorted(nvidia.items())
+    ]
+    directories = [
+        Path(directory)
+        for key in ("GST_PLUGIN_PATH", "GST_PLUGIN_PATH_1_0", "GST_PLUGIN_SYSTEM_PATH", "GST_PLUGIN_SYSTEM_PATH_1_0")
+        for directory in os.environ.get(key, "").split(os.pathsep) if directory
+    ]
+    system = Path(os.environ["SystemRoot"]) / "System32"
+    candidates = [system / "nvcuda.dll", system / "nvEncodeAPI64.dll"]
+    for directory in directories:
+        candidates.extend(directory.glob("*nvcodec*.dll"))
+    files = set()
+    for candidate in candidates:
+        try:
+            info = candidate.stat()
+            files.add((str(candidate), info.st_size, info.st_mtime_ns))
+        except OSError:
+            continue
+    signature = {
+        "adapters": adapters, "files": sorted(files), "windows": platform.version(), "python": sys.version,
+        "probe_source": hashlib.sha256(Path(__file__).read_bytes() + Path(nvenc.__file__).read_bytes()).hexdigest(),
+        "environment": {key: os.environ.get(key) for key in (
+            "CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER", "IP_MEDIA_TOOL_GSTREAMER", "PYGI_DLL_DIRS",
+            "GST_PLUGIN_PATH", "GST_PLUGIN_PATH_1_0", "GST_PLUGIN_SYSTEM_PATH", "GST_PLUGIN_SYSTEM_PATH_1_0",
+        )},
+    }
+    return {"schema_version": 1, "adapters": adapters, "fingerprint": hashlib.sha256(json.dumps(signature, sort_keys=True).encode()).hexdigest()}
+
+
 def cuda_devices():
     """Map CUDA ordinals to UUID/PCI, never assume that nvidia-smi index is a CUDA ID."""
-    library = ctypes.CDLL("libcuda.so.1")
+    library = nvenc.load_cuda()
     library.cuInit.argtypes = [ctypes.c_uint]
     library.cuInit.restype = ctypes.c_int
     library.cuDeviceGetCount.argtypes = [ctypes.POINTER(ctypes.c_int)]
@@ -352,9 +400,10 @@ def probe_encoders(payload):
 
 
 def main():
+    """Write inventory or GStreamer capability JSON from this isolated process."""
     payload = inventory()
     if "--inventory" not in sys.argv[1:]:
-        with tempfile.TemporaryDirectory(prefix="ip-media-gpu-registry-") as directory:
+        with gst_dll_directories(), tempfile.TemporaryDirectory(prefix="ip-media-gpu-registry-") as directory:
             os.environ["GST_REGISTRY"] = str(Path(directory) / "registry.bin")
             payload = probe_encoders(payload)
     print(json.dumps(payload))

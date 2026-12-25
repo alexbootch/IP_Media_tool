@@ -620,6 +620,10 @@ class Supervisor:
     async def _apply_decklink_profile(self, entry, resource_id, profile):
         """Resolve and activate a profile in an isolated child before either media branch opens."""
         entry.launch_stage = "decklink_profile"
+        if os.name == "nt":
+            raise ConfigError(
+                "unsupported_format", "Set the profile in Desktop Video Setup and select the current profile in this node.", 409,
+            )
         reserved = [key.split(":", 1)[1] for key, owner in self.resource_owners.items()
                     if owner != entry.config["id"]]
         arguments = [sys.executable, "-m", "converter.hardware.decklink.profile", resource_id, profile, *reserved]
@@ -666,7 +670,11 @@ class Supervisor:
     async def _probe(self, arguments, environment, timeout, capture=True):
         """Run bounded dependency discovery without starting a media pipeline."""
         with tempfile.TemporaryFile() as output:
-            process = await asyncio.create_subprocess_exec(*arguments, env=environment, stdin=asyncio.subprocess.DEVNULL, stdout=output, stderr=asyncio.subprocess.DEVNULL, start_new_session=os.name != "nt")
+            options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
+            process = await asyncio.create_subprocess_exec(
+                *arguments, env=environment, stdin=asyncio.subprocess.DEVNULL,
+                stdout=output, stderr=asyncio.subprocess.DEVNULL, **options,
+            )
             try:
                 await asyncio.wait_for(process.wait(), timeout)
                 if process.returncode != 0:

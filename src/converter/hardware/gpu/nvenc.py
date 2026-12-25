@@ -1,6 +1,7 @@
-"""Query NVENC field encoding through the Video Codec SDK 12.1 Linux ABI."""
+"""Query NVENC field encoding through the Video Codec SDK 12.1 ABI."""
 
 import ctypes as C
+import os
 from uuid import UUID
 
 
@@ -33,7 +34,7 @@ class CapsParams(C.Structure):
 
 
 class SessionParams(C.Structure):
-    """Mirror NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS on 64-bit Linux."""
+    """Mirror NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS on x64."""
 
     _fields_ = [
         ("version", C.c_uint32), ("device_type", C.c_int), ("device", C.c_void_p),
@@ -65,11 +66,19 @@ def bind(library, name, *arguments):
     return function
 
 
+def load_cuda():
+    """Load the host's CUDA driver library for this probe."""
+    if os.name == "nt":
+        return C.WinDLL("nvcuda.dll", winmode=0x800)  # LOAD_LIBRARY_SEARCH_SYSTEM32
+    return C.CDLL("libcuda.so.1")
+
+
 def field_encoding(cuda_ordinal, codecs):
     """Read codec-specific capabilities on one already identified CUDA device."""
     if (C.sizeof(FunctionList), C.sizeof(SessionParams), C.sizeof(CapsParams), C.sizeof(Guid)) != (2552, 1552, 256, 16):
         return {}
-    driver = C.CDLL("libnvidia-encode.so.1")
+    driver = (C.WinDLL("nvEncodeAPI64.dll", winmode=0x800) if os.name == "nt"
+              else C.CDLL("libnvidia-encode.so.1"))
     max_version = C.c_uint32()
     if (bind(driver, "NvEncodeAPIGetMaxSupportedVersion", C.POINTER(C.c_uint32))(C.byref(max_version)) != 0
             or max_version.value < MIN_DRIVER_API):
@@ -80,7 +89,7 @@ def field_encoding(cuda_ordinal, codecs):
     if not (api.get_caps and api.open_session and api.destroy):
         return {}
 
-    cuda = C.CDLL("libcuda.so.1")
+    cuda = load_cuda()
     get_device = bind(cuda, "cuDeviceGet", C.POINTER(C.c_int), C.c_int)
     create_context = bind(cuda, "cuCtxCreate_v2", C.POINTER(C.c_void_p), C.c_uint, C.c_int)
     destroy_context = bind(cuda, "cuCtxDestroy_v2", C.c_void_p)
