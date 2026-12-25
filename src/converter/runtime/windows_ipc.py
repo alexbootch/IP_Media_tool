@@ -9,6 +9,7 @@ import secrets
 import socket
 import stat
 import struct
+import subprocess
 import sys
 
 from converter.config.validation import ConfigError, decode_json
@@ -29,6 +30,7 @@ async def launch_worker(root, environment):
         process = await asyncio.create_subprocess_exec(
             sys.executable, "-m", "converter.node_sdk.runner", "--ipc-share",
             cwd=root, env=environment, stdin=asyncio.subprocess.PIPE,
+            creationflags=subprocess.CREATE_NO_WINDOW,
         )
         share = child.share(process.pid)
         process.stdin.write(SHARE_SIZE.pack(len(share)) + share)

@@ -1,0 +1,4 @@
+fastapi==0.168.4
+uvicorn==0.58.0
+argon2-cffi==25.1.0
+jsonschema==4.26.0

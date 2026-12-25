@@ -655,7 +655,13 @@ class Supervisor:
 
     def _environment(self):
         """Pin child imports to this release rather than the mutable current symlink."""
-        return {**os.environ, "PYTHONPATH": str(self.root / "src"), "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+        imports = [self.root / "src"]
+        if os.name == "nt":
+            imports.append(self.root / "vendor")
+            if gstreamer := os.environ.get("IP_MEDIA_TOOL_GSTREAMER"):
+                imports.append(Path(gstreamer) / "python-gi")
+        return {**os.environ, "PYTHONPATH": os.pathsep.join(map(str, imports)),
+                "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1"}
 
     async def _probe(self, arguments, environment, timeout, capture=True):
         """Run bounded dependency discovery without starting a media pipeline."""

@@ -1,0 +1,61 @@
+name: Build Windows desktop package
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [windows-port]
+    paths:
+      - '.github/workflows/build-windows-desktop.yml'
+      - 'packaging/windows/desktop/**'
+      - 'src/**'
+      - 'frontend/**'
+      - 'plugins/**'
+      - 'schemas/**'
+      - 'tools/install/ensure-windows-tls.ps1'
+      - 'LICENSE'
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - name: Check out Windows sources
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Select CPython 3.13 x64
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+          architecture: x64
+
+      - name: Build executable and bundle application dependencies
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $package = Join-Path $env:RUNNER_TEMP 'ip-media-tool-windows-x64'
+          $tools = Join-Path $package 'tools\install'
+          New-Item -ItemType Directory -Path $package,$tools -Force | Out-Null
+          Copy-Item -LiteralPath src,frontend,plugins,schemas,LICENSE -Destination $package -Recurse
+          Copy-Item -LiteralPath tools/install/ensure-windows-tls.ps1 -Destination $tools
+          $vendor = Join-Path $package 'vendor'
+          python -m pip install --only-binary=:all: --target $vendor -r packaging/windows/desktop/requirements.txt
+          if ($LASTEXITCODE -ne 0) { throw "Bundling Python dependencies failed: $LASTEXITCODE" }
+          $compiler = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $launcher = Join-Path $package 'IP Media Tool.exe'
+          $options = @('/nologo', '/optimize+', '/target:winexe', '/platform:x64', '/codepage:65001',
+              '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', "/out:$launcher",
+              'packaging/windows/desktop/Program.cs')
+          & $compiler @options
+          if ($LASTEXITCODE -ne 0) { throw "Compiling IP Media Tool.exe failed: $LASTEXITCODE" }
+
+      - name: Upload the test package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ip-media-tool-windows-x64
+          path: ${{ runner.temp }}/ip-media-tool-windows-x64/
+          if-no-files-found: error

@@ -133,7 +133,7 @@ def nvidia_smi(*arguments):
         result = subprocess.run(
             ["nvidia-smi", *arguments], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             text=True, encoding="utf-8", errors="replace", env={**os.environ, "LC_ALL": "C"},
-            timeout=3, check=False,
+            timeout=3, check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
         )
     except (OSError, subprocess.TimeoutExpired):
         return None

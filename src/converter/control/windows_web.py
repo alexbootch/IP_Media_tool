@@ -54,7 +54,7 @@ def log_addresses(certificate, host, port):
     LOGGER.info("HTTPS certificate SHA-256: %s", certificate.fingerprint)
 
 
-async def serve_managed(config, managed, host, port):
+async def serve_managed(config, managed, host, port, *, server=None):
     """Use a fresh TLS context for new handshakes when Windows changes IPv4 addresses."""
     import uvicorn
 
@@ -88,7 +88,7 @@ async def serve_managed(config, managed, host, port):
     log_addresses(managed, host, port)
     monitor = asyncio.create_task(refresh())
     try:
-        await uvicorn.Server(config).serve()
+        await (server if server is not None else uvicorn.Server(config)).serve()
     finally:
         monitor.cancel()
         with suppress(asyncio.CancelledError):
