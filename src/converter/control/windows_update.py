@@ -1,6 +1,5 @@
-"""Stage verified Windows application releases without modifying the machine installation."""
+"""Update the per-user Windows application from a pinned commit of windows-port."""
 
-from dataclasses import dataclass
 import hashlib
 import json
 import logging
@@ -25,23 +24,19 @@ from converter.control.update import UpdateError
 
 LOGGER = logging.getLogger("ip-media-tool.windows-update")
 REPOSITORY = "alexbootch/IP_Media_tool"
-RELEASE = "windows-app-1.28.10"
-ASSET_NAME = re.compile(r"IP-Media-Tool-Windows-Update-([1-9][0-9]{0,17})\.zip")
+CHANNEL = "windows-port"
+GIT_ID = re.compile(r"[0-9a-f]{40}")
+SOURCE_DIRECTORIES = {"src", "frontend", "plugins", "schemas"}
+EXTRA_FILES = {"LICENSE", "tools/install/ensure-windows-tls.ps1"}
+SETUP_FILES = {
+    "packaging/windows/desktop/Program.cs", "packaging/windows/desktop/requirements.txt",
+    "tools/install/install-windows-runtime.ps1",
+}
 MAX_ARCHIVE = 128 * 1024 * 1024
 MAX_EXTRACTED = 512 * 1024 * 1024
 MAX_METADATA = 2 * 1024 * 1024
-CHECK_INTERVAL = 60
+CHECK_INTERVAL = 15
 CERTIFICATE_ERROR = "Windows не підтвердила сертифікат GitHub. Перевірте довірені сертифікати Windows і мережевий проксі."
-
-
-@dataclass(frozen=True)
-class ReleaseAsset:
-    """GitHub metadata for one published application bundle."""
-
-    build: int
-    name: str
-    size: int
-    digest: str
 
 
 class HTTPSRedirect(HTTPRedirectHandler):
@@ -66,99 +61,139 @@ def certificate_error(error):
     return isinstance(getattr(error, "reason", error), ssl.SSLCertVerificationError)
 
 
-def latest_release(build):
-    """Select the highest compatible build with a published SHA-256 digest."""
-    url = f"https://api.github.com/repos/{REPOSITORY}/releases/tags/{RELEASE}"
-    request = Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": "IP-Media-Tool"})
-    try:
-        with open_github(request, timeout=8) as response:
-            body = response.read(MAX_METADATA + 1)
-    except HTTPError as error:
-        if error.code == 404:
-            raise UpdateError(f"Канал оновлень Windows ще не опубліковано. На GitHub немає релізу {RELEASE}.") from None
-        raise
+def github_json(path):
+    """Read bounded metadata from the configured public GitHub repository."""
+    request = Request(
+        f"https://api.github.com/repos/{REPOSITORY}/{path}",
+        headers={"Accept": "application/vnd.github+json", "User-Agent": "IP-Media-Tool", "Cache-Control": "no-cache"},
+    )
+    with open_github(request, timeout=8) as response:
+        body = response.read(MAX_METADATA + 1)
     if len(body) > MAX_METADATA:
-        raise ValueError("GitHub release metadata is too large")
-    payload = json.loads(body)
-    if payload.get("tag_name") != RELEASE or payload.get("draft") or not payload.get("published_at"):
-        raise UpdateError(f"Канал оновлень Windows ще не опубліковано. Перевірте реліз {RELEASE} на GitHub.")
-    assets = []
-    for item in payload["assets"]:
-        name = item["name"]
-        match = ASSET_NAME.fullmatch(name)
-        digest = item.get("digest") or ""
-        size = item["size"]
-        if (match and item["state"] == "uploaded"
-                and isinstance(size, int) and 0 < size <= MAX_ARCHIVE
-                and re.fullmatch(r"sha256:[0-9a-fA-F]{64}", digest)):
-            assets.append(ReleaseAsset(int(match[1]), name, size, digest[7:].lower()))
-    if not assets:
-        raise UpdateError(f"У релізі {RELEASE} немає пакета оновлення Windows із дійсною контрольною сумою.")
-    return max((asset for asset in assets if asset.build > build), key=lambda asset: asset.build, default=None)
+        raise ValueError("GitHub metadata is too large")
+    return json.loads(body)
 
 
-def download(asset, destination):
-    """Download only the selected GitHub asset and verify its exact length and digest."""
-    url = f"https://github.com/{REPOSITORY}/releases/download/{RELEASE}/{asset.name}"
+def git_id(value):
+    """Require a full Git object ID before using it in a URL or an integrity check."""
+    if not isinstance(value, str) or not GIT_ID.fullmatch(value):
+        raise ValueError("Invalid Git object ID")
+    return value
+
+
+def latest_revision():
+    """Resolve the current Windows branch head to an immutable commit."""
+    return git_id(github_json(f"git/ref/heads/{CHANNEL}")["object"]["sha"])
+
+
+def source_tree(revision, setup_files):
+    """Read the commit's source manifest and check that it can use the installed base."""
+    commit = github_json(f"git/commits/{revision}")
+    if commit.get("sha") != revision:
+        raise ValueError("GitHub returned a different commit")
+    tree_id = git_id(commit["tree"]["sha"])
+    tree = github_json(f"git/trees/{tree_id}?recursive=1")
+    if tree.get("sha") != tree_id or tree.get("truncated") is not False:
+        raise ValueError("GitHub returned an incomplete source tree")
+    objects = {item["path"]: item for item in tree["tree"]}
+    for path in SETUP_FILES:
+        if objects.get(path, {}).get("sha") != setup_files[path]:
+            raise UpdateError("Ця версія змінює лаунчер або залежності Windows. Потрібен новий Setup.exe.")
+
+    files = {}
+    for path, item in objects.items():
+        if path.partition("/")[0] not in SOURCE_DIRECTORIES and path not in EXTRA_FILES:
+            continue
+        if item["type"] == "tree":
+            continue
+        size = item.get("size")
+        if item["type"] != "blob" or item["mode"] not in {"100644", "100755"} or not isinstance(size, int) or size < 0:
+            raise ValueError("Unsupported file in Windows source tree")
+        files[path] = (git_id(item["sha"]), size)
+    if not files or len(files) > 16000 or sum(size for _, size in files.values()) > MAX_EXTRACTED:
+        raise ValueError("Windows source tree exceeds the supported size")
+    return files
+
+
+def download(revision, destination):
+    """Download the source archive for the exact commit, within a size and time limit."""
+    url = f"https://api.github.com/repos/{REPOSITORY}/zipball/{revision}"
     request = Request(url, headers={"User-Agent": "IP-Media-Tool"})
-    digest = hashlib.sha256()
     size = 0
     deadline = monotonic() + 180
     with open_github(request, timeout=10) as response, destination.open("xb") as target:
         while chunk := response.read(256 * 1024):
             size += len(chunk)
-            if size > asset.size or monotonic() >= deadline:
-                raise ValueError("Windows update exceeded its download limit")
-            digest.update(chunk)
+            if size > MAX_ARCHIVE or monotonic() >= deadline:
+                raise ValueError("Windows source update exceeded its download limit")
             target.write(chunk)
-    if size != asset.size or digest.hexdigest() != asset.digest:
-        raise ValueError("Windows update SHA-256 or size did not match GitHub")
 
 
-def unpack(archive_path, root, build):
-    """Extract regular files under a new directory and require a complete application bundle."""
+def unpack(archive_path, root, files):
+    """Extract only application files whose Git blob IDs match the commit tree."""
+    remaining = dict(files)
+    archive_root = None
     with ZipFile(archive_path) as archive:
         entries = archive.infolist()
-        if len(entries) > 16000 or sum(entry.file_size for entry in entries) > MAX_EXTRACTED:
-            raise ValueError("Windows update archive exceeds the supported size")
+        if len(entries) > 16000:
+            raise ValueError("Windows source archive has too many entries")
         for entry in entries:
-            parts = entry.filename.rstrip("/").split("/")
-            if ("\\" in entry.filename or any(part in {"", ".", ".."} or os.path.isreserved(part) for part in parts)
-                    or stat.S_ISLNK(entry.external_attr >> 16)):
-                raise ValueError("Invalid path in Windows update archive")
+            prefix, separator, path = entry.filename.partition("/")
+            if entry.is_dir() or not separator or path not in files:
+                continue
+            if archive_root is None:
+                archive_root = prefix
+            parts = path.split("/")
+            if (prefix != archive_root or "\\" in path
+                    or any(part in {"", ".", ".."} or os.path.isreserved(part) for part in parts)
+                    or stat.S_ISLNK(entry.external_attr >> 16) or path not in remaining):
+                raise ValueError("Invalid or duplicate path in Windows source archive")
+            expected, size = remaining.pop(path)
+            if entry.file_size != size:
+                raise ValueError("Source file size does not match the commit tree")
             target = root.joinpath(*parts)
-            if entry.is_dir():
-                target.mkdir(parents=True, exist_ok=True)
-            else:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with archive.open(entry) as source, target.open("xb") as destination:
-                    shutil.copyfileobj(source, destination)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            digest = hashlib.sha1(f"blob {size}\0".encode("ascii"))
+            with archive.open(entry) as source, target.open("xb") as destination:
+                while chunk := source.read(256 * 1024):
+                    digest.update(chunk)
+                    destination.write(chunk)
+            if digest.hexdigest() != expected:
+                raise ValueError("Source file does not match the commit tree")
     required = ("src/converter/control/windows_desktop.py", "frontend/web/app.html", "tools/install/ensure-windows-tls.ps1")
-    if (root.joinpath("windows-build.txt").read_text(encoding="ascii").strip() != str(build)
-            or not all(root.joinpath(path).is_file() for path in required)
-            or not all(root.joinpath(path).is_dir() for path in ("vendor", "plugins", "schemas"))):
-        raise ValueError("Windows update bundle is incomplete or has the wrong build number")
+    if (remaining or not all(root.joinpath(path).is_file() for path in required)
+            or not all(root.joinpath(path).is_dir() for path in SOURCE_DIRECTORIES)):
+        raise ValueError("Windows source archive is incomplete")
 
 
 class WindowsUpdater:
-    """Check release metadata on demand and stage one update at a time."""
+    """Check the Windows branch on demand and stage one commit at a time."""
 
     def __init__(self, root, profile, handoff):
-        """Track the running build and send completed staging to the desktop launcher."""
+        """Track the running commit and the numeric slot understood by the launcher."""
+        self.root = root
         self.build = int((root / "windows-build.txt").read_text(encoding="ascii").strip())
+        self.revision = git_id((root / "windows-revision.txt").read_text(encoding="ascii").strip())
+        self.setup_files = json.loads((root / "windows-setup-files.json").read_text(encoding="utf-8-sig"))
+        if not isinstance(self.setup_files, dict) or set(self.setup_files) != SETUP_FILES:
+            raise ValueError("The Windows setup manifest is missing or incompatible")
+        for checksum in self.setup_files.values():
+            git_id(checksum)
         self.directory = profile / "updates"
         self.handoff = handoff
         self._lock = Lock()
         self._checked_at = -CHECK_INTERVAL
         self._state = "idle"
-        self._asset = None
+        self._target = None
         self._message = None
-        self._failed_build = self._read_failed_build()
+        self._failed_revision = self._read_failed_revision()
 
-    def _read_failed_build(self):
+    def _read_failed_revision(self):
         """Read a launcher rollback marker for display after the old build restarts."""
         try:
-            return int((self.directory / "failed.txt").read_text(encoding="ascii").strip())
+            failed = (self.directory / "failed.txt").read_text(encoding="ascii").strip()
+            build, revision = (self.directory / "pending-revision.txt").read_text(encoding="ascii").split()
+            return git_id(revision) if build == failed else None
         except (OSError, ValueError):
             return None
 
@@ -173,59 +208,70 @@ class WindowsUpdater:
     def start(self, audit):
         """Audit and start a single verified download without interrupting the running app."""
         with self._lock:
-            if self._state not in {"available", "failed"} or self._asset is None:
+            if self._state not in {"available", "failed"} or self._target is None:
                 raise UpdateError("Немає доступного оновлення або перевірка вже триває.", 409)
             audit()
             self._state = "running"
             self._message = "Завантажуємо й перевіряємо нову версію. Активні ноди ще працюють."
-            Thread(target=self._stage, args=(self._asset,), name="windows-update-download", daemon=True).start()
+            Thread(target=self._stage, args=(self._target,), name="windows-update-download", daemon=True).start()
             return self._snapshot()
 
     def _snapshot(self):
         """Build the existing web update response while holding the updater lock."""
         return {
-            "platform": "windows", "revision": str(self.build), "state": self._state,
-            "can_start": self._asset is not None and self._state in {"available", "failed"},
-            "message": self._message, "target_revision": str(self._asset.build) if self._asset else None,
+            "platform": "windows", "revision": self.revision, "state": self._state,
+            "can_start": self._target is not None and self._state in {"available", "failed"},
+            "message": self._message, "target_revision": self._target,
         }
 
     def _check(self):
-        """Refresh compatible releases without converting network errors into an up-to-date result."""
+        """Compare the Windows branch head with the source currently running."""
         try:
-            asset = latest_release(self.build)
-            state = "available" if asset else "current"
+            revision = latest_revision()
+            target = revision if revision != self.revision else None
+            state = "available" if target else "current"
             message = None
-            if asset and asset.build == self._failed_build:
+            if target and target == self._failed_revision:
                 state = "failed"
                 message = "Нова збірка не запустилася. Відновлено попередню версію. Подробиці в журналі лаунчера."
-        except UpdateError as error:
-            asset, state, message = None, "failed", str(error)
         except (OSError, ValueError, TypeError, KeyError) as error:
             LOGGER.exception("Windows update check failed")
-            asset, state = None, "failed"
+            target, state = None, "failed"
             message = CERTIFICATE_ERROR if certificate_error(error) else "Не вдалося перевірити оновлення на GitHub."
         with self._lock:
             self._checked_at = monotonic()
-            self._asset, self._state, self._message = asset, state, message
+            self._target, self._state, self._message = target, state, message
 
-    def _stage(self, asset):
-        """Prepare a private release directory, then hand it off for a graceful restart."""
-        bundle = f"{asset.build}-{uuid4().hex}"
+    def _stage(self, revision):
+        """Stage verified source and reuse the already installed Python dependencies."""
+        build = self.build + 1
+        bundle = f"{build}-{uuid4().hex}"
         archive = self.directory / f"{bundle}.zip"
         release = self.directory / "releases" / bundle
         created = False
         try:
+            files = source_tree(revision, self.setup_files)
             for directory in (self.directory, release.parent):
                 directory.mkdir(exist_ok=True)
                 if directory.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
                     raise ValueError("Update directory must not be a reparse point")
             release.mkdir()
             created = True
-            download(asset, archive)
-            unpack(archive, release, asset.build)
+            download(revision, archive)
+            unpack(archive, release, files)
+            shutil.copytree(self.root / "vendor", release / "vendor")
+            shutil.copy2(self.root / "windows-setup-files.json", release / "windows-setup-files.json")
+            (release / "windows-build.txt").write_text(str(build), encoding="ascii")
+            (release / "windows-revision.txt").write_text(revision, encoding="ascii")
+            (self.directory / "failed.txt").unlink(missing_ok=True)
+            (self.directory / "pending-revision.txt").write_text(f"{build} {revision}", encoding="ascii")
             with self._lock:
                 self._message = "Збірку перевірено. Застосунок зупиняє активні ноди й перезапускається."
             self.handoff(bundle)
+        except UpdateError as error:
+            with self._lock:
+                self._state = "failed"
+                self._message = str(error)
         except (OSError, ValueError, RuntimeError, TypeError, KeyError, BadZipFile) as error:
             LOGGER.exception("Windows update could not be staged")
             if created:

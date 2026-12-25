@@ -3,8 +3,6 @@ name: Build Windows installer
 on:
   workflow_dispatch:
   workflow_call:
-  push:
-    branches: [windows-port]
 
 permissions:
   contents: read
@@ -51,6 +49,18 @@ jobs:
           Copy-Item -LiteralPath src,frontend,plugins,schemas,LICENSE -Destination $package -Recurse
           Copy-Item -LiteralPath tools/install/ensure-windows-tls.ps1 -Destination $tools
           Set-Content -LiteralPath (Join-Path $package 'windows-build.txt') -Value $env:GITHUB_RUN_ID -Encoding Ascii
+          Set-Content -LiteralPath (Join-Path $package 'windows-revision.txt') -Value $env:GITHUB_SHA -Encoding Ascii
+          $setupFiles = [ordered]@{}
+          foreach ($path in @('packaging/windows/desktop/Program.cs', 'packaging/windows/desktop/requirements.txt',
+                              'tools/install/install-windows-runtime.ps1')) {
+              $objectId = git rev-parse ('{0}:{1}' -f $env:GITHUB_SHA, $path)
+              if ($LASTEXITCODE -ne 0 -or $objectId -notmatch '^[0-9a-f]{40}$') {
+                  throw "Could not resolve the Git object for $path."
+              }
+              $setupFiles[$path] = $objectId
+          }
+          $setupFiles | ConvertTo-Json -Compress |
+              Set-Content -LiteralPath (Join-Path $package 'windows-setup-files.json') -Encoding UTF8
           $vendor = Join-Path $package 'vendor'
           $requirements = Join-Path $desktop 'requirements.txt'
           python -m pip install --only-binary=:all: --target $vendor -r $requirements
@@ -79,24 +89,4 @@ jobs:
         with:
           name: IP-Media-Tool-Setup-only
           path: ${{ runner.temp }}/ip-media-tool-install/Setup.exe
-          if-no-files-found: error
-
-      - name: Package the application update without the runtime
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $desktop = Join-Path $env:RUNNER_TEMP 'ip-media-tool-windows-x64'
-          $bundle = Join-Path $env:RUNNER_TEMP 'ip-media-tool-update'
-          New-Item -ItemType Directory -Path $bundle -Force | Out-Null
-          $items = @('src', 'frontend', 'plugins', 'schemas', 'vendor', 'tools', 'LICENSE', 'windows-build.txt')
-          Copy-Item -LiteralPath ($items | ForEach-Object { Join-Path $desktop $_ }) -Destination $bundle -Recurse
-          $asset = Join-Path $env:RUNNER_TEMP "IP-Media-Tool-Windows-Update-$env:GITHUB_RUN_ID.zip"
-          Add-Type -AssemblyName System.IO.Compression.FileSystem
-          [IO.Compression.ZipFile]::CreateFromDirectory($bundle, $asset)
-
-      - name: Upload the application update
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: IP-Media-Tool-Windows-Update
-          path: ${{ runner.temp }}/IP-Media-Tool-Windows-Update-${{ github.run_id }}.zip
           if-no-files-found: error

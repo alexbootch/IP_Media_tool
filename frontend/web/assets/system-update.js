@@ -40,7 +40,7 @@ export function initializeSystemUpdate({ request, role }) {
     }
     status.textContent = reload ? messages.succeeded : result.message || messages[result.state];
     if (windows && !reload && result.state === "available" && result.target_revision) {
-      status.textContent = `Доступна збірка ${result.target_revision}. Встановлена збірка ${result.revision}.`;
+      status.textContent = `Доступна версія ${result.target_revision.slice(0, 12)}. Встановлена версія ${result.revision.slice(0, 12)}.`;
     }
     submit.disabled = posting || (!reload && !result.can_start);
     submit.textContent = reload ? "Перезавантажити сторінку" : "Запустити оновлення";

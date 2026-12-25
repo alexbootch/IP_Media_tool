@@ -11,3 +11,5 @@
 *.exe -text
 *.dll -text
 *.so -text
+/ip-media-tool-windows-x64.zip export-ignore
+/ip-media-tool-windows-x642.zip export-ignore
