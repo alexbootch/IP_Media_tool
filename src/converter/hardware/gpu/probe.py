@@ -7,7 +7,7 @@ No element is transitioned out of NULL and no frames are encoded.
 import sys
 
 if __name__ == "__main__" and sys.platform == "win32":
-    print("Запуск Python-модуля інвентаризації GPU.", file=sys.stderr, flush=True)
+    print("Запуск Python-модуля перевірки GPU.", file=sys.stderr, flush=True)
 
 import csv
 import hashlib
@@ -454,7 +454,7 @@ def probe_encoders(payload):
 
 def main():
     """Write inventory or GStreamer capability JSON from this isolated process."""
-    payload = inventory()
+    payload = json.load(sys.stdin) if "--inventory-stdin" in sys.argv[1:] else inventory()
     if "--inventory" not in sys.argv[1:]:
         with gst_dll_directories(), tempfile.TemporaryDirectory(prefix="ip-media-gpu-registry-") as directory:
             os.environ["GST_REGISTRY"] = str(Path(directory) / "registry.bin")

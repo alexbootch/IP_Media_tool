@@ -5,6 +5,7 @@ empty successful inventory or blocks the authentication/control event loop.
 """
 
 import copy
+from contextlib import nullcontext
 from datetime import datetime, timezone
 import json
 import logging
@@ -78,11 +79,13 @@ class EncoderCapabilityManager:
         except ProcessLookupError:
             pass
 
-    def _probe(self, inventory=False):
+    def _probe(self, inventory=False, detected=None):
         """Run a bounded probe with the application and its platform bindings on the import path."""
         arguments = [sys.executable, "-m", self.probe_module]
         if inventory:
             arguments.append("--inventory")
+        if detected is not None:
+            arguments.append("--inventory-stdin")
         environment = os.environ.copy()
         # Set explicitly: do not depend on the current working directory/module search side effects.
         source = Path(__file__).resolve().parents[2]
@@ -93,14 +96,20 @@ class EncoderCapabilityManager:
             if gstreamer := environment.get("IP_MEDIA_TOOL_GSTREAMER"):
                 imports.append(Path(gstreamer) / "python-gi")
             options = {"creationflags": subprocess.CREATE_NO_WINDOW}
-            if inventory:
-                # The Windows inventory uses the standard library and the pinned source path.
-                # Skip runtime site hooks before importing the probe.
+            if inventory or detected is not None:
+                # Both GPU stages use the explicit source, vendor and GStreamer paths.
+                # Skip runtime site hooks before importing either probe.
                 arguments[1:1] = ["-S", "-B", "-u"]
                 environment["PYTHONIOENCODING"] = "utf-8"
                 options["stdin"] = subprocess.DEVNULL
         environment["PYTHONPATH"] = os.pathsep.join(map(str, imports))
-        with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+        input_file = tempfile.TemporaryFile() if detected is not None else nullcontext()
+        with input_file as stdin, tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+            if stdin is not None:
+                stdin.write(detected)
+                stdin.flush()
+                stdin.seek(0)
+                options["stdin"] = stdin
             process = subprocess.Popen(arguments, stdout=stdout, stderr=stderr, env=environment, **options)
             with self._lock:
                 self._process = process
@@ -192,6 +201,7 @@ class EncoderCapabilityManager:
                 os.unlink(name)
 
     def _run(self, force):
+        """Refresh GPU inventory and run capability discovery if the cache cannot be reused."""
         try:
             inventory = self._probe(inventory=True)
             cached = None if force else self._load_cache()
@@ -199,6 +209,7 @@ class EncoderCapabilityManager:
                 with self._lock:
                     self._state.update(cached, query_running=True, from_cache=True, last_error=None, stale=False, initialized=True)
                 return
+            detected = json.dumps(inventory).encode("ascii") if os.name == "nt" else None
             with self._lock:
                 previous = {adapter["adapter_id"]: adapter for adapter in self._state["adapters"]}
                 retained = False
@@ -210,7 +221,7 @@ class EncoderCapabilityManager:
                 self._state.update(adapters=inventory["adapters"], fingerprint=inventory["fingerprint"], from_cache=False, stale=retained)
             if self._stop.is_set():
                 return
-            payload = self._probe()
+            payload = self._probe(detected=detected) if detected is not None else self._probe()
             if self._stop.is_set():
                 return
             with self._lock:
