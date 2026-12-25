@@ -2,7 +2,7 @@
 
 ## IPC і SHM
 
-Windows-runtime працює від імені користувача. Стан IPC лежить у `%LOCALAPPDATA%\IP Media Tool Runtime`. Під час створення цього каталогу режим `0o700` у Python 3.13 надає доступ поточному користувачеві й адміністраторам. Runtime тримає файловий блокувальник на час роботи й записує локальну адресу та ключ сесії в цей каталог. RPC використовує випадковий порт на `127.0.0.1`, двосторонню перевірку HMAC і наявне фреймування JSON. [Python `os.mkdir`](https://docs.python.org/3.13/library/os.html#os.mkdir) · [Python `hmac`](https://docs.python.org/3.13/library/hmac.html)
+Windows-runtime працює від імені користувача. Стан IPC лежить у `%LOCALAPPDATA%\IP Media Tool Runtime`. Під час створення цього каталогу режим `0o700` у Python 3.13 надає доступ поточному користувачеві й адміністраторам. Іменований об’єкт Windows обмежує запуск одним runtime на каталог профілю. Runtime записує локальну адресу та ключ сесії в цей каталог. RPC використовує випадковий порт на `127.0.0.1`, двосторонню перевірку HMAC і наявне фреймування JSON. [Python `os.mkdir`](https://docs.python.org/3.13/library/os.html#os.mkdir) · [Windows `CreateMutexExW`](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createmutexexw)
 
 Воркери отримують окремий сокет через `socket.share(pid)`. Запис Winsock передається лише цільовому процесу через успадкований stdin. Після встановлення з’єднання діють чинні bootstrap-схема, команди та статуси. Закриття з’єднання повідомляє воркеру про зникнення runtime. [Python `socket.share`](https://docs.python.org/3.13/library/socket.html#socket.socket.share)
 

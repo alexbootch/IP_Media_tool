@@ -9,10 +9,11 @@ import tempfile
 
 from converter.config.modules import ModuleRegistry
 from converter.config.store import NodeConfigStore
-from converter.config.validation import SchemaRegistry
-from converter.node_sdk.windows_shm import WRITE_LOCK, lock_range, open_lock, replace_file
+from converter.config.validation import ConfigError, SchemaRegistry
+from converter.node_sdk.windows_shm import replace_file
+from converter.runtime.client import RuntimeClient
 from converter.runtime.supervisor import Supervisor
-from converter.runtime.windows_ipc import authenticate_control, runtime_directory
+from converter.runtime.windows_ipc import authenticate_control, runtime_directory, runtime_singleton
 
 
 def _publish_endpoint(directory, port, key):
@@ -30,19 +31,27 @@ def _publish_endpoint(directory, port, key):
             temporary.unlink(missing_ok=True)
 
 
-async def serve_windows(server_type):
+def _legacy_runtime_active(directory):
+    """Recognize an older active runtime by authenticated RPC rather than its lock file."""
+    if not (directory / "endpoint.json").is_file():
+        return False
+    try:
+        RuntimeClient("", "", timeout=2).call("list")
+    except ConfigError:
+        return False
+    return True
+
+
+async def serve_windows(server_type, *, ready=None):
     """Run the per-account supervisor until shutdown, without starting any saved nodes."""
     directory = runtime_directory(create=True)
-    lock = open_lock(directory / ".runtime.lock")
-    try:
-        if not lock_range(lock, 0, 1, WRITE_LOCK):
+    with runtime_singleton(directory):
+        if await asyncio.to_thread(_legacy_runtime_active, directory):
             raise RuntimeError("The Windows runtime is already running for this account.")
-        await _serve_locked(server_type, directory)
-    finally:
-        os.close(lock)
+        await _serve_locked(server_type, directory, ready)
 
 
-async def _serve_locked(server_type, directory):
+async def _serve_locked(server_type, directory, ready):
     """Own the endpoint and current media generation root for the daemon lifetime."""
     root = Path(__file__).resolve().parents[3]
     schemas = SchemaRegistry(root / "schemas" / "v1")
@@ -68,6 +77,8 @@ async def _serve_locked(server_type, directory):
             server = await asyncio.start_server(endpoint.handle, host="127.0.0.1", port=0, limit=65540, backlog=32)
             _publish_endpoint(directory, server.sockets[0].getsockname()[1], key)
             samples = [asyncio.create_task(supervisor.sample_gpu_usage())]
+            if ready is not None:
+                ready.set()
             await asyncio.Future()
         finally:
             supervisor.closing = True

@@ -48,22 +48,22 @@ def configure_media():
     sys.path.insert(0, str(bindings))
 
 
-async def wait_for_runtime(runtime):
+async def wait_for_runtime(runtime, ready):
     """Confirm the supervisor published an authenticated endpoint before starting the web service."""
-    from converter.config.validation import ConfigError
     from converter.runtime.client import RuntimeClient
 
-    client = RuntimeClient("", ROOT.name, timeout=2)
-    async with asyncio.timeout(15):
-        while not runtime.done():
-            try:
-                await asyncio.to_thread(client.call, "list")
-                if not runtime.done():
-                    return
-            except ConfigError:
-                await asyncio.sleep(0.1)
-    await runtime
-    raise RuntimeError("The Windows worker runtime exited before becoming ready.")
+    published = asyncio.create_task(ready.wait())
+    try:
+        async with asyncio.timeout(15):
+            await asyncio.wait((runtime, published), return_when=asyncio.FIRST_COMPLETED)
+            if runtime.done():
+                await runtime
+                raise RuntimeError("The Windows worker runtime exited before becoming ready.")
+            client = RuntimeClient("", ROOT.name, timeout=2)
+            await asyncio.to_thread(client.call, "list")
+    finally:
+        published.cancel()
+        await asyncio.gather(published, return_exceptions=True)
 
 
 async def run_session():
@@ -75,22 +75,23 @@ async def run_session():
     from converter.runtime.windows_service import serve_windows
 
     stopped = asyncio.Event()
+    runtime_ready = asyncio.Event()
     loop = asyncio.get_running_loop()
+    launcher_pipe = sys.stdin.fileno()
 
     def wait_for_launcher():
-        """Treat a stop byte or EOF from the private desktop pipe as a shutdown request."""
-        try:
-            sys.stdin.buffer.read(1)
-        finally:
-            if not loop.is_closed():
-                loop.call_soon_threadsafe(stopped.set)
+        """Watch the private pipe without holding Python's buffered stdin lock during exit."""
+        with suppress(OSError):
+            os.read(launcher_pipe, 1)
+        with suppress(RuntimeError):
+            loop.call_soon_threadsafe(stopped.set)
 
-    Thread(target=wait_for_launcher, daemon=True).start()
-    runtime = asyncio.create_task(serve_windows(RuntimeServer))
+    Thread(target=wait_for_launcher, name="desktop-stop-pipe", daemon=True).start()
+    runtime = asyncio.create_task(serve_windows(RuntimeServer, ready=runtime_ready))
     web = None
     stop = asyncio.create_task(stopped.wait())
     try:
-        await wait_for_runtime(runtime)
+        await wait_for_runtime(runtime, runtime_ready)
         if stopped.is_set():
             return
         certificate = await asyncio.to_thread(ensure_certificate)

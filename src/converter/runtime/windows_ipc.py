@@ -1,6 +1,8 @@
 """Private worker sockets and authenticated loopback RPC for Windows."""
 
 import asyncio
+from contextlib import contextmanager
+import hashlib
 import hmac
 import os
 from pathlib import Path
@@ -83,6 +85,33 @@ def runtime_directory(*, create=False):
     if not stat.S_ISDIR(info.st_mode) or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
         raise ConfigError("unsafe_path", "Windows runtime requires a private local profile directory.", 503)
     return root
+
+
+@contextmanager
+def runtime_singleton(directory):
+    """Keep one native mutex handle per runtime directory for the life of the supervisor."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = kernel.CreateMutexExW
+    create.argtypes = (wintypes.LPVOID, wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD)
+    create.restype = wintypes.HANDLE
+    close = kernel.CloseHandle
+    close.argtypes, close.restype = (wintypes.HANDLE,), wintypes.BOOL
+
+    identity = hashlib.sha256(os.path.normcase(str(directory.resolve())).encode("utf-8")).hexdigest()
+    ctypes.set_last_error(0)
+    handle = create(None, "Global\\IPMediaTool.Runtime." + identity, 0, 0x00100000)  # SYNCHRONIZE
+    error = ctypes.get_last_error()
+    if not handle:
+        raise ctypes.WinError(error)
+    try:
+        if error == 183:  # ERROR_ALREADY_EXISTS
+            raise RuntimeError("The Windows runtime is already running for this account.")
+        yield
+    finally:
+        close(handle)
 
 
 def _token(value):

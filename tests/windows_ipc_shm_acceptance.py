@@ -53,6 +53,8 @@ async def check_ipc():
             "IP_MEDIA_TOOL_LOG_DIR": str(profile / "logs"),
         }
         with patch.dict(os.environ, variables):
+            # Simulate an unusable lock path from an earlier file-based runtime.
+            (profile / "IP Media Tool Runtime" / ".runtime.lock").mkdir(parents=True)
             server = asyncio.create_task(serve_windows(RuntimeServer))
             try:
                 endpoint = profile / "IP Media Tool Runtime" / "endpoint.json"
