@@ -16,6 +16,8 @@
 2. Після push гілки `windows-port` відкрий відповідний запуск **Build Windows installer**. Якщо потрібен ручний запуск, вибери **Build Windows TwoLAME plugin → Run workflow → windows-port**, варіант `desktop`.
 3. Завантаж готовий артефакт `IP-Media-Tool-Install-x64`. Усередині два файли, `Setup.exe` та `windows-runtime-x64.zip`. Публікуй або передавай користувачу ZIP комплекту цілком.
 
+Якщо збірка зупинилася на завантаженні архіву рантайму, Actions збереже `Setup.exe` в артефакті `IP-Media-Tool-Setup-only`. Для тесту поклади його поруч із наявним `tools/install/windows-runtime-x64.zip`. Щоб отримати повний комплект, опублікуй ZIP у релізі з кроку 1 і повтори запуск workflow.
+
 `Setup.exe` містить застосунок Windows і перевіряє компоненти з сусіднього архіву. Погоджені рантайми встановлюються в `%ProgramFiles%\IP Media Tool\runtime`. Для нової збірки застосунку з тим самим рантаймом GitHub Actions повторно використовує той самий release asset. [Inno Setup](https://jrsoftware.org/isinfo.php)
 
 ## Вміст архіву рантайму
