@@ -38,7 +38,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install-windows-runtim
 
 ## Запуск із Windows EXE
 
-Після push до `windows-port` workflow **Build Windows desktop package** збирає артефакт `ip-media-tool-windows-x64`. Завантаж ZIP з Actions і розпакуй всю папку на тестовій Windows із уже встановленим рантаймом. Закрий попередні ручні запуски runtime та вебсервісу й двічі клацни `IP Media Tool.exe`. Пакет містить нативний лаунчер, застосунок і Python-залежності. Для запуску вистачає встановленого Windows-рантайму.
+Після push до `windows-port` workflow **Build Windows desktop package** збирає артефакт `ip-media-tool-windows-x64`. Якщо автоматичний запуск не з’явився, відкрий в Actions існуючий **Build Windows TwoLAME plugin** і вибери **Run workflow → windows-port**. На цій гілці варіант `auto` запускає збірку EXE. Варіант `twolame` запускає збірку плагіна.
+
+Завантаж ZIP з Actions і розпакуй всю папку на тестовій Windows із уже встановленим рантаймом. Закрий попередні ручні запуски runtime та вебсервісу й двічі клацни `IP Media Tool.exe`. Пакет містить нативний лаунчер, застосунок і Python-залежності. Для запуску вистачає встановленого Windows-рантайму.
 
 Лаунчер відкриває браузер після готовності runtime і HTTPS. **Зупинити й вийти** або закриття вікна зупиняє обидва компоненти. Закриття вкладки браузера зберігає запущені тракти. Кнопка **Журнал** відкриває `%LOCALAPPDATA%\IP Media Tool Launcher\desktop.log`. Обліковий запис для входу береться з профілю того самого Windows-користувача. Для чистого профілю спочатку виконай [одноразове створення адміністратора](WINDOWS_PORT.uk.md#перший-вхід-через-https).
 

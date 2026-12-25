@@ -1,13 +1,28 @@
 name: Build Windows TwoLAME plugin
+run-name: ${{ github.ref_name == 'windows-port' && inputs.package != 'twolame' && 'Build Windows desktop package' || 'Build Windows TwoLAME plugin' }}
 
 on:
   workflow_dispatch:
+    inputs:
+      package:
+        description: 'Package to build. Auto builds the desktop package on windows-port.'
+        type: choice
+        options:
+          - auto
+          - desktop
+          - twolame
+        default: auto
 
 permissions:
   contents: read
 
 jobs:
+  desktop:
+    if: github.ref_name == 'windows-port' && inputs.package != 'twolame'
+    uses: ./.github/workflows/build-windows-desktop.yml
+
   build:
+    if: inputs.package == 'twolame' || (github.ref_name != 'windows-port' && inputs.package != 'desktop')
     runs-on: windows-2022
     timeout-minutes: 30
     steps:

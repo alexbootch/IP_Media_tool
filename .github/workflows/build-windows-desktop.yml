@@ -2,17 +2,9 @@ name: Build Windows desktop package
 
 on:
   workflow_dispatch:
+  workflow_call:
   push:
     branches: [windows-port]
-    paths:
-      - '.github/workflows/build-windows-desktop.yml'
-      - 'packaging/windows/desktop/**'
-      - 'src/**'
-      - 'frontend/**'
-      - 'plugins/**'
-      - 'schemas/**'
-      - 'tools/install/ensure-windows-tls.ps1'
-      - 'LICENSE'
 
 permissions:
   contents: read
