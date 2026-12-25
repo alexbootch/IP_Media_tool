@@ -73,6 +73,7 @@ async def run_session():
     """Keep the web service and runtime alive while the desktop window owns stdin."""
     import uvicorn
 
+    from converter.control.app import app
     from converter.control.windows_web import ensure_certificate, serve_managed
     from converter.runtime.service import RuntimeServer
     from converter.runtime.windows_service import serve_windows
@@ -89,6 +90,18 @@ async def run_session():
         with suppress(RuntimeError):
             loop.call_soon_threadsafe(stopped.set)
 
+    if os.environ.get("IP_MEDIA_TOOL_DESKTOP_UPDATES") == "1":
+        from converter.control.windows_update import WindowsUpdater
+
+        def handoff(bundle):
+            """Notify the owning desktop launcher over its private stdout pipe."""
+            print(f"IPMT_UPDATE_READY {bundle}", flush=True)
+
+        try:
+            app.state.windows_updater = WindowsUpdater(ROOT, runtime_directory(), handoff)
+        except (OSError, ValueError):
+            LOGGER.exception("Windows application update is unavailable")
+
     Thread(target=wait_for_launcher, name="desktop-stop-pipe", daemon=True).start()
     runtime = asyncio.create_task(serve_windows(RuntimeServer, ready=runtime_ready))
     web = None
@@ -99,7 +112,7 @@ async def run_session():
             return
         certificate = await asyncio.to_thread(ensure_certificate)
         config = uvicorn.Config(
-            "converter.control.app:app", host=str(HOST), port=PORT, workers=1, proxy_headers=False,
+            app, host=str(HOST), port=PORT, workers=1, proxy_headers=False,
             access_log=False, limit_concurrency=32, timeout_graceful_shutdown=5, ssl_certfile=str(certificate.path),
         )
         server = uvicorn.Server(config)

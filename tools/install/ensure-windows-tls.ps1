@@ -85,7 +85,7 @@ function Repair-LocalProfileAccess {
     $paths = [Collections.Generic.List[IO.FileSystemInfo]]::new()
     $pending = [Collections.Generic.Stack[IO.FileSystemInfo]]::new()
     $paths.Add($rootItem)
-    $managedNames = @('nodes', 'security', 'logs', 'hardware', 'https',
+    $managedNames = @('nodes', 'security', 'logs', 'hardware', 'https', 'updates',
         'endpoint.json', '.runtime.lock', 'gst-registry.bin')
     foreach ($item in Get-ChildItem -LiteralPath $profileRoot -Force) {
         if ($item.Name -in $managedNames) { $pending.Push($item) }

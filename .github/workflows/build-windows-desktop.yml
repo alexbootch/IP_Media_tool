@@ -50,6 +50,7 @@ jobs:
 
           Copy-Item -LiteralPath src,frontend,plugins,schemas,LICENSE -Destination $package -Recurse
           Copy-Item -LiteralPath tools/install/ensure-windows-tls.ps1 -Destination $tools
+          Set-Content -LiteralPath (Join-Path $package 'windows-build.txt') -Value $env:GITHUB_RUN_ID -Encoding Ascii
           $vendor = Join-Path $package 'vendor'
           $requirements = Join-Path $desktop 'requirements.txt'
           python -m pip install --only-binary=:all: --target $vendor -r $requirements
@@ -72,6 +73,26 @@ jobs:
               "/DOutputDirectory=$output", "/DInstallerScripts=$scripts", 'packaging\windows\desktop\setup.iss')
           & $compiler @options
           if ($LASTEXITCODE -ne 0) { throw "Compiling Setup.exe failed: $LASTEXITCODE" }
+
+      - name: Package the application update without the runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $desktop = Join-Path $env:RUNNER_TEMP 'ip-media-tool-windows-x64'
+          $bundle = Join-Path $env:RUNNER_TEMP 'ip-media-tool-update'
+          New-Item -ItemType Directory -Path $bundle -Force | Out-Null
+          $items = @('src', 'frontend', 'plugins', 'schemas', 'vendor', 'tools', 'LICENSE', 'windows-build.txt')
+          Copy-Item -LiteralPath ($items | ForEach-Object { Join-Path $desktop $_ }) -Destination $bundle -Recurse
+          $asset = Join-Path $env:RUNNER_TEMP "IP-Media-Tool-Windows-Update-$env:GITHUB_RUN_ID.zip"
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [IO.Compression.ZipFile]::CreateFromDirectory($bundle, $asset)
+
+      - name: Upload the application update
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: IP-Media-Tool-Windows-Update
+          path: ${{ runner.temp }}/IP-Media-Tool-Windows-Update-${{ github.run_id }}.zip
+          if-no-files-found: error
 
       - name: Add the runtime archive to the installation folder
         id: runtime_archive

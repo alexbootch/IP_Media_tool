@@ -141,24 +141,30 @@ def administrator(current=Depends(identity)):
 
 
 @app.get("/api/system/update")
-def system_update_status(actor=Depends(administrator)):
+def system_update_status(request: Request, actor=Depends(administrator)):
     """Show the status of the manually requested update to administrators."""
     if WINDOWS:
-        return {"state": "unavailable", "can_start": False, "revision": ROOT.name}
+        updater = getattr(request.app.state, "windows_updater", None)
+        return updater.status() if updater else {
+            "state": "unavailable", "can_start": False, "revision": ROOT.name, "platform": "windows",
+            "message": "Для вебоновлення відкрийте встановлений IP Media Tool з меню «Пуск» без підвищення прав.",
+        }
     return {**update_status(), "revision": ROOT.name}
 
 
 @app.post("/api/system/update", status_code=202)
-def start_system_update(actor=Depends(administrator)):
-    """Audit and queue the fixed main-channel update through systemd."""
-    if WINDOWS:
-        raise HTTPException(503, "Оновлення Windows встановлюється через Windows-інсталятор.")
-
+def start_system_update(request: Request, actor=Depends(administrator)):
+    """Audit and queue the update for the host platform."""
     def audit():
         """Record who requested the update before the web process can be stopped."""
         STORE.record("system.update.request", actor["username"], channel="main")
 
     try:
+        if WINDOWS:
+            updater = getattr(request.app.state, "windows_updater", None)
+            if updater is None:
+                raise UpdateError("Запустіть встановлений IP Media Tool з меню «Пуск» як звичайний користувач.")
+            return updater.start(audit)
         return {**request_update(audit), "revision": ROOT.name}
     except UpdateError as error:
         raise HTTPException(error.status, str(error)) from None

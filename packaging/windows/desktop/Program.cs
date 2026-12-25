@@ -2,7 +2,9 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Security.Principal;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -39,16 +41,25 @@ internal sealed class DesktopWindow : Form
     private readonly string logPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         @"IP Media Tool Launcher\desktop.log");
+    private readonly string updates = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        @"IP Media Tool Runtime\updates");
+    private static readonly Regex BundleName = new Regex(@"\A([1-9][0-9]{0,17})-[a-f0-9]{32}\z");
     private readonly object logLock = new object();
     private readonly Label status;
     private readonly Button open;
     private Process backend;
     private bool stopping;
     private bool allowClose;
+    private readonly bool updatesEnabled;
+    private string activeBundle;
+    private string trialBundle;
 
     /// <summary>Offer browser access, diagnostics and graceful stop in a native Windows window.</summary>
     public DesktopWindow()
     {
+        using (var identity = WindowsIdentity.GetCurrent())
+            updatesEnabled = !new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
         Text = "IP Media Tool";
         StartPosition = FormStartPosition.CenterScreen;
         ClientSize = new Size(560, 156);
@@ -83,21 +94,44 @@ internal sealed class DesktopWindow : Form
         {
             Directory.CreateDirectory(Path.GetDirectoryName(logPath));
             File.WriteAllText(logPath, "", Encoding.UTF8);
+            if (updatesEnabled && File.Exists(Path.Combine(updates, "current.txt")))
+            {
+                string bundle = File.ReadAllText(Path.Combine(updates, "current.txt")).Trim();
+                if (BundleBuild(bundle) > ReadBuild(root) && BundlePath(bundle) != null)
+                    activeBundle = bundle;
+            }
+        }
+        catch (IOException error) { AppendLog(error.Message); }
+        catch (UnauthorizedAccessException error) { AppendLog(error.Message); }
+        StartBackend(activeBundle);
+    }
+
+    /// <summary>Launch either the installed application or a validated per-user bundle.</summary>
+    private void StartBackend(string bundle)
+    {
+        try
+        {
+            string appRoot = bundle == null ? root : BundlePath(bundle);
+            if (appRoot == null)
+                throw new DirectoryNotFoundException("Папка оновлення недоступна.");
             if (!File.Exists(python))
                 throw new FileNotFoundException("Встанови Windows-рантайм IP Media Tool.");
-            if (!Directory.Exists(Path.Combine(root, "vendor")) || !Directory.Exists(Path.Combine(root, "src")))
+            if (!Directory.Exists(Path.Combine(appRoot, "vendor")) || !Directory.Exists(Path.Combine(appRoot, "src")))
                 throw new DirectoryNotFoundException("Розпакуй весь Windows-пакет IP Media Tool в одну папку.");
             var start = new ProcessStartInfo(python, "-B -u -m converter.control.windows_desktop") {
-                WorkingDirectory = root, CreateNoWindow = true, UseShellExecute = false,
+                WorkingDirectory = appRoot, CreateNoWindow = true, UseShellExecute = false,
                 RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
                 StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
             };
-            start.EnvironmentVariables["PYTHONPATH"] = Path.Combine(root, "src") + ";" + Path.Combine(root, "vendor");
+            start.EnvironmentVariables["PYTHONPATH"] = Path.Combine(appRoot, "src") + ";" + Path.Combine(appRoot, "vendor");
+            start.EnvironmentVariables.Remove("IP_MEDIA_TOOL_DESKTOP_UPDATES");
+            if (updatesEnabled)
+                start.EnvironmentVariables["IP_MEDIA_TOOL_DESKTOP_UPDATES"] = "1";
             start.EnvironmentVariables["PYTHONNOUSERSITE"] = "1";
             start.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
             var process = new Process { StartInfo = start, EnableRaisingEvents = true };
             process.OutputDataReceived += ReadOutput;
-            process.ErrorDataReceived += ReadOutput;
+            process.ErrorDataReceived += ReadError;
             process.Exited += BackendExited;
             try
             {
@@ -112,11 +146,15 @@ internal sealed class DesktopWindow : Form
             backend = process;
             backend.BeginOutputReadLine();
             backend.BeginErrorReadLine();
+            if (trialBundle != null)
+                WatchTrial(process, trialBundle);
         }
         catch (Exception error)
         {
             AppendLog(error.Message);
             status.Text = "Запуск не вдався. " + error.Message;
+            if (trialBundle != null)
+                RestorePreviousRelease();
         }
     }
 
@@ -125,6 +163,14 @@ internal sealed class DesktopWindow : Form
     {
         if (args.Data == null)
             return;
+        var process = (Process)sender;
+        const string updateRequest = "IPMT_UPDATE_READY ";
+        if (args.Data.StartsWith(updateRequest, StringComparison.Ordinal))
+        {
+            string bundle = args.Data.Substring(updateRequest.Length);
+            OnUi(() => StartUpdate(process, bundle));
+            return;
+        }
         const string adminRequest = "IPMT_ADMIN_REQUIRED ";
         if (args.Data.StartsWith(adminRequest, StringComparison.Ordinal))
         {
@@ -137,7 +183,155 @@ internal sealed class DesktopWindow : Form
             AppendLog(args.Data);
             return;
         }
-        OnUi(ShowReady);
+        OnUi(() => ShowReady(process));
+    }
+
+    /// <summary>Log child stderr without interpreting it as launcher control messages.</summary>
+    private void ReadError(object sender, DataReceivedEventArgs args)
+    {
+        if (args.Data != null)
+            AppendLog(args.Data);
+    }
+
+    /// <summary>Read the numeric release marker produced by the Windows workflow.</summary>
+    private static long ReadBuild(string directory)
+    {
+        string filename = Path.Combine(directory, "windows-build.txt");
+        long build;
+        return File.Exists(filename) && Int64.TryParse(File.ReadAllText(filename).Trim(), out build) ? build : 0;
+    }
+
+    /// <summary>Accept only release directory names generated by the Windows updater.</summary>
+    private static long BundleBuild(string bundle)
+    {
+        if (bundle == null)
+            return 0;
+        var match = BundleName.Match(bundle);
+        return match.Success ? Int64.Parse(match.Groups[1].Value) : 0;
+    }
+
+    /// <summary>Resolve a per-user release while rejecting junctions and mismatched build markers.</summary>
+    private string BundlePath(string bundle)
+    {
+        long build = BundleBuild(bundle);
+        if (!updatesEnabled || build == 0)
+            return null;
+        string releases = Path.Combine(updates, "releases");
+        string directory = Path.Combine(releases, bundle);
+        foreach (string path in new[] { Path.GetDirectoryName(updates), updates, releases, directory })
+        {
+            if (!Directory.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                return null;
+        }
+        return ReadBuild(directory) == build ? directory : null;
+    }
+
+    /// <summary>Stop active workers before trying a newer verified application bundle.</summary>
+    private async void StartUpdate(Process process, string bundle)
+    {
+        if (!updatesEnabled || stopping || trialBundle != null || process != backend || process.HasExited)
+            return;
+        try
+        {
+            if (BundleBuild(bundle) <= Math.Max(ReadBuild(root), BundleBuild(activeBundle)) || BundlePath(bundle) == null)
+                return;
+            stopping = true;
+            open.Enabled = false;
+            status.Text = "Зупинка нод для оновлення…";
+            await StopOwnedBackend(process);
+            backend = null;
+            if (process.ExitCode != 0)
+            {
+                process.Dispose();
+                trialBundle = bundle;
+                RestorePreviousRelease();
+                return;
+            }
+            process.Dispose();
+            trialBundle = bundle;
+            stopping = false;
+            status.Text = "Запуск нової версії…";
+            StartBackend(bundle);
+        }
+        catch (Exception error)
+        {
+            AppendLog(error.Message);
+            stopping = false;
+            status.Text = "Не вдалося перезапустити застосунок. Подробиці в журналі.";
+        }
+    }
+
+    /// <summary>Persist the selected bundle only after it has started the web and worker services.</summary>
+    private void SaveActiveRelease(string bundle)
+    {
+        string path = Path.Combine(updates, "current.txt");
+        string temporary = Path.Combine(updates, Guid.NewGuid().ToString("N") + ".tmp");
+        try
+        {
+            File.WriteAllText(temporary, bundle, Encoding.ASCII);
+            if (File.Exists(path))
+                File.Replace(temporary, path, null);
+            else
+                File.Move(temporary, path);
+        }
+        finally { File.Delete(temporary); }
+    }
+
+    /// <summary>Keep the active release and its predecessor in the per-user update cache.</summary>
+    private void PruneReleases(string previous)
+    {
+        try
+        {
+            foreach (string path in Directory.EnumerateDirectories(Path.Combine(updates, "releases")))
+            {
+                string bundle = Path.GetFileName(path);
+                if (bundle != activeBundle && bundle != previous && BundlePath(bundle) != null)
+                    Directory.Delete(path, true);
+            }
+        }
+        catch (IOException error) { AppendLog(error.Message); }
+        catch (UnauthorizedAccessException error) { AppendLog(error.Message); }
+    }
+
+    /// <summary>Restart the previously selected build after an update startup failure.</summary>
+    private void RestorePreviousRelease()
+    {
+        string failed = trialBundle;
+        trialBundle = null;
+        stopping = false;
+        try { File.WriteAllText(Path.Combine(updates, "failed.txt"), BundleBuild(failed).ToString(), Encoding.ASCII); }
+        catch (IOException error) { AppendLog(error.Message); }
+        catch (UnauthorizedAccessException error) { AppendLog(error.Message); }
+        status.Text = "Відновлення попередньої версії…";
+        StartBackend(activeBundle);
+    }
+
+    /// <summary>Roll back if the candidate hangs before signalling readiness.</summary>
+    private async void WatchTrial(Process process, string bundle)
+    {
+        await Task.Delay(TimeSpan.FromSeconds(75));
+        if (trialBundle == bundle && backend == process && !stopping)
+            RejectTrial(process);
+    }
+
+    /// <summary>Stop an unusable candidate and restart the last working build.</summary>
+    private async void RejectTrial(Process process)
+    {
+        stopping = true;
+        open.Enabled = false;
+        try
+        {
+            await StopOwnedBackend(process);
+            backend = null;
+            process.Dispose();
+            RestorePreviousRelease();
+        }
+        catch (Exception error)
+        {
+            AppendLog(error.Message);
+            stopping = false;
+            status.Text = "Не вдалося відновити попередню версію. Подробиці в журналі.";
+        }
     }
 
     /// <summary>Collect the initial credentials locally and send them only through the backend pipe.</summary>
@@ -168,26 +362,52 @@ internal sealed class DesktopWindow : Form
     }
 
     /// <summary>Enable browser access if the ready process is still owned by this window.</summary>
-    private void ShowReady()
+    private void ShowReady(Process process)
     {
-        if (stopping || backend == null || backend.HasExited)
+        if (stopping || process != backend || process.HasExited)
             return;
+        bool updated = trialBundle != null;
+        if (updated)
+        {
+            string previous = activeBundle;
+            try
+            {
+                SaveActiveRelease(trialBundle);
+                activeBundle = trialBundle;
+                trialBundle = null;
+            }
+            catch (Exception error)
+            {
+                AppendLog(error.Message);
+                RejectTrial(process);
+                return;
+            }
+            PruneReleases(previous);
+        }
         status.Text = "Працює  ·  " + WebUrl;
         open.Enabled = true;
-        OpenWeb(this, EventArgs.Empty);
+        if (!updated)
+            OpenWeb(this, EventArgs.Empty);
     }
 
     /// <summary>Report an unexpected backend exit while keeping the log accessible.</summary>
     private void BackendExited(object sender, EventArgs args)
     {
-        OnUi(ShowExited);
+        OnUi(() => ShowExited((Process)sender));
     }
 
     /// <summary>Disable browser actions after the owned process exits.</summary>
-    private void ShowExited()
+    private void ShowExited(Process process)
     {
-        if (stopping)
+        if (stopping || process != backend)
             return;
+        backend = null;
+        process.Dispose();
+        if (trialBundle != null)
+        {
+            RestorePreviousRelease();
+            return;
+        }
         open.Enabled = false;
         status.Text = "Застосунок завершився. Подробиці в журналі.";
     }
@@ -242,18 +462,9 @@ internal sealed class DesktopWindow : Form
         stopping = true;
         open.Enabled = false;
         status.Text = "Зупинка вебсервісу та воркерів…";
-        try { backend.StandardInput.Close(); }
-        catch (IOException) { }
-        catch (InvalidOperationException) { }
         try
         {
-            if (!await Task.Run(() => backend.WaitForExit(30000)))
-            {
-                AppendLog("Graceful shutdown timed out. Stopping the owned backend process.");
-                if (!backend.HasExited)
-                    backend.Kill();
-                await Task.Run(() => backend.WaitForExit(3000));
-            }
+            await StopOwnedBackend(backend);
         }
         catch (InvalidOperationException) { /* The process exited while it was being stopped. */ }
         catch (Exception error)
@@ -267,6 +478,21 @@ internal sealed class DesktopWindow : Form
             allowClose = true;
             Close();
         }
+    }
+
+    /// <summary>Request the backend shutdown and bound the wait for the process exit.</summary>
+    private async Task StopOwnedBackend(Process process)
+    {
+        try { process.StandardInput.Close(); }
+        catch (IOException) { }
+        catch (InvalidOperationException) { }
+        if (await Task.Run(() => process.WaitForExit(30000)))
+            return;
+        AppendLog("Graceful shutdown timed out. Stopping the owned backend process.");
+        if (!process.HasExited)
+            process.Kill();
+        if (!await Task.Run(() => process.WaitForExit(3000)))
+            throw new TimeoutException("Воркер не завершився.");
     }
 }
 

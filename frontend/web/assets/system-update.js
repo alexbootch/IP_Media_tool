@@ -8,6 +8,9 @@ const messages = {
   succeeded: "Оновлення завершено. Встановлено актуальну версію.",
   failed: "Оновлення не завершилося. Перевірте /opt/ip-media-tool/logs/update.log на сервері.",
   unavailable: "Служба оновлення недоступна.",
+  checking: "Перевіряємо доступні збірки на GitHub…",
+  available: "Доступна нова збірка.",
+  current: "Новішої сумісної збірки поки немає.",
 };
 
 /** Bind the administrator's update action and keep the dialog current across the restart. */
@@ -18,6 +21,7 @@ export function initializeSystemUpdate({ request, role }) {
   const submit = document.getElementById("system-update-start");
   const status = document.getElementById("system-update-status");
   const error = document.getElementById("system-update-error");
+  const description = document.getElementById("system-update-description");
   let pageRevision;
   let reload = false;
   let watching = false;
@@ -28,9 +32,16 @@ export function initializeSystemUpdate({ request, role }) {
   /** Render the reported result and allow a reload when a newer release is serving. */
   function render(result) {
     pageRevision ??= result.revision;
-    reload = result.state === "succeeded" && result.revision !== pageRevision;
-    watching = result.state === "queued" || result.state === "running";
-    status.textContent = messages[result.state];
+    const windows = result.platform === "windows";
+    reload = result.revision !== pageRevision && (windows || result.state === "succeeded");
+    watching = !reload && ["queued", "running", "checking"].includes(result.state);
+    if (windows) {
+      description.textContent = "Оновлення перезапустить застосунок і зупинить активні ноди. Після перезапуску ноди потрібно запустити вручну.";
+    }
+    status.textContent = reload ? messages.succeeded : result.message || messages[result.state];
+    if (windows && !reload && result.state === "available" && result.target_revision) {
+      status.textContent = `Доступна збірка ${result.target_revision}. Встановлена збірка ${result.revision}.`;
+    }
     submit.disabled = posting || (!reload && !result.can_start);
     submit.textContent = reload ? "Перезавантажити сторінку" : "Запустити оновлення";
   }
