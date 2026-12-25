@@ -1,4 +1,4 @@
-name: Build Windows desktop package
+name: Build Windows installer
 
 on:
   workflow_dispatch:
@@ -12,7 +12,7 @@ permissions:
 jobs:
   package:
     runs-on: windows-2022
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - name: Check out Windows sources
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -37,7 +37,8 @@ jobs:
           $desktop = Join-Path $env:GITHUB_WORKSPACE 'packaging\windows\desktop'
           $source = Get-Item -LiteralPath (Join-Path $desktop 'Program.cs')
           $options = @('/nologo', '/optimize+', '/target:winexe', '/platform:x64', '/codepage:65001',
-              '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', "/out:$launcher",
+              '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll',
+              '/reference:System.Web.Extensions.dll', "/out:$launcher",
               $source.Name)
           Push-Location -LiteralPath $source.DirectoryName
           try {
@@ -54,9 +55,39 @@ jobs:
           python -m pip install --only-binary=:all: --target $vendor -r $requirements
           if ($LASTEXITCODE -ne 0) { throw "Bundling Python dependencies failed: $LASTEXITCODE" }
 
-      - name: Upload the test package
+      - name: Compile Setup.exe
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path -LiteralPath $compiler)) {
+              choco install innosetup --version=6.4.3 -y --no-progress
+              if ($LASTEXITCODE -ne 0) { throw "Installing Inno Setup failed: $LASTEXITCODE" }
+          }
+          $desktop = Join-Path $env:RUNNER_TEMP 'ip-media-tool-windows-x64'
+          $output = Join-Path $env:RUNNER_TEMP 'ip-media-tool-install'
+          $scripts = Join-Path $env:GITHUB_WORKSPACE 'tools\install'
+          New-Item -ItemType Directory -Path $output -Force | Out-Null
+          $options = @('/Qp', "/DBuildVersion=0.1.$env:GITHUB_RUN_NUMBER", "/DDesktopPackage=$desktop",
+              "/DOutputDirectory=$output", "/DInstallerScripts=$scripts", 'packaging\windows\desktop\setup.iss')
+          & $compiler @options
+          if ($LASTEXITCODE -ne 0) { throw "Compiling Setup.exe failed: $LASTEXITCODE" }
+
+      - name: Add the runtime archive to the installation folder
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $runtimeRelease = 'windows-runtime-1.28.10'
+          $output = Join-Path $env:RUNNER_TEMP 'ip-media-tool-install'
+          gh release download $runtimeRelease --repo $env:GITHUB_REPOSITORY --pattern 'windows-runtime-x64.zip' --dir $output
+          if ($LASTEXITCODE -ne 0) { throw "Attach windows-runtime-x64.zip to the release $runtimeRelease." }
+
+      - name: Upload the installation folder
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: ip-media-tool-windows-x64
-          path: ${{ runner.temp }}/ip-media-tool-windows-x64/
+          name: IP-Media-Tool-Install-x64
+          path: ${{ runner.temp }}/ip-media-tool-install/
+          compression-level: 0
           if-no-files-found: error

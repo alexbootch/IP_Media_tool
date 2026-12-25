@@ -4,13 +4,7 @@
 
 Windows-runtime працює від імені користувача. Стан IPC лежить у `%LOCALAPPDATA%\IP Media Tool Runtime`. Каталоги постійного стану успадковують права профілю Windows. Іменований об’єкт Windows обмежує запуск одним runtime на каталог профілю. Runtime записує локальну адресу та ключ сесії в цей каталог. RPC використовує випадковий порт на `127.0.0.1`, двосторонню перевірку HMAC і наявне фреймування JSON. [Windows CreateMutexExW](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createmutexexw)
 
-Windows-інсталятор відновлює права на наявний профіль перед підготовкою HTTPS. Для тестового EXE з ZIP, якщо після запуску старої версії з підвищеними правами з’являється `Access is denied`, повністю закрий IP Media Tool. У папці тестового пакета виконай один раз у PowerShell від адміністратора під **тим самим Windows-акаунтом**:
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\install\ensure-windows-tls.ps1 -RepairProfileAccess
-```
-
-Скрипт повертає цьому акаунту доступ до каталогу IP Media Tool та його постійного стану. Файли з акаунтами, конфігураціями нод, сертифікатом і журналами зберігаються. Після повідомлення `profile access restored` запусти EXE звичайним подвійним кліком. [Права каталогів Python під UAC](https://github.com/python/cpython/issues/157876)
+Якщо після старого запуску з підвищеними правами з’являється `Access is denied`, закрий IP Media Tool і знову відкрий `Setup.exe`. Для відновлення наявного профілю підтвердь підвищення прав під тим самим Windows-акаунтом. [Встановлення IP Media Tool](WINDOWS_RUNTIME_INSTALL.uk.md)
 
 Воркери отримують окремий сокет через `socket.share(pid)`. Запис Winsock передається лише цільовому процесу через успадкований stdin. Після встановлення з’єднання діють чинні bootstrap-схема, команди та статуси. Закриття з’єднання повідомляє воркеру про зникнення runtime. [Python `socket.share`](https://docs.python.org/3.13/library/socket.html#socket.socket.share)
 
@@ -34,6 +28,8 @@ $env:PYTHONPATH = Join-Path (Get-Location).Path 'src'
 
 ### Перший вхід через HTTPS
 
+У встановленій версії відкрий **IP Media Tool** у меню «Пуск». На чистому профілі лаунчер запропонує створити адміністратора й відкриє HTTPS у браузері.
+
 Для роботи з робочої копії гілки один раз виконай `& $python -m converter.control.admin bootstrap` під Windows-акаунтом, який запускатиме програму. Потім у двох PowerShell під тим самим акаунтом запусти з кореня гілки `& $python -m converter.runtime.service` та `& $python -m converter.control.windows_web`. Лаунчер відкриває HTTPS на IPv4-порту `8080` й виводить актуальні LAN-посилання та відбиток SHA-256. Для локальної перевірки доступна адреса `https://127.0.0.1:8080`.
 
 Інсталятор і лаунчер використовують спільний генератор. Він працює через Windows Certificate Provider, включає поточні IPv4-адреси в SAN і зберігає PEM у захищеній папці `%LOCALAPPDATA%\IP Media Tool Runtime\https`. Ключ і сертифікат зберігаються в одному файлі `server.pem`. Домен, AD і доступ до центру сертифікації не потрібні. [New-SelfSignedCertificate](https://learn.microsoft.com/en-us/powershell/module/pki/new-selfsignedcertificate)
@@ -44,4 +40,4 @@ $env:PYTHONPATH = Join-Path (Get-Location).Path 'src'
 
 Для приймання перевір вхід з іншої машини, повторний запуск із тим самим відбитком і зміну адреси через DHCP з доступом за новим посиланням. Якщо мережевий доступ заблоковано, Windows Firewall має дозволяти TCP `8080` із потрібної підмережі.
 
-Вхід через HTTPS з іншої машини в LAN пройшов. Для звичайного запуску використовуй [Windows EXE](WINDOWS_RUNTIME_INSTALL.uk.md#запуск-із-windows-exe). Окремо потрібно прийняти перепідключення після зміни IPv4, запуск і зупинку з EXE, прев’ю та WebRTC-сигналізацію, очікування GStreamer bus, сканування можливостей обладнання й завершення дерева дочірніх процесів. Windows поки читає відеокадр із SHM з копією.
+Вхід через HTTPS з іншої машини в LAN пройшов. Окремо потрібно прийняти перепідключення після зміни IPv4, запуск і зупинку з EXE, прев’ю та WebRTC-сигналізацію, очікування GStreamer bus, сканування можливостей обладнання й завершення дерева дочірніх процесів. Windows поки читає відеокадр із SHM з копією.

@@ -1,8 +1,10 @@
 """Backend session owned by the Windows desktop launcher."""
 
 import asyncio
+from base64 import b64decode
 from contextlib import suppress
 from ipaddress import IPv4Address
+import json
 import logging
 import os
 from pathlib import Path
@@ -128,6 +130,28 @@ async def run_session():
         await asyncio.gather(runtime, stop, return_exceptions=True)
 
 
+def prepare_admin():
+    """Create the first administrator through the desktop launcher's private pipes."""
+    from converter.control.paths import identity_store, prepare_control_directory
+    from converter.security.store import AccessError
+
+    prepare_control_directory()
+    store = identity_store("admin.jsonl")
+    store.initialize()
+    message = ""
+    while not store.ready():
+        print("IPMT_ADMIN_REQUIRED " + message, flush=True)
+        line = sys.stdin.readline()
+        if not line:
+            return False
+        username, password = json.loads(b64decode(line))
+        try:
+            store.bootstrap(username, username, password)
+        except AccessError as error:
+            message = " ".join(str(error).splitlines())
+    return True
+
+
 def main():
     """Launch the owned backend session and report startup failures to the desktop log."""
     if os.name != "nt":
@@ -135,11 +159,12 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     try:
         configure_media()
-        asyncio.run(run_session())
+        if prepare_admin():
+            asyncio.run(run_session())
     except PermissionError as error:
         raise SystemExit(
             f"Windows refused access to the IP Media Tool profile. Close any running instance "
-            f"and run the Windows profile access repair once. Details: {error}"
+            f"and run Setup.exe again. Details: {error}"
         ) from None
 
 

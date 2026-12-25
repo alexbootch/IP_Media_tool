@@ -1,20 +1,12 @@
-# Install the Windows x64 runtime from a local ZIP and the application from GitHub.
+# Install the Windows x64 runtime and prepare the profile for Setup.exe.
 [CmdletBinding()]
-param(
-    [string]$Archive,
-    [ValidatePattern('\Awindows-v[0-9]+\.[0-9]+\.[0-9]+(?:[.-][A-Za-z0-9]+)*\z')]
-    [string]$WindowsReleaseTag,
-    [switch]$RuntimeOnly
-)
+param([string]$Archive)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $scriptDirectory = Split-Path -Parent $MyInvocation.MyCommand.Path
 if (-not $Archive) {
     $Archive = Join-Path $scriptDirectory 'windows-runtime-x64.zip'
-}
-if ($RuntimeOnly -and $WindowsReleaseTag) {
-    throw 'Choose either -RuntimeOnly or -WindowsReleaseTag.'
 }
 
 function Invoke-Installer {
@@ -49,79 +41,12 @@ function Expand-RuntimeFiles {
     }
 }
 
-function Get-WindowsRelease {
-    <# Resolve a published Windows application release and its verified MSI metadata. #>
-    param([string]$Repository, [string]$Tag, [string]$AssetName)
-
-    $baseUrl = "https://api.github.com/repos/$Repository/releases"
-    $headers = @{
-        Accept = 'application/vnd.github+json'
-        'X-GitHub-Api-Version' = '2022-11-28'
-    }
-    if ($Tag) {
-        $release = Invoke-RestMethod -Uri "$baseUrl/tags/$Tag" -Headers $headers -TimeoutSec 30
-    } else {
-        $windowsReleases = for ($page = 1; ; $page++) {
-            $batch = Invoke-RestMethod -Uri "${baseUrl}?per_page=100&page=$page" -Headers $headers -TimeoutSec 30
-            foreach ($item in $batch) {
-                if (-not $item.draft -and $item.published_at -and
-                    $item.tag_name -cmatch '\Awindows-v[0-9]+\.[0-9]+\.[0-9]+(?:[.-][A-Za-z0-9]+)*\z') {
-                    $item
-                }
-            }
-            if ($null -eq $batch -or @($batch).Count -lt 100) { break }
-        }
-        $release = $windowsReleases | Sort-Object published_at -Descending | Select-Object -First 1
-    }
-    if ($null -eq $release -or $release.draft -or -not $release.published_at) {
-        throw "No published Windows application release found in $Repository. Publish windows-vX.Y.Z with $AssetName, or use -RuntimeOnly."
-    }
-    $assets = @($release.assets | Where-Object { $_.name -ceq $AssetName -and $_.state -eq 'uploaded' })
-    if ($assets.Count -ne 1) {
-        throw "Windows release $($release.tag_name) must contain one uploaded $AssetName."
-    }
-    $asset = $assets[0]
-    $digest = [regex]::Match([string]$asset.digest, '\Asha256:([a-fA-F0-9]{64})\z')
-    if (-not $digest.Success -or $asset.size -le 0) {
-        throw "GitHub did not provide a valid SHA-256 digest and size for $AssetName."
-    }
-    [pscustomobject]@{
-        Tag = $release.tag_name
-        Sha256 = $digest.Groups[1].Value
-        Size = $asset.size
-    }
-}
-
-function Install-WindowsApplication {
-    <# Download and verify the Windows MSI, then let Windows Installer install it. #>
-    param([string]$Tag, [string]$DownloadDirectory, [string]$PythonExe, [string]$GstRoot)
-
-    $repository = 'alexbootch/IP_Media_tool'
-    $assetName = 'ip-media-tool-windows-x64.msi'
-    $release = Get-WindowsRelease $repository $Tag $assetName
-    $package = Join-Path $DownloadDirectory $assetName
-    $log = Join-Path $logRoot 'windows-application-install.log'
-    Write-Host "Downloading IP Media Tool for Windows ($($release.Tag))..."
-    $downloadUrl = "https://github.com/$repository/releases/download/$($release.Tag)/$assetName"
-    Invoke-WebRequest -Uri $downloadUrl -UseBasicParsing -OutFile $package -TimeoutSec 600
-    if ((Get-Item -LiteralPath $package).Length -ne $release.Size -or
-        (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash -ne $release.Sha256) {
-        throw "Downloaded $assetName does not match the size and SHA-256 reported by GitHub."
-    }
-    Write-Host "Installing IP Media Tool for Windows ($($release.Tag)). Log: $log"
-    Invoke-Installer (Join-Path $env:SystemRoot 'System32\msiexec.exe') @(
-        '/i', "`"$package`"", '/qn', '/norestart', '/L*v', "`"$log`"",
-        "IPMEDIATOOL_PYTHON=`"$PythonExe`"", "IPMEDIATOOL_GSTREAMER=`"$GstRoot`""
-    )
-    Write-Host "IP Media Tool for Windows installed ($($release.Tag))."
-}
-
 if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64' -or -not [Environment]::Is64BitProcess) {
     throw 'Use 64-bit PowerShell on Windows x64.'
 }
 $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    throw 'Run this script in an elevated PowerShell on the Windows test machine.'
+    throw 'Open Setup.exe and confirm the Windows elevation prompt.'
 }
 
 $pythonVersion = '3.13.17'
@@ -273,9 +198,6 @@ try {
     Write-Host "IP Media Tool HTTPS certificate SHA-256: $($tls.fingerprint)"
     foreach ($address in $tls.addresses) {
         Write-Host "LAN web address: https://$($address):8080"
-    }
-    if (-not $RuntimeOnly) {
-        Install-WindowsApplication $WindowsReleaseTag $stage.FullName $pythonExe $installedGstRoot
     }
 } finally {
     $target = Get-Item -LiteralPath $stage.FullName

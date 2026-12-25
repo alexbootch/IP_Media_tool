@@ -6,6 +6,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using System.Web.Script.Serialization;
 
 internal static class Program
 {
@@ -124,12 +125,46 @@ internal sealed class DesktopWindow : Form
     {
         if (args.Data == null)
             return;
+        const string adminRequest = "IPMT_ADMIN_REQUIRED ";
+        if (args.Data.StartsWith(adminRequest, StringComparison.Ordinal))
+        {
+            string message = args.Data.Substring(adminRequest.Length);
+            OnUi(() => ConfigureAdmin(message));
+            return;
+        }
         if (args.Data != "IPMT_DESKTOP_READY")
         {
             AppendLog(args.Data);
             return;
         }
         OnUi(ShowReady);
+    }
+
+    /// <summary>Collect the initial credentials locally and send them only through the backend pipe.</summary>
+    private void ConfigureAdmin(string message)
+    {
+        if (stopping || backend == null || backend.HasExited)
+            return;
+        using (var dialog = new AdminSetupDialog(message))
+        {
+            if (dialog.ShowDialog(this) != DialogResult.OK)
+            {
+                Close();
+                return;
+            }
+            try
+            {
+                var credentials = new[] { dialog.Username, dialog.Password };
+                var serialized = new JavaScriptSerializer().Serialize(credentials);
+                backend.StandardInput.WriteLine(Convert.ToBase64String(Encoding.UTF8.GetBytes(serialized)));
+                backend.StandardInput.Flush();
+            }
+            catch (IOException error)
+            {
+                AppendLog(error.Message);
+                status.Text = "Не вдалося передати налаштування. Подробиці в журналі.";
+            }
+        }
     }
 
     /// <summary>Enable browser access if the ready process is still owned by this window.</summary>
@@ -232,5 +267,57 @@ internal sealed class DesktopWindow : Form
             allowClose = true;
             Close();
         }
+    }
+}
+
+internal sealed class AdminSetupDialog : Form
+{
+    private readonly TextBox username = new TextBox { Width = 320, MaxLength = 64 };
+    private readonly TextBox password = new TextBox { Width = 320, MaxLength = 128, UseSystemPasswordChar = true };
+    private readonly TextBox confirm = new TextBox { Width = 320, MaxLength = 128, UseSystemPasswordChar = true };
+    private readonly Label feedback = new Label { AutoSize = true, MaximumSize = new Size(320, 0) };
+
+    public string Username { get { return username.Text.Trim(); } }
+    public string Password { get { return password.Text; } }
+
+    /// <summary>Show first-run account setup with masked password fields.</summary>
+    public AdminSetupDialog(string message)
+    {
+        Text = "Створення адміністратора IP Media Tool";
+        StartPosition = FormStartPosition.CenterParent;
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = false;
+        MinimizeBox = false;
+        AutoSize = true;
+        AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        Font = SystemFonts.MessageBoxFont;
+        var save = new Button { Text = "Створити", AutoSize = true };
+        var cancel = new Button { Text = "Скасувати", AutoSize = true, DialogResult = DialogResult.Cancel };
+        save.Click += Save;
+        AcceptButton = save;
+        CancelButton = cancel;
+        feedback.Text = message;
+        var actions = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
+        actions.Controls.AddRange(new Control[] { save, cancel });
+        var fields = new FlowLayoutPanel {
+            AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(16)
+        };
+        fields.Controls.AddRange(new Control[] {
+            new Label { Text = "Логін", AutoSize = true }, username,
+            new Label { Text = "Пароль (12–128 символів)", AutoSize = true }, password,
+            new Label { Text = "Повторіть пароль", AutoSize = true }, confirm, feedback, actions
+        });
+        Controls.Add(fields);
+    }
+
+    /// <summary>Require matching passwords before sending credentials to the backend.</summary>
+    private void Save(object sender, EventArgs args)
+    {
+        if (Username.Length == 0 || Password.Length < 12 || Password != confirm.Text)
+        {
+            feedback.Text = "Вкажіть логін і двічі введіть однаковий пароль від 12 символів.";
+            return;
+        }
+        DialogResult = DialogResult.OK;
     }
 }

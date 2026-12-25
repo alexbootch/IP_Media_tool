@@ -1,11 +1,11 @@
 name: Build Windows TwoLAME plugin
-run-name: ${{ github.ref_name == 'windows-port' && inputs.package != 'twolame' && 'Build Windows desktop package' || 'Build Windows TwoLAME plugin' }}
+run-name: ${{ github.ref_name == 'windows-port' && inputs.package != 'twolame' && 'Build Windows installer' || 'Build Windows TwoLAME plugin' }}
 
 on:
   workflow_dispatch:
     inputs:
       package:
-        description: 'Package to build. Auto builds the desktop package on windows-port.'
+        description: 'Package to build. Auto builds Setup.exe on windows-port.'
         type: choice
         options:
           - auto
