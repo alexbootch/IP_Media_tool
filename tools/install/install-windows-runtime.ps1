@@ -70,67 +70,88 @@ $publishers = [ordered]@{
     $redistInstaller = 'Microsoft Corporation'
     $ndiInstaller = 'NDI|Vizrt|NewTek'
 }
-$archiveFile = Get-Item -LiteralPath $Archive
 $verifyScript = Get-Item -LiteralPath (Join-Path $scriptDirectory 'verify-windows-runtime.py')
 $tlsScript = Get-Item -LiteralPath (Join-Path $scriptDirectory 'ensure-windows-tls.ps1')
 $runtimeRoot = Join-Path $env:ProgramFiles 'IP Media Tool\runtime'
 $pythonRoot = Join-Path $runtimeRoot "python-$pythonVersion"
+$pythonExe = Join-Path $pythonRoot 'python.exe'
 $installedGstRoot = Join-Path $runtimeRoot "windows-$gstVersion"
 $logRoot = Join-Path $env:ProgramData 'IP Media Tool\logs'
+$installPython = -not (Test-Path -LiteralPath $pythonExe -PathType Leaf)
+$installGst = -not (Test-Path -LiteralPath $installedGstRoot -PathType Container)
+$ndiDirectory = [Environment]::GetEnvironmentVariable('NDI_RUNTIME_DIR_V6', 'Machine')
+$installNdi = -not $ndiDirectory -or -not (Test-Path -LiteralPath (
+    Join-Path ([Environment]::ExpandEnvironmentVariables($ndiDirectory)) 'Processing.NDI.Lib.x64.dll'
+) -PathType Leaf)
+$installedRedistVersion = [version]'0.0'
+$minimumRedistVersion = [version]'14.52.37025.0'
+$runtimeKey = 'HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64'
+$versionValue = Get-ItemPropertyValue -LiteralPath $runtimeKey -Name Version -ErrorAction SilentlyContinue
+$installRedist = -not ([version]::TryParse(
+    ([string]$versionValue).TrimStart([char[]]'vV'), [ref]$installedRedistVersion
+) -and $installedRedistVersion -ge $minimumRedistVersion)
+$missingComponents = @(
+    if ($installPython) { $pythonInstaller }
+    if ($installGst) { $gstInstaller; $gstPythonWheel; $nvrtcArchive; $twolameArchive }
+    if ($installNdi) { $ndiInstaller }
+    if ($installRedist) { $redistInstaller }
+)
+if ($missingComponents.Count -gt 0 -and -not (Test-Path -LiteralPath $Archive -PathType Leaf)) {
+    Write-Host "Missing Windows runtime components: $($missingComponents -join ', ')"
+    exit 20
+}
 New-Item -ItemType Directory -Path $runtimeRoot, $logRoot -Force | Out-Null
 $stage = New-Item -ItemType Directory -Path (Join-Path $runtimeRoot ('.staging-' + [guid]::NewGuid().ToString('N')))
 
 try {
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $zip = [IO.Compression.ZipFile]::OpenRead($archiveFile.FullName)
     $installers = @{}
-    try {
-        foreach ($name in (@($required.Keys) + @($publishers.Keys))) {
-            $entries = @($zip.Entries | Where-Object FullName -eq $name)
-            if ($entries.Count -ne 1) {
-                throw "The ZIP must contain exactly one $name at its root."
+    if ($missingComponents.Count -eq 0) {
+        Write-Host 'Using the installed Windows runtime. No runtime archive is required.'
+    } else {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $archiveFile = Get-Item -LiteralPath $Archive
+        $zip = [IO.Compression.ZipFile]::OpenRead($archiveFile.FullName)
+        try {
+            foreach ($name in $missingComponents) {
+                $entries = @($zip.Entries | Where-Object FullName -eq $name)
+                if ($entries.Count -ne 1) {
+                    throw "The ZIP must contain exactly one $name at its root."
+                }
+                $path = Join-Path $stage.FullName $name
+                [IO.Compression.ZipFileExtensions]::ExtractToFile($entries[0], $path)
+                if ($required.Contains($name)) {
+                    if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $required[$name]) {
+                        throw "SHA-256 mismatch for $name. Use the verified component package."
+                    }
+                } else {
+                    $signature = Get-AuthenticodeSignature -LiteralPath $path
+                    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch $publishers[$name]) {
+                        throw "Invalid or unexpected publisher signature for $name."
+                    }
+                    if ($name -eq $ndiInstaller -and (Get-Item -LiteralPath $path).VersionInfo.ProductName -match '\bSDK\b') {
+                        throw 'Use the NDI Runtime 6 redistributable. Do not rename the NDI SDK installer.'
+                    }
+                }
+                $installers[$name] = $path
             }
-            $path = Join-Path $stage.FullName $name
-            [IO.Compression.ZipFileExtensions]::ExtractToFile($entries[0], $path)
-            if ($required.Contains($name)) {
-                if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $required[$name]) {
-                    throw "SHA-256 mismatch for $name. Use the verified component package."
-                }
-            } else {
-                $signature = Get-AuthenticodeSignature -LiteralPath $path
-                if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch $publishers[$name]) {
-                    throw "Invalid or unexpected publisher signature for $name."
-                }
-                if ($name -eq $ndiInstaller -and (Get-Item -LiteralPath $path).VersionInfo.ProductName -match '\bSDK\b') {
-                    throw 'Use the NDI Runtime 6 redistributable. Do not rename the NDI SDK installer.'
-                }
-            }
-            $installers[$name] = $path
+        } finally {
+            $zip.Dispose()
         }
-    } finally {
-        $zip.Dispose()
     }
 
-    $redistInfo = (Get-Item -LiteralPath $installers[$redistInstaller]).VersionInfo
-    $redistVersion = [version]::new($redistInfo.FileMajorPart, $redistInfo.FileMinorPart,
-        $redistInfo.FileBuildPart, $redistInfo.FilePrivatePart)
-    if ($redistVersion.Major -ne 14) {
-        throw 'Use the Microsoft Visual C++ v14 Redistributable for x64.'
-    }
-    $installedVersion = [version]'0.0'
-    $runtimeKey = 'HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64'
-    $versionValue = Get-ItemPropertyValue -LiteralPath $runtimeKey -Name Version -ErrorAction SilentlyContinue
-    if ([version]::TryParse(([string]$versionValue).TrimStart([char[]]'vV'), [ref]$installedVersion) -and
-        $installedVersion -ge $redistVersion) {
-        Write-Host "Microsoft Visual C++ x64 runtime already installed ($installedVersion)."
-    } else {
+    if ($installRedist) {
+        $redistInfo = (Get-Item -LiteralPath $installers[$redistInstaller]).VersionInfo
+        $redistVersion = [version]::new($redistInfo.FileMajorPart, $redistInfo.FileMinorPart,
+            $redistInfo.FileBuildPart, $redistInfo.FilePrivatePart)
+        if ($redistVersion.Major -ne 14 -or $redistVersion -lt $minimumRedistVersion) {
+            throw "Use Microsoft Visual C++ v14 Redistributable for x64 ($minimumRedistVersion or newer)."
+        }
         Write-Host "Installing Microsoft Visual C++ x64 runtime $redistVersion..."
         Invoke-Installer $installers[$redistInstaller] @(
             '/install', '/quiet', '/norestart', '/log', "`"$logRoot\vc-redist-install.log`""
         )
     }
-    $pythonExe = Join-Path $pythonRoot 'python.exe'
-    if (-not (Test-Path -LiteralPath $pythonExe -PathType Leaf)) {
+    if ($installPython) {
         Write-Host "Installing Python $pythonVersion x64..."
         Invoke-Installer $installers[$pythonInstaller] @(
             '/quiet', '/norestart', 'InstallAllUsers=1', "TargetDir=`"$pythonRoot`"",
@@ -139,7 +160,6 @@ try {
         )
     }
     $gstRoot = $installedGstRoot
-    $installGst = -not (Test-Path -LiteralPath $installedGstRoot -PathType Container)
     if ($installGst) {
         $gstRoot = Join-Path $stage.FullName 'gstreamer'
         Write-Host "Installing private GStreamer $gstVersion MSVC x64..."
@@ -160,8 +180,7 @@ try {
         Expand-RuntimeFiles $installers[$twolameArchive] '' (Join-Path $gstRoot 'twolame') @('COPYING-TwoLAME', 'COPYING-GStreamer')
     }
 
-    $ndiDirectory = [Environment]::GetEnvironmentVariable('NDI_RUNTIME_DIR_V6', 'Machine')
-    if (-not $ndiDirectory -or -not (Test-Path -LiteralPath (Join-Path $ndiDirectory 'Processing.NDI.Lib.x64.dll') -PathType Leaf)) {
+    if ($installNdi) {
         Write-Host 'Opening the NDI Runtime 6 installer...'
         Invoke-Installer $installers[$ndiInstaller] @('/NORESTART')
     }

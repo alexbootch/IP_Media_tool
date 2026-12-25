@@ -27,7 +27,7 @@ Source: "{#DesktopPackage}\*"; DestDir: "{app}"; Flags: ignoreversion recursesub
 Name: "{commonprograms}\IP Media Tool"; Filename: "{app}\IP Media Tool.exe"; WorkingDir: "{app}"
 
 [Code]
-{ Verify and install the runtime from the setup folder before replacing application files. }
+{ Verify the installed runtime and install any missing components before replacing application files. }
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ExitCode: Integer;
@@ -37,11 +37,6 @@ begin
   Result := '';
   LogPath := ExpandConstant('{log}');
   ArchivePath := ExpandConstant('{src}\windows-runtime-x64.zip');
-  if not FileExists(ArchivePath) then
-  begin
-    Result := 'Поруч із Setup.exe має бути windows-runtime-x64.zip. Розпакуйте весь інсталяційний комплект в одну папку.';
-    Exit;
-  end;
   WizardForm.StatusLabel.Caption := 'Встановлення і перевірка медіакомпонентів…';
   try
     ExtractTemporaryFile('install-windows-runtime.ps1');
@@ -53,6 +48,8 @@ begin
         ExpandConstant('{tmp}\install-windows-runtime.ps1') + '" -Archive "' + ArchivePath + '"',
       ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ExitCode, nil) then
       Result := 'Не вдалося запустити встановлення медіакомпонентів. ' + SysErrorMessage(ExitCode)
+    else if ExitCode = 20 then
+      Result := 'На комп’ютері бракує компонентів рантайму. Покладіть windows-runtime-x64.zip поруч із Setup.exe та повторіть встановлення.'
     else if ExitCode <> 0 then
       Result := 'Не вдалося підготувати медіакомпоненти або профіль Windows. Код: ' + IntToStr(ExitCode) + '.';
   except

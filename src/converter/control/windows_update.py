@@ -8,13 +8,17 @@ import os
 from pathlib import Path
 import re
 import shutil
+import ssl
 import stat
 from threading import Lock, Thread
 from time import monotonic
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
+
+import truststore
 
 from converter.control.update import UpdateError
 
@@ -27,6 +31,7 @@ MAX_ARCHIVE = 128 * 1024 * 1024
 MAX_EXTRACTED = 512 * 1024 * 1024
 MAX_METADATA = 2 * 1024 * 1024
 CHECK_INTERVAL = 60
+CERTIFICATE_ERROR = "Windows не підтвердила сертифікат GitHub. Перевірте довірені сертифікати Windows і мережевий проксі."
 
 
 @dataclass(frozen=True)
@@ -39,12 +44,34 @@ class ReleaseAsset:
     digest: str
 
 
+class HTTPSRedirect(HTTPRedirectHandler):
+    """Keep GitHub's release asset redirects within HTTPS."""
+
+    def redirect_request(self, request, fp, code, message, headers, new_url):
+        """Follow a redirect only when TLS verification can protect the destination."""
+        if urlsplit(new_url).scheme != "https":
+            raise HTTPError(request.full_url, code, "Expected an HTTPS redirect", headers, fp)
+        return super().redirect_request(request, fp, code, message, headers, new_url)
+
+
+def open_github(request, timeout):
+    """Use Windows certificate-chain validation for the updater's HTTPS requests."""
+    context = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    opener = build_opener(HTTPSHandler(context=context), HTTPSRedirect())
+    return opener.open(request, timeout=timeout)
+
+
+def certificate_error(error):
+    """Recognize certificate failures both directly and when wrapped by urllib."""
+    return isinstance(getattr(error, "reason", error), ssl.SSLCertVerificationError)
+
+
 def latest_release(build):
     """Select the highest compatible build with a published SHA-256 digest."""
     url = f"https://api.github.com/repos/{REPOSITORY}/releases/tags/{RELEASE}"
     request = Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": "IP-Media-Tool"})
     try:
-        with urlopen(request, timeout=8) as response:
+        with open_github(request, timeout=8) as response:
             body = response.read(MAX_METADATA + 1)
     except HTTPError as error:
         if error.code == 404:
@@ -75,7 +102,7 @@ def download(asset, destination):
     digest = hashlib.sha256()
     size = 0
     deadline = monotonic() + 180
-    with urlopen(request, timeout=10) as response, destination.open("xb") as target:
+    with open_github(request, timeout=10) as response, destination.open("xb") as target:
         while chunk := response.read(256 * 1024):
             size += len(chunk)
             if size > asset.size or monotonic() >= deadline:
@@ -169,9 +196,10 @@ class WindowsUpdater:
             if asset and asset.build == self._failed_build:
                 state = "failed"
                 message = "Нова збірка не запустилася. Відновлено попередню версію. Подробиці в журналі лаунчера."
-        except (OSError, ValueError, TypeError, KeyError):
+        except (OSError, ValueError, TypeError, KeyError) as error:
             LOGGER.exception("Windows update check failed")
-            asset, state, message = None, "failed", "Не вдалося перевірити оновлення на GitHub."
+            asset, state = None, "failed"
+            message = CERTIFICATE_ERROR if certificate_error(error) else "Не вдалося перевірити оновлення на GitHub."
         with self._lock:
             self._checked_at = monotonic()
             self._asset, self._state, self._message = asset, state, message
@@ -194,13 +222,14 @@ class WindowsUpdater:
             with self._lock:
                 self._message = "Збірку перевірено. Застосунок зупиняє активні ноди й перезапускається."
             self.handoff(bundle)
-        except (OSError, ValueError, RuntimeError, TypeError, KeyError, BadZipFile):
+        except (OSError, ValueError, RuntimeError, TypeError, KeyError, BadZipFile) as error:
             LOGGER.exception("Windows update could not be staged")
             if created:
                 shutil.rmtree(release, ignore_errors=True)
             with self._lock:
                 self._state = "failed"
-                self._message = "Оновлення не підготовлено. Поточна версія продовжує працювати."
+                self._message = (CERTIFICATE_ERROR if certificate_error(error)
+                                 else "Оновлення не підготовлено. Поточна версія продовжує працювати.")
         finally:
             try:
                 if created:

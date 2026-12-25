@@ -74,6 +74,13 @@ jobs:
           & $compiler @options
           if ($LASTEXITCODE -ne 0) { throw "Compiling Setup.exe failed: $LASTEXITCODE" }
 
+      - name: Upload the standalone application installer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: IP-Media-Tool-Setup-only
+          path: ${{ runner.temp }}/ip-media-tool-install/Setup.exe
+          if-no-files-found: error
+
       - name: Package the application update without the runtime
         shell: pwsh
         run: |
@@ -92,34 +99,4 @@ jobs:
         with:
           name: IP-Media-Tool-Windows-Update
           path: ${{ runner.temp }}/IP-Media-Tool-Windows-Update-${{ github.run_id }}.zip
-          if-no-files-found: error
-
-      - name: Add the runtime archive to the installation folder
-        id: runtime_archive
-        shell: powershell
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $runtimeRelease = 'windows-runtime-1.28.10'
-          $output = Join-Path $env:RUNNER_TEMP 'ip-media-tool-install'
-          gh release download $runtimeRelease --repo $env:GITHUB_REPOSITORY --pattern 'windows-runtime-x64.zip' --dir $output
-          if ($LASTEXITCODE -ne 0) {
-              throw "Could not download windows-runtime-x64.zip from $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/releases/tag/$runtimeRelease. Check the GitHub CLI error above."
-          }
-
-      - name: Upload the installation folder
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: IP-Media-Tool-Install-x64
-          path: ${{ runner.temp }}/ip-media-tool-install/
-          compression-level: 0
-          if-no-files-found: error
-
-      - name: Preserve Setup.exe for testing with an existing runtime ZIP
-        if: failure() && steps.runtime_archive.outcome == 'failure'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: IP-Media-Tool-Setup-only
-          path: ${{ runner.temp }}/ip-media-tool-install/Setup.exe
           if-no-files-found: error
