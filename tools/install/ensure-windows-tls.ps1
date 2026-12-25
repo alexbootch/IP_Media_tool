@@ -1,6 +1,9 @@
 # Provision the current Windows account's self-signed LAN certificate.
 [CmdletBinding()]
-param([switch]$RepairProfileAccess)
+param(
+    [switch]$RepairProfileAccess,
+    [switch]$PrepareInstalledProfile
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -60,6 +63,11 @@ function Repair-LocalProfileAccess {
         throw 'Run the one-time profile repair in an elevated PowerShell under the same Windows account.'
     }
     $profileRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'IP Media Tool Runtime'
+    try {
+        $rootItem = Get-Item -LiteralPath $profileRoot -Force -ErrorAction Stop
+    } catch [System.Management.Automation.ItemNotFoundException] {
+        return
+    }
     Assert-LocalDirectory $profileRoot
     $endpoint = Get-Item -LiteralPath (Join-Path $profileRoot 'endpoint.json') -Force -ErrorAction SilentlyContinue
     if ($endpoint) {
@@ -76,7 +84,7 @@ function Repair-LocalProfileAccess {
 
     $paths = [Collections.Generic.List[IO.FileSystemInfo]]::new()
     $pending = [Collections.Generic.Stack[IO.FileSystemInfo]]::new()
-    $paths.Add((Get-Item -LiteralPath $profileRoot -Force))
+    $paths.Add($rootItem)
     $managedNames = @('nodes', 'security', 'logs', 'hardware', 'https',
         'endpoint.json', '.runtime.lock', 'gst-registry.bin')
     foreach ($item in Get-ChildItem -LiteralPath $profileRoot -Force) {
@@ -208,6 +216,10 @@ function New-LanCertificate {
 if ($RepairProfileAccess) {
     Repair-LocalProfileAccess
     return
+}
+if ($PrepareInstalledProfile) {
+    # The installer consumes stdout as TLS JSON.
+    Repair-LocalProfileAccess 6>$null | Out-Null
 }
 
 $root = Join-Path $env:LOCALAPPDATA 'IP Media Tool Runtime'

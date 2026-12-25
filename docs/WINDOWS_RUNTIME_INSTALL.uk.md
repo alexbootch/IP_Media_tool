@@ -18,13 +18,15 @@
 
 ## Запуск на тестовій машині
 
-Перенеси в одну папку `windows-runtime-x64.zip`, `install-windows-runtime.ps1`, `verify-windows-runtime.py` та `ensure-windows-tls.ps1`. Відкрий у цій папці 64-бітний PowerShell від адміністратора.
+Перенеси в одну папку `windows-runtime-x64.zip`, `install-windows-runtime.ps1`, `verify-windows-runtime.py` та `ensure-windows-tls.ps1`. Перед оновленням закрий IP Media Tool. Відкрий у цій папці 64-бітний PowerShell від адміністратора під тим самим Windows-акаунтом, з якого запускаєш застосунок.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install-windows-runtime.ps1
 ```
 
 За замовчуванням береться найпізніше опублікований Windows-реліз. Для конкретної версії передай `-WindowsReleaseTag windows-v0.1.0`. `-RuntimeOnly` встановлює й перевіряє рантайм, готує HTTPS і пропускає завантаження MSI.
+
+Перед підготовкою HTTPS інсталятор відновлює права цього Windows-акаунта на наявний профіль IP Media Tool. Конфігурації нод, облікові записи та файли сертифіката зберігаються під час відновлення прав.
 
 Скрипт перевіряє контрольні суми компонентів і підписи інсталяторів Visual C++ та NDI. SHA-256 пакета TwoLAME зафіксовано у скрипті для цього комплекту. Для ZIP в іншій папці передай `-Archive`.
 

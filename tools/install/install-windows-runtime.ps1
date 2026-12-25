@@ -260,9 +260,9 @@ try {
     $tlsHelper = Join-Path $runtimeRoot 'ensure-windows-tls.ps1'
     Copy-Item -LiteralPath $tlsScript.FullName -Destination $tlsHelper -Force
     $windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $tlsOutput = & $windowsPowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $tlsHelper
+    $tlsOutput = & $windowsPowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $tlsHelper -PrepareInstalledProfile
     if ($LASTEXITCODE -ne 0) {
-        throw "Windows TLS certificate provisioning failed with exit code $LASTEXITCODE."
+        throw "Windows profile preparation or TLS certificate provisioning failed with exit code $LASTEXITCODE."
     }
     $tls = ($tlsOutput -join [Environment]::NewLine) | ConvertFrom-Json
     $tlsBundle = Join-Path $env:LOCALAPPDATA 'IP Media Tool Runtime\https\server.pem'

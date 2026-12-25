@@ -4,7 +4,7 @@
 
 Windows-runtime працює від імені користувача. Стан IPC лежить у `%LOCALAPPDATA%\IP Media Tool Runtime`. Каталоги постійного стану успадковують права профілю Windows. Іменований об’єкт Windows обмежує запуск одним runtime на каталог профілю. Runtime записує локальну адресу та ключ сесії в цей каталог. RPC використовує випадковий порт на `127.0.0.1`, двосторонню перевірку HMAC і наявне фреймування JSON. [Windows CreateMutexExW](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createmutexexw)
 
-Якщо після запуску старої версії з підвищеними правами звичайний запуск видає `Access is denied` для файлів профілю, повністю закрий IP Media Tool. У папці оновленого Windows-пакета виконай один раз у PowerShell від адміністратора під **тим самим Windows-акаунтом**:
+Windows-інсталятор відновлює права на наявний профіль перед підготовкою HTTPS. Для тестового EXE з ZIP, якщо після запуску старої версії з підвищеними правами з’являється `Access is denied`, повністю закрий IP Media Tool. У папці тестового пакета виконай один раз у PowerShell від адміністратора під **тим самим Windows-акаунтом**:
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\install\ensure-windows-tls.ps1 -RepairProfileAccess
