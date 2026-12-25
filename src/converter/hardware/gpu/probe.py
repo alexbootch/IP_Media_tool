@@ -36,19 +36,48 @@ FORMATS_444 = {"Y444", "Y444_10LE", "Y444_10BE", "Y444_12LE", "Y444_16LE", "VUYA
 
 def command(arguments, timeout=8):
     """Run a bounded inventory command and capture its diagnostic if it fails."""
+    if os.name == "nt":
+        return windows_inventory_command(arguments, timeout)
     try:
         result = subprocess.run(
             arguments, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         return None, str(error)[:400]
     if result.returncode:
-        detail = result.stderr.strip()
-        if os.name == "nt":
-            detail = detail or result.stdout.strip()
-        return None, (detail or "Command exited with code " + str(result.returncode))[:400]
+        return None, (result.stderr.strip() or "Command exited with code " + str(result.returncode))[:400]
     return result.stdout, None
+
+
+def windows_inventory_command(arguments, timeout):
+    """Wait on the NVIDIA process without depending on a redirected pipe closing."""
+    with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+        try:
+            process = subprocess.Popen(
+                arguments, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+        except OSError as error:
+            return None, str(error)[:400]
+        try:
+            process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                process.kill()
+                process.wait(timeout=2)
+            except (OSError, subprocess.TimeoutExpired):
+                return None, f"nvidia-smi не відповів за {timeout} с і ще не завершився."
+            return None, f"nvidia-smi не відповів за {timeout} с."
+        stdout.seek(0)
+        stderr.seek(0)
+        if process.returncode:
+            details = stderr.read(400).decode("utf-8", errors="replace").strip()
+            details = details or stdout.read(400).decode("utf-8", errors="replace").strip()
+            return None, details or f"nvidia-smi завершився з кодом {process.returncode}."
+        output = stdout.read(256 * 1024 + 1)
+        if len(output) > 256 * 1024:
+            return None, "Інвентаризація nvidia-smi перевищила допустимий розмір."
+        return output.decode("utf-8", errors="replace"), None
 
 
 def pci_id(value):
@@ -61,6 +90,8 @@ def pci_id(value):
 
 def inventory():
     """Read NVIDIA identities and fingerprint the installed host runtime."""
+    if os.name == "nt":
+        print("Інвентаризація NVIDIA через nvidia-smi.", file=sys.stderr, flush=True)
     smi, smi_error = command([
         nvidia_smi_path() if os.name == "nt" else "nvidia-smi",
         "--query-gpu=index,uuid,name,pci.bus_id,driver_version,memory.total",
@@ -80,6 +111,7 @@ def inventory():
             "memory_mib": int(memory) if memory.isdecimal() else None,
         }
     if os.name == "nt":
+        print("Перевірка локальних DLL і плагіна nvcodec.", file=sys.stderr, flush=True)
         return windows_inventory(nvidia, smi_error)
     pci_output, _ = command(["lspci", "-D", "-nn"])
     names = {}
@@ -192,7 +224,8 @@ def windows_inventory(nvidia, smi_error):
         except OSError:
             continue
     signature = {
-        "adapters": adapters, "files": sorted(files), "windows": platform.version(), "python": sys.version,
+        "adapters": adapters, "files": sorted(files), "windows": sys.getwindowsversion().platform_version,
+        "python": sys.version,
         "probe_source": hashlib.sha256(Path(__file__).read_bytes() + Path(nvenc.__file__).read_bytes()).hexdigest(),
         "environment": {key: os.environ.get(key) for key in (
             "CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER", "IP_MEDIA_TOOL_GSTREAMER", "PYGI_DLL_DIRS",

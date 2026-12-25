@@ -105,6 +105,16 @@ class EncoderCapabilityManager:
                     process.wait(timeout=25 if inventory else 60)
                 except subprocess.TimeoutExpired:
                     self._kill(process)
+                    if os.name == "nt":
+                        try:
+                            process.wait(timeout=2)
+                        except subprocess.TimeoutExpired:
+                            LOGGER.warning("%s probe has not exited after termination", self.probe_label)
+                        stderr.seek(0)
+                        stages = stderr.read(2000).decode("utf-8", errors="replace").strip().splitlines()
+                        operation = "inventory" if inventory else "capability probe"
+                        last_stage = f" Last diagnostic: {stages[-1]}" if stages else ""
+                        raise RuntimeError(f"{self.probe_label} {operation} timed out.{last_stage}") from None
                     process.wait()
                     raise RuntimeError(f"{self.probe_label} capability probe timed out; no media pipeline was started.") from None
                 stderr.seek(0)
