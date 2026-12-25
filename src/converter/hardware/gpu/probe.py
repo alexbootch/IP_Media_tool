@@ -4,22 +4,21 @@ GStreamer/device initialization is kept out of the web process. All stdout is JS
 No element is transitioned out of NULL and no frames are encoded.
 """
 
+import sys
+
+if __name__ == "__main__" and sys.platform == "win32":
+    print("Запуск Python-модуля інвентаризації GPU.", file=sys.stderr, flush=True)
+
 import csv
-import ctypes
 import hashlib
 import json
 import os
 from pathlib import Path
-import platform
 import re
 import subprocess
-import sys
 import tempfile
-import uuid
 
-from converter.hardware.gpu import nvenc
 from converter.hardware.windows import gst_dll_directories, nvidia_smi_path
-from converter.node_sdk.nvenc_video import FACTORY, encoder_modes, tuning_options
 
 
 NVIDIA_VENDOR_ID = "0x10de"
@@ -88,6 +87,12 @@ def pci_id(value):
         return None
 
 
+def probe_fingerprint():
+    """Hash the probe and native adapter source without importing the driver bindings."""
+    source = Path(__file__)
+    return hashlib.sha256(source.read_bytes() + source.with_name("nvenc.py").read_bytes()).hexdigest()
+
+
 def inventory():
     """Read NVIDIA identities and fingerprint the installed host runtime."""
     if os.name == "nt":
@@ -113,6 +118,8 @@ def inventory():
     if os.name == "nt":
         print("Перевірка локальних DLL і плагіна nvcodec.", file=sys.stderr, flush=True)
         return windows_inventory(nvidia, smi_error)
+    import platform
+
     pci_output, _ = command(["lspci", "-D", "-nn"])
     names = {}
     for line in (pci_output or "").splitlines():
@@ -189,7 +196,7 @@ def inventory():
         "adapters": adapters, "packages": runtime_packages, "plugins": sorted(set(files)),
         "driver_libraries": sorted(set(driver_files)), "devices": device_permissions,
         "kernel": platform.release(), "groups": sorted(os.getgroups()), "python": sys.version,
-        "probe_source": hashlib.sha256(Path(__file__).read_bytes() + Path(nvenc.__file__).read_bytes()).hexdigest(),
+        "probe_source": probe_fingerprint(),
         "environment": {key: os.environ.get(key) for key in (
             "CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER", "NVIDIA_VISIBLE_DEVICES", "LD_LIBRARY_PATH",
             "GST_PLUGIN_PATH", "GST_PLUGIN_PATH_1_0", "GST_PLUGIN_SYSTEM_PATH", "GST_PLUGIN_SYSTEM_PATH_1_0",
@@ -226,7 +233,7 @@ def windows_inventory(nvidia, smi_error):
     signature = {
         "adapters": adapters, "files": sorted(files), "windows": sys.getwindowsversion().platform_version,
         "python": sys.version,
-        "probe_source": hashlib.sha256(Path(__file__).read_bytes() + Path(nvenc.__file__).read_bytes()).hexdigest(),
+        "probe_source": probe_fingerprint(),
         "environment": {key: os.environ.get(key) for key in (
             "CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER", "IP_MEDIA_TOOL_GSTREAMER", "PYGI_DLL_DIRS",
             "GST_PLUGIN_PATH", "GST_PLUGIN_PATH_1_0", "GST_PLUGIN_SYSTEM_PATH", "GST_PLUGIN_SYSTEM_PATH_1_0",
@@ -237,6 +244,11 @@ def windows_inventory(nvidia, smi_error):
 
 def cuda_devices():
     """Map CUDA ordinals to UUID/PCI, never assume that nvidia-smi index is a CUDA ID."""
+    import ctypes
+    from uuid import UUID
+
+    from converter.hardware.gpu import nvenc
+
     library = nvenc.load_cuda()
     library.cuInit.argtypes = [ctypes.c_uint]
     library.cuInit.restype = ctypes.c_int
@@ -264,17 +276,25 @@ def cuda_devices():
             continue
         if library.cuDeviceGetPCIBusId(bus, len(bus), device.value) != 0 or get_uuid(identifier, device.value) != 0:
             continue
-        result[ordinal] = {"uuid": "GPU-" + str(uuid.UUID(bytes=identifier.raw)), "pci_bus_id": pci_id(bus.value.decode("ascii"))}
+        result[ordinal] = {"uuid": "GPU-" + str(UUID(bytes=identifier.raw)), "pci_bus_id": pci_id(bus.value.decode("ascii"))}
     return result
 
 
 def probe_encoders(payload):
+    """Read GStreamer's NVENC capabilities after detecting the NVIDIA adapters."""
     targets = [adapter for adapter in payload["adapters"] if adapter["vendor"] == "NVIDIA" and adapter["uuid"]]
     if not targets:
         return payload
     try:
+        if os.name == "nt":
+            print("Зіставлення адаптерів через CUDA.", file=sys.stderr, flush=True)
         mapping = cuda_devices()
+        if os.name == "nt":
+            print("Завантаження GStreamer і налаштувань NVENC.", file=sys.stderr, flush=True)
         import gi
+
+        from converter.hardware.gpu import nvenc
+        from converter.node_sdk.nvenc_video import FACTORY, encoder_modes, tuning_options
 
         gi.require_version("Gst", "1.0")
         from gi.repository import Gst, GObject

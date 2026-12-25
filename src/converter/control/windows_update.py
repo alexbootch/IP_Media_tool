@@ -75,24 +75,26 @@ def latest_release(build):
             body = response.read(MAX_METADATA + 1)
     except HTTPError as error:
         if error.code == 404:
-            return None
+            raise UpdateError(f"Канал оновлень Windows ще не опубліковано. На GitHub немає релізу {RELEASE}.") from None
         raise
     if len(body) > MAX_METADATA:
         raise ValueError("GitHub release metadata is too large")
     payload = json.loads(body)
     if payload.get("tag_name") != RELEASE or payload.get("draft") or not payload.get("published_at"):
-        return None
+        raise UpdateError(f"Канал оновлень Windows ще не опубліковано. Перевірте реліз {RELEASE} на GitHub.")
     assets = []
     for item in payload["assets"]:
         name = item["name"]
         match = ASSET_NAME.fullmatch(name)
         digest = item.get("digest") or ""
         size = item["size"]
-        if (match and int(match[1]) > build and item["state"] == "uploaded"
+        if (match and item["state"] == "uploaded"
                 and isinstance(size, int) and 0 < size <= MAX_ARCHIVE
                 and re.fullmatch(r"sha256:[0-9a-fA-F]{64}", digest)):
             assets.append(ReleaseAsset(int(match[1]), name, size, digest[7:].lower()))
-    return max(assets, key=lambda asset: asset.build, default=None)
+    if not assets:
+        raise UpdateError(f"У релізі {RELEASE} немає пакета оновлення Windows із дійсною контрольною сумою.")
+    return max((asset for asset in assets if asset.build > build), key=lambda asset: asset.build, default=None)
 
 
 def download(asset, destination):
@@ -196,6 +198,8 @@ class WindowsUpdater:
             if asset and asset.build == self._failed_build:
                 state = "failed"
                 message = "Нова збірка не запустилася. Відновлено попередню версію. Подробиці в журналі лаунчера."
+        except UpdateError as error:
+            asset, state, message = None, "failed", str(error)
         except (OSError, ValueError, TypeError, KeyError) as error:
             LOGGER.exception("Windows update check failed")
             asset, state = None, "failed"

@@ -93,6 +93,12 @@ class EncoderCapabilityManager:
             if gstreamer := environment.get("IP_MEDIA_TOOL_GSTREAMER"):
                 imports.append(Path(gstreamer) / "python-gi")
             options = {"creationflags": subprocess.CREATE_NO_WINDOW}
+            if inventory:
+                # The Windows inventory uses the standard library and the pinned source path.
+                # Skip runtime site hooks before importing the probe.
+                arguments[1:1] = ["-S", "-B", "-u"]
+                environment["PYTHONIOENCODING"] = "utf-8"
+                options["stdin"] = subprocess.DEVNULL
         environment["PYTHONPATH"] = os.pathsep.join(map(str, imports))
         with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
             process = subprocess.Popen(arguments, stdout=stdout, stderr=stderr, env=environment, **options)
@@ -113,7 +119,8 @@ class EncoderCapabilityManager:
                         stderr.seek(0)
                         stages = stderr.read(2000).decode("utf-8", errors="replace").strip().splitlines()
                         operation = "inventory" if inventory else "capability probe"
-                        last_stage = f" Last diagnostic: {stages[-1]}" if stages else ""
+                        last_stage = (f" Last diagnostic: {stages[-1]}" if stages
+                                      else " The child did not reach its first diagnostic.")
                         raise RuntimeError(f"{self.probe_label} {operation} timed out.{last_stage}") from None
                     process.wait()
                     raise RuntimeError(f"{self.probe_label} capability probe timed out; no media pipeline was started.") from None
