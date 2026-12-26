@@ -5,7 +5,6 @@ empty successful inventory or blocks the authentication/control event loop.
 """
 
 import copy
-from contextlib import nullcontext
 from datetime import datetime, timezone
 import json
 import logging
@@ -79,13 +78,13 @@ class EncoderCapabilityManager:
         except ProcessLookupError:
             pass
 
-    def _probe(self, inventory=False, detected=None):
+    def _probe(self, inventory=False, windows_scan=False):
         """Run a bounded probe with the application and its platform bindings on the import path."""
         arguments = [sys.executable, "-m", self.probe_module]
         if inventory:
             arguments.append("--inventory")
-        if detected is not None:
-            arguments.append("--inventory-stdin")
+        if windows_scan:
+            arguments.append("--windows-capabilities")
         environment = os.environ.copy()
         # Set explicitly: do not depend on the current working directory/module search side effects.
         source = Path(__file__).resolve().parents[2]
@@ -96,20 +95,13 @@ class EncoderCapabilityManager:
             if gstreamer := environment.get("IP_MEDIA_TOOL_GSTREAMER"):
                 imports.append(Path(gstreamer) / "python-gi")
             options = {"creationflags": subprocess.CREATE_NO_WINDOW}
-            if inventory or detected is not None:
-                # Both GPU stages use the explicit source, vendor and GStreamer paths.
-                # Skip runtime site hooks before importing either probe.
+            if windows_scan:
+                # Use the same startup as the working standalone Windows inventory.
                 arguments[1:1] = ["-S", "-B", "-u"]
                 environment["PYTHONIOENCODING"] = "utf-8"
                 options["stdin"] = subprocess.DEVNULL
         environment["PYTHONPATH"] = os.pathsep.join(map(str, imports))
-        input_file = tempfile.TemporaryFile() if detected is not None else nullcontext()
-        with input_file as stdin, tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
-            if stdin is not None:
-                stdin.write(detected)
-                stdin.flush()
-                stdin.seek(0)
-                options["stdin"] = stdin
+        with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
             process = subprocess.Popen(arguments, stdout=stdout, stderr=stderr, env=environment, **options)
             with self._lock:
                 self._process = process
@@ -125,6 +117,8 @@ class EncoderCapabilityManager:
                             process.wait(timeout=2)
                         except subprocess.TimeoutExpired:
                             LOGGER.warning("%s probe has not exited after termination", self.probe_label)
+                        if windows_scan:
+                            self._retain_windows_inventory(stdout)
                         stderr.seek(0)
                         stages = stderr.read(2000).decode("utf-8", errors="replace").strip().splitlines()
                         operation = "inventory" if inventory else "capability probe"
@@ -135,11 +129,13 @@ class EncoderCapabilityManager:
                     raise RuntimeError(f"{self.probe_label} capability probe timed out; no media pipeline was started.") from None
                 stderr.seek(0)
                 details = stderr.read(2000).decode("utf-8", errors="replace").strip()
-                if process.returncode:
-                    raise RuntimeError(f"{self.probe_label} probe failed: " + (details or f"exit {process.returncode}"))
-                if stdout.tell() > MAX_OUTPUT_BYTES:
+                if os.fstat(stdout.fileno()).st_size > MAX_OUTPUT_BYTES:
                     raise RuntimeError(f"{self.probe_label} probe output exceeds the supported size.")
                 stdout.seek(0)
+                if windows_scan:
+                    self._retain_windows_inventory(stdout)
+                if process.returncode:
+                    raise RuntimeError(f"{self.probe_label} probe failed: " + (details or f"exit {process.returncode}"))
                 payload = json.load(stdout)
                 if payload.get("schema_version") != 1 or not isinstance(payload.get(self.items_key), list):
                     raise RuntimeError(f"{self.probe_label} probe returned unsupported data.")
@@ -151,6 +147,24 @@ class EncoderCapabilityManager:
             finally:
                 with self._lock:
                     self._process = None
+
+    def _retain_windows_inventory(self, output):
+        """Keep the first GPU identity record even if the driver probe fails later."""
+        output.seek(0)
+        try:
+            inventory = json.loads(output.readline(MAX_OUTPUT_BYTES))
+        except ValueError:
+            return
+        if not isinstance(inventory, dict):
+            return
+        adapters = inventory.get("adapters")
+        if (inventory.get("schema_version") != 1 or not isinstance(adapters, list)
+                or len(adapters) > self.max_items or not isinstance(inventory.get("fingerprint"), str)):
+            return
+        with self._lock:
+            if self._state["from_cache"] and self._state["fingerprint"] == inventory["fingerprint"]:
+                return
+            self._state.update(adapters=adapters, fingerprint=inventory["fingerprint"], from_cache=False, stale=True)
 
     def _load_cache(self):
         try:
@@ -200,29 +214,36 @@ class EncoderCapabilityManager:
             if name is not None and os.path.exists(name):
                 os.unlink(name)
 
-    def _run(self, force):
-        """Refresh GPU inventory and run capability discovery if the cache cannot be reused."""
-        try:
-            inventory = self._probe(inventory=True)
+    def _discover(self, force):
+        """Run Windows discovery once or use the existing Linux cache-first scan."""
+        if os.name == "nt":
             cached = None if force else self._load_cache()
-            if cached and cached.get("fingerprint") == inventory["fingerprint"]:
+            if cached:
                 with self._lock:
-                    self._state.update(cached, query_running=True, from_cache=True, last_error=None, stale=False, initialized=True)
-                return
-            detected = json.dumps(inventory).encode("ascii") if os.name == "nt" else None
+                    self._state.update(cached, query_running=True, from_cache=True, last_error=None, stale=True, initialized=True)
+            return self._probe(windows_scan=True)
+        inventory = self._probe(inventory=True)
+        cached = None if force else self._load_cache()
+        if cached and cached.get("fingerprint") == inventory["fingerprint"]:
             with self._lock:
-                previous = {adapter["adapter_id"]: adapter for adapter in self._state["adapters"]}
-                retained = False
-                for adapter in inventory["adapters"]:
-                    old = previous.get(adapter["adapter_id"])
-                    if old and old.get("codecs"):
-                        adapter["codecs"] = old["codecs"]
-                        retained = True
-                self._state.update(adapters=inventory["adapters"], fingerprint=inventory["fingerprint"], from_cache=False, stale=retained)
-            if self._stop.is_set():
-                return
-            payload = self._probe(detected=detected) if detected is not None else self._probe()
-            if self._stop.is_set():
+                self._state.update(cached, query_running=True, from_cache=True, last_error=None, stale=False, initialized=True)
+            return None
+        with self._lock:
+            previous = {adapter["adapter_id"]: adapter for adapter in self._state["adapters"]}
+            retained = False
+            for adapter in inventory["adapters"]:
+                old = previous.get(adapter["adapter_id"])
+                if old and old.get("codecs"):
+                    adapter["codecs"] = old["codecs"]
+                    retained = True
+            self._state.update(adapters=inventory["adapters"], fingerprint=inventory["fingerprint"], from_cache=False, stale=retained)
+        return None if self._stop.is_set() else self._probe()
+
+    def _run(self, force):
+        """Publish and cache the completed capability scan."""
+        try:
+            payload = self._discover(force)
+            if payload is None or self._stop.is_set():
                 return
             with self._lock:
                 self._state.update(

@@ -299,6 +299,8 @@ def probe_encoders(payload):
         gi.require_version("Gst", "1.0")
         from gi.repository import Gst, GObject
 
+        if os.name == "nt":
+            print("Ініціалізація реєстру GStreamer.", file=sys.stderr, flush=True)
         Gst.init(None)
     except Exception as error:
         for adapter in targets:
@@ -346,6 +348,8 @@ def probe_encoders(payload):
         else:
             adapter["cuda_device_id"] = matching[0]
     factories = Gst.Registry.get().get_feature_list(Gst.ElementFactory)
+    if os.name == "nt":
+        print("Читання можливостей енкодерів NVENC.", file=sys.stderr, flush=True)
     errors = []
     for factory in sorted(factories, key=lambda item: item.get_name()):
         name = factory.get_name()
@@ -453,8 +457,10 @@ def probe_encoders(payload):
 
 
 def main():
-    """Write inventory or GStreamer capability JSON from this isolated process."""
-    payload = json.load(sys.stdin) if "--inventory-stdin" in sys.argv[1:] else inventory()
+    """Write the initial Windows inventory before querying CUDA and GStreamer."""
+    payload = inventory()
+    if "--windows-capabilities" in sys.argv[1:]:
+        print(json.dumps(payload), flush=True)
     if "--inventory" not in sys.argv[1:]:
         with gst_dll_directories(), tempfile.TemporaryDirectory(prefix="ip-media-gpu-registry-") as directory:
             os.environ["GST_REGISTRY"] = str(Path(directory) / "registry.bin")
