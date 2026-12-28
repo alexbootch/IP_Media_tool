@@ -637,15 +637,16 @@ class Supervisor:
     async def _apply_decklink_profile(self, entry, resource_id, profile):
         """Resolve and activate a profile in an isolated child before either media branch opens."""
         entry.launch_stage = "decklink_profile"
+        arguments = [sys.executable]
+        environment = self._environment()
         if os.name == "nt":
-            raise ConfigError(
-                "unsupported_format", "Set the profile in Desktop Video Setup and select the current profile in this node.", 409,
-            )
+            arguments.extend(PROBE_PYTHON_FLAGS)
+            environment["PYTHONIOENCODING"] = "utf-8"
         reserved = [key.split(":", 1)[1] for key, owner in self.resource_owners.items()
                     if owner != entry.config["id"]]
-        arguments = [sys.executable, "-m", "converter.hardware.decklink.profile", resource_id, profile, *reserved]
+        arguments.extend(("-m", "converter.hardware.decklink.profile", resource_id, profile, *reserved))
         try:
-            response = await self._probe(arguments, self._environment(), 10)
+            response = await self._probe(arguments, environment, 10)
         except TimeoutError:
             raise ConfigError("timeout", f"DeckLink profile {profile} could not be applied within the deadline.", 409) from None
         except ConfigError:

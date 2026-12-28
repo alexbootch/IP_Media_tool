@@ -72,7 +72,11 @@ function settingsController(container, fields, { board, port, status, profile, n
     refreshPortStatus();
     const selectedBoard = (capabilities?.boards ?? []).find((entry) => entry.board_id === board.value);
     const selectedPort = availablePorts().find((entry) => entry.persistent_id === port.value);
-    profile.updateModel(selectedBoard?.model_name || selectedPort?.model_name, capabilities?.driver?.profile_switching !== false);
+    profile.updateModel(
+      selectedBoard?.model_name || selectedPort?.model_name,
+      capabilities?.driver?.profile_switching !== false,
+      selectedPort?.supported_profiles,
+    );
   }
 
   /** Reuse the runtime's usage cache while this settings form remains open. */
@@ -181,6 +185,7 @@ function deckLinkProfileField(container, readOnly, defaultProfile) {
   let available = DECKLINK_PROFILES;
   let model = "";
   let canSwitch = true;
+  let profileList;
 
   /** Explain the selected wiring or why an existing profile needs to be replaced. */
   function showHelp() {
@@ -215,20 +220,25 @@ function deckLinkProfileField(container, readOnly, defaultProfile) {
       requestedProfile = value ?? defaultProfile;
       refresh();
     },
-    /** Filter profile choices by the platform's switching support and the detected board. */
-    updateModel(name, profileSwitching) {
+    /** Filter profile choices by the driver's supported profiles and the detected board. */
+    updateModel(name, profileSwitching, supportedProfiles) {
       const next = name ?? "";
-      if (model === next && canSwitch === profileSwitching) return;
+      const nextList = supportedProfiles?.join(",");
+      if (model === next && canSwitch === profileSwitching && profileList === nextList) return;
       model = next;
       canSwitch = profileSwitching;
+      profileList = nextList;
       if (!canSwitch) {
-        available = DECKLINK_PROFILES.filter(([value]) => value === defaultProfile);
+        available = DECKLINK_PROFILES.filter(([value]) => value === "default");
       } else if (/\bduo\s*2\b/i.test(model)) {
         available = DECKLINK_PROFILES.filter(([value]) => DUO_2_PROFILES.has(value));
       } else if (/\b8k\s*pro\b/i.test(model)) {
         available = DECKLINK_PROFILES.map((option) => option[0] === EIGHT_K_FULL_PROFILE[0] ? EIGHT_K_FULL_PROFILE : option);
       } else {
         available = DECKLINK_PROFILES;
+      }
+      if (supportedProfiles) {
+        available = available.filter(([value]) => value === "default" || supportedProfiles.includes(value));
       }
       refresh();
     },

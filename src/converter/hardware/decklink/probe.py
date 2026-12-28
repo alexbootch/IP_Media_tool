@@ -312,6 +312,18 @@ def scan():
     if driver is None:
         print("Читання додаткових даних драйвера через Windows PnP.", file=sys.stderr, flush=True)
         driver = driver_inventory()
+        from converter.hardware.decklink.profile import ProfileError, supported_profiles
+
+        print("Читання профілів портів через Desktop Video.", file=sys.stderr, flush=True)
+        identified = {int(port["persistent_id"]): port for port in result if port["identity_status"] == "persistent"}
+        try:
+            native_profiles = supported_profiles(identified) if identified else {}
+        except (OSError, ProfileError, AttributeError) as error:
+            errors.append(f"DeckLink: не вдалося прочитати профілі Windows: {error}"[:500])
+            native_profiles = {}
+        for identifier, port in identified.items():
+            port["supported_profiles"] = native_profiles.get(identifier, [])
+        driver["profile_switching"] = any(native_profiles.values())
     pnp_devices = driver.get("pnp_devices", [])
     boards = group_boards(result, driver["pci_devices"], pnp_devices)
     if driver.get("inventory_error"):
