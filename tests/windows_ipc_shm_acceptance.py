@@ -147,6 +147,28 @@ def receive(report):
     return report.recv()
 
 
+def check_metadata_contention():
+    """Verify that the old metadata lock cannot cause a frame drop in either ring layout."""
+    from converter.node_sdk.shm import READ_LOCK, SEQUENCE, SEQUENCE_OFFSET, UNLOCK, MediaFrame, Ring
+
+    with tempfile.TemporaryDirectory(prefix="ipm-win-shm-lock-") as temporary:
+        directory = Path(temporary) / str(uuid4()) / str(uuid4())
+        directory.mkdir(parents=True)
+        for reserved in (False, True):
+            path = directory / f"video-{reserved}.ring"
+            with (
+                closing(Ring(path, SLOTS, RECORD.size, create=True, reserved=reserved)) as writer,
+                closing(Ring(path, SLOTS, RECORD.size, reserved=reserved)) as reader,
+            ):
+                assert reader._lock(reader.fd, SEQUENCE_OFFSET, SEQUENCE.size, READ_LOCK)
+                try:
+                    assert writer.write(MediaFrame(RECORD.pack(1), 0, 20_000_000))
+                finally:
+                    reader._lock(reader.fd, SEQUENCE_OFFSET, SEQUENCE.size, UNLOCK)
+                frame = reader.read()
+                assert frame is not None and (frame.sequence, frame.data) == (1, RECORD.pack(1))
+
+
 def check_shm():
     """Verify an ordered fast cursor and a skipped range in a deliberately delayed reader."""
     from converter.node_sdk.shm import MediaFrame, Ring, ring_path
@@ -203,6 +225,7 @@ def main():
     if arguments.scenario == "ipc":
         asyncio.run(check_ipc())
     else:
+        check_metadata_contention()
         check_shm()
 
 

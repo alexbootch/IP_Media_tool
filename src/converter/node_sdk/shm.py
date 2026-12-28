@@ -191,6 +191,7 @@ class Ring:
         self.cursor = 0
         self.dropped = 0
         self.mapping = None
+        self._windows_words = None
         if os.name == "nt":
             self.fd = windows_shm.open_backing(self.path, create=create)
         else:
@@ -209,6 +210,8 @@ class Ring:
                 HEADER.pack_into(self.mapping, 0, magic, slots, slot_bytes, 0)
             if HEADER.unpack_from(self.mapping)[:3] != (magic, slots, slot_bytes):
                 raise ConfigError("transport_error", "SHM header does not match the contract.")
+            if os.name == "nt":
+                self._windows_words = windows_shm.metadata_words(self.mapping, self.data_offset)
         except BaseException:
             self.close()
             if create:
@@ -270,13 +273,8 @@ class Ring:
 
     def _read_word(self, offset, field):
         """Read an aligned ring header word through the platform publication primitive."""
-        if os.name == "nt":
-            if not self._lock(self.fd, SEQUENCE_OFFSET, SEQUENCE.size, READ_LOCK):
-                return None
-            try:
-                return SEQUENCE.unpack_from(self.mapping, offset)[0]
-            finally:
-                self._lock(self.fd, SEQUENCE_OFFSET, SEQUENCE.size, UNLOCK)
+        if self._windows_words is not None:
+            return self._windows_words[offset // SEQUENCE.size]
         data = os.pread(self.fd, SEQUENCE.size, offset)
         if len(data) != SEQUENCE.size:
             raise ConfigError("transport_error", f"Incomplete SHM {field} read.")
@@ -284,8 +282,8 @@ class Ring:
 
     def _write_word(self, offset, value, field):
         """Publish the slot index or sequence after writing its payload."""
-        if os.name == "nt":
-            SEQUENCE.pack_into(self.mapping, offset, value)
+        if self._windows_words is not None:
+            self._windows_words[offset // SEQUENCE.size] = value
         elif os.pwrite(self.fd, SEQUENCE.pack(value), offset) != SEQUENCE.size:
             raise ConfigError("transport_error", f"Incomplete SHM {field} commit.")
 
@@ -328,21 +326,13 @@ class Ring:
         size = len(data)
         if not 0 < size <= self.slot_bytes or frame.pts < 0 or frame.duration <= 0 or frame.dts < -1 or frame.flags & ~KNOWN_FLAGS:
             raise ValueError("Invalid SHM frame")
-        if os.name != "nt":
-            return self._commit(frame, size)
-        if not self._lock(self.fd, SEQUENCE_OFFSET, SEQUENCE.size, WRITE_LOCK):
-            self.dropped += 1
-            return False
-        try:
-            committed = self._commit(frame, size)
-        finally:
-            self._lock(self.fd, SEQUENCE_OFFSET, SEQUENCE.size, UNLOCK)
-        if committed:
+        committed = self._commit(frame, size)
+        if committed and os.name == "nt":
             windows_shm.notify_commit(self.fd)
         return committed
 
     def _commit(self, frame, size):
-        """Write a valid sample and publish it; Windows holds the metadata lock throughout."""
+        """Write a valid sample under its slot lock, then publish the sequence."""
         data = frame.data
         sequence = self.cursor + 1
         logical = (sequence - 1) % self.slots
@@ -404,6 +394,9 @@ class Ring:
 
     def close(self):
         """Release the mapping and descriptor without waiting for another process."""
+        if self._windows_words is not None:
+            self._windows_words.release()
+            self._windows_words = None
         if self.mapping is not None:
             self.mapping.close()
             self.mapping = None

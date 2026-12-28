@@ -113,6 +113,14 @@ def map_backing(fd, size, *, create):
     return mmap.mmap(fd, size, access=mmap.ACCESS_WRITE if create else mmap.ACCESS_READ)
 
 
+def metadata_words(mapping, length):
+    """Expose naturally aligned native uint64 words in the Windows x64 mapping."""
+    # The supported x64 CPython uses a native eight-byte load/store for each Q item.
+    # Keep the index and sequence stores ordered, with slot contents protected by LockFileEx.
+    with memoryview(mapping) as view:
+        return view[:length].cast("Q")
+
+
 def lock_range(fd, offset, length, kind, *, blocking=False):
     """Use LockFileEx as a cooperative lock around mapped bytes."""
     handle = msvcrt.get_osfhandle(fd)
