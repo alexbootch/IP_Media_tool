@@ -4,6 +4,7 @@ import asyncio
 from contextlib import suppress
 from dataclasses import replace
 import os
+import secrets
 from uuid import uuid4
 
 from converter.node_sdk import ConfigError, DISCONT, GenerationRetired, NodeWorker, WorkerDiagnostic
@@ -65,8 +66,15 @@ class Worker(NodeWorker):
         }
         path = self.context.socket_path(SIGNALLING)
         try:
-            self.server = await asyncio.start_unix_server(self.handle_signalling, path, backlog=16)
-            path.chmod(0o600)
+            if os.name == "nt":
+                from converter.runtime.windows_ipc import publish_worker_endpoint
+
+                self.signalling_key = secrets.token_hex(32)
+                self.server = await asyncio.start_server(self.handle_signalling, "127.0.0.1", 0, backlog=16)
+                publish_worker_endpoint(path, self.server, self.signalling_key)
+            else:
+                self.server = await asyncio.start_unix_server(self.handle_signalling, path, backlog=16)
+                path.chmod(0o600)
         except OSError as error:
             raise WorkerDiagnostic("transport_error", "Cannot open multiviewer signalling.") from error
         self.wakeup = CaptureWakeup(self.Gst)
@@ -86,11 +94,22 @@ class Worker(NodeWorker):
         """Propagate shared pipeline errors and publish readiness after the first picture."""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + 8
-        self.wakeup.watch_bus(self.pipeline)
+        bus_watch = None
+        if os.name == "nt":
+            from .windows_bus import BusWakeup
+
+            try:
+                bus_watch = BusWakeup(self.pipeline.get_bus(), self.wakeup.ready)
+            except OSError as error:
+                raise WorkerDiagnostic("pipeline_error", "Cannot watch the Windows multiviewer GStreamer bus.") from error
+        else:
+            self.wakeup.watch_bus(self.pipeline)
         try:
             play(self.Gst, self.pipeline)
             while True:
                 check_bus(self.Gst, self.pipeline, handle_error=self.isolate_error)
+                if bus_watch is not None:
+                    bus_watch.rearm()
                 if self.encoded and deadline is not None:
                     await self.context.set_state("running")
                     deadline = None
@@ -98,7 +117,10 @@ class Worker(NodeWorker):
                     raise WorkerDiagnostic("timeout", "The CUDA canvas did not produce an H.264 picture.")
                 await self.wakeup.wait(deadline)
         finally:
-            self.wakeup.unwatch_bus(self.pipeline)
+            if bus_watch is not None:
+                await bus_watch.close()
+            else:
+                self.wakeup.unwatch_bus(self.pipeline)
 
     async def on_contract(self, local_port_id, contract):
         """Replace only the affected tile when its connection or generation changes."""
@@ -348,14 +370,18 @@ class Worker(NodeWorker):
         return status
 
     async def handle_signalling(self, reader, writer):
-        """Process one bounded request from the application service UID."""
+        """Process one bounded, authenticated request from the local application service."""
         if len(self.handlers) >= 16:
             writer.close()
             return
         handler = asyncio.current_task()
         self.handlers.add(handler)
         try:
-            if peer_credentials(writer.get_extra_info("socket"))[1] != os.getuid():
+            if os.name == "nt":
+                from converter.runtime.windows_ipc import authenticate_control
+
+                await authenticate_control(reader, writer, self.signalling_key)
+            elif peer_credentials(writer.get_extra_info("socket"))[1] != os.getuid():
                 return
             try:
                 result = await self.signal(await read_frame(reader))
@@ -444,7 +470,8 @@ class Worker(NodeWorker):
         """Close viewer sockets, cancel input readers and release this worker's GPU pipeline."""
         if self.server is not None:
             self.server.close()
-            await self.server.wait_closed()
+            if os.name != "nt":
+                await self.server.wait_closed()
             with suppress(FileNotFoundError):
                 self.context.socket_path(SIGNALLING).unlink()
         tasks = (*self.handlers, *self.tasks.values(), *self.audio_tasks.values(), self.monitor_task, self.playout_task)
@@ -452,6 +479,8 @@ class Worker(NodeWorker):
         for task in pending:
             task.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
+        if os.name == "nt" and self.server is not None:
+            await self.server.wait_closed()
         for peer_id in tuple(self.peers):
             self.remove_peer(peer_id)
         if self.pipeline is not None:

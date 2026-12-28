@@ -1,9 +1,10 @@
 """Encode a SHM source once and publish it to independent browser connections."""
 
 import asyncio
-from contextlib import ExitStack, suppress
+from contextlib import AsyncExitStack, ExitStack, suppress
 from dataclasses import replace
 import os
+import secrets
 from uuid import uuid4
 
 from converter.node_sdk import ConfigError, DISCONT, NodeWorker, WorkerDiagnostic
@@ -58,13 +59,24 @@ class Worker(NodeWorker):
             raise WorkerDiagnostic("dependency_unavailable", "GstSdp and GstWebRTC GI bindings are required.") from error
         self.GstSdp, self.GstWebRTC = GstSdp, GstWebRTC
         self.flags, self.wrap_video = video_flag_map(), video_slot_wrapper()
+        await self.open_signalling()
+        await self.context.set_state("waiting_source")
+
+    async def open_signalling(self):
+        """Listen on the platform's private endpoint for this worker instance."""
         path = self.context.socket_path(SIGNALLING_ENDPOINT)
         try:
-            self.server = await asyncio.start_unix_server(self.handle_signalling, path, backlog=16)
-            path.chmod(0o600)
+            if os.name == "nt":
+                from converter.runtime.windows_ipc import publish_worker_endpoint
+
+                self.signalling_key = secrets.token_hex(32)
+                self.server = await asyncio.start_server(self.handle_signalling, "127.0.0.1", 0, backlog=16)
+                publish_worker_endpoint(path, self.server, self.signalling_key)
+            else:
+                self.server = await asyncio.start_unix_server(self.handle_signalling, path, backlog=16)
+                path.chmod(0o600)
         except OSError as error:
             raise WorkerDiagnostic("transport_error", "Cannot open the worker's private WebRTC signalling socket.") from error
-        await self.context.set_state("waiting_source")
 
     async def on_contract(self, local_port_id, contract):
         """Replace the encoder timeline and discard the peers of the retired SHM generation."""
@@ -152,13 +164,24 @@ class Worker(NodeWorker):
         Gst = self.Gst
         wakeup = CaptureWakeup(Gst)
         self.feed_ready = wakeup.ready
-        with ExitStack() as cleanup, ExitStack() as audio_watch:
+        async with AsyncExitStack() as cleanup:
+            audio_watch = cleanup.enter_context(ExitStack())
             self.watch_input(cleanup, (sources["video"][0],), wakeup)
-            wakeup.watch_bus(self.pipeline)
-            cleanup.callback(wakeup.unwatch_bus, self.pipeline)
+            bus_watch = None
+            if os.name == "nt":
+                from .windows_bus import BusWakeup
+
+                try:
+                    bus_watch = BusWakeup(self.pipeline.get_bus(), wakeup.ready)
+                except OSError as error:
+                    raise WorkerDiagnostic("pipeline_error", "Cannot watch the Windows WebRTC GStreamer bus.") from error
+                cleanup.push_async_callback(bus_watch.close)
+            else:
+                wakeup.watch_bus(self.pipeline)
+                cleanup.callback(wakeup.unwatch_bus, self.pipeline)
             play(Gst, self.pipeline)
             await self.context.set_state("waiting_signal")
-            await self.feed(sources, wakeup, audio_watch)
+            await self.feed(sources, wakeup, audio_watch, bus_watch)
 
     def watch_input(self, cleanup, endpoints, wakeup):
         """Subscribe only to commits from the SHM rings this feeder currently reads."""
@@ -168,7 +191,7 @@ class Worker(NodeWorker):
             raise WorkerDiagnostic("transport_error", "Cannot watch WebRTC input for SHM commits.") from error
         cleanup.callback(commits.close)
 
-    async def feed(self, sources, wakeup, audio_watch):
+    async def feed(self, sources, wakeup, audio_watch, bus_watch):
         """Submit live frames with a shared A/V origin and skip stale SHM history."""
         Gst = self.Gst
         loop = asyncio.get_running_loop()
@@ -184,6 +207,8 @@ class Worker(NodeWorker):
                 watched_pair = self.audio_revision
                 pending.pop("audio", None)
             check_bus(Gst, self.pipeline, handle_error=self.handle_peer_error)
+            if bus_watch is not None:
+                bus_watch.rearm()
             clock, base = self.pipeline.get_clock(), self.pipeline.get_base_time()
             now = max(0, clock.get_time() - base) if clock is not None and base not in (0, Gst.CLOCK_TIME_NONE) else None
             refill = False
@@ -260,14 +285,18 @@ class Worker(NodeWorker):
         self.metrics[f"{kind}_buffers"] += 1
 
     async def handle_signalling(self, reader, writer):
-        """Accept one private request from the application service UID."""
+        """Accept one authenticated request from the local application service."""
         task = asyncio.current_task()
         if len(self.handlers) >= 16:
             writer.close()
             return
         self.handlers.add(task)
         try:
-            if peer_credentials(writer.get_extra_info("socket"))[1] != os.getuid():
+            if os.name == "nt":
+                from converter.runtime.windows_ipc import authenticate_control
+
+                await authenticate_control(reader, writer, self.signalling_key)
+            elif peer_credentials(writer.get_extra_info("socket"))[1] != os.getuid():
                 return
             try:
                 result = await self.signal(await read_frame(reader))
@@ -396,11 +425,11 @@ class Worker(NodeWorker):
         """Stop accepting requests and terminate any in-flight negotiation before media cleanup."""
         if getattr(self, "server", None) is not None:
             self.server.close()
-            await self.server.wait_closed()
             handlers = tuple(self.handlers)
             for handler in handlers:
                 handler.cancel()
             await asyncio.gather(*handlers, return_exceptions=True)
+            await self.server.wait_closed()
             with suppress(FileNotFoundError):
                 self.context.socket_path(SIGNALLING_ENDPOINT).unlink()
         await self.close_media()

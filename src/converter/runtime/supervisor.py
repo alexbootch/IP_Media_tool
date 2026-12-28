@@ -324,7 +324,12 @@ class Supervisor:
                 info = path.lstat()
             except OSError:
                 return {"socket": None}
-            if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.geteuid():
+            if os.name == "nt":
+                if (not stat.S_ISREG(info.st_mode) or info.st_size > 1024
+                        or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                        or path.parent.is_junction()):
+                    return {"socket": None}
+            elif not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.geteuid():
                 return {"socket": None}
             return {"socket": str(path)}
         if operation == "preview_source":

@@ -4,6 +4,7 @@ import asyncio
 from contextlib import contextmanager
 import hashlib
 import hmac
+import json
 import os
 from pathlib import Path
 import re
@@ -138,6 +139,41 @@ async def authenticate_control(reader, writer, key):
     await write_frame(writer, {"proof": _proof(key, "server", challenge, nonce)})
 
 
+def publish_worker_endpoint(path, server, key):
+    """Write a loopback rendezvous within the current private worker directory."""
+    with path.open("x", encoding="utf-8") as stream:
+        json.dump({"port": server.sockets[0].getsockname()[1], "key": key}, stream)
+
+
+def _endpoint_record(endpoint):
+    """Read the bounded, regular Windows endpoint record and validate its fields."""
+    info = endpoint.lstat()
+    if info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT or not stat.S_ISREG(info.st_mode) or info.st_size > 1024:
+        raise ConfigError("unsafe_path", "Invalid Windows runtime endpoint file.", 503)
+    with endpoint.open("rb") as stream:
+        record = decode_json(stream.read(1025), max_bytes=1024)
+    if not isinstance(record, dict) or type(record.get("port")) is not int or not 1 <= record["port"] <= 65535:
+        raise ConfigError("invalid_message", "Invalid Windows runtime endpoint.", 503)
+    return record["port"], _token(record.get("key"))
+
+
+async def open_worker_endpoint(path):
+    """Authenticate a worker over localhost before sending the node's request."""
+    port, key = await asyncio.to_thread(_endpoint_record, Path(path))
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    try:
+        challenge = _token((await read_frame(reader, AUTH_TIMEOUT)).get("challenge"))
+        nonce = secrets.token_hex(32)
+        await write_frame(writer, {"nonce": nonce, "proof": _proof(key, "client", challenge, nonce)})
+        response = await read_frame(reader, AUTH_TIMEOUT)
+        if not hmac.compare_digest(_token(response.get("proof")), _proof(key, "server", challenge, nonce)):
+            raise ConfigError("runtime_unavailable", "Windows worker could not be authenticated.", 503)
+        return reader, writer
+    except BaseException:
+        writer.close()
+        raise
+
+
 def _read_auth(connection):
     """Read one small authentication object without accepting unbounded input."""
     from converter.runtime.client import receive_exact
@@ -153,16 +189,8 @@ def _read_auth(connection):
 
 def connect_control(timeout):
     """Verify the peer using the current user's local rendezvous before sending RPC data."""
-    endpoint = runtime_directory() / "endpoint.json"
-    info = endpoint.lstat()
-    if info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT or not stat.S_ISREG(info.st_mode) or info.st_size > 1024:
-        raise ConfigError("unsafe_path", "Invalid Windows runtime endpoint file.", 503)
-    with endpoint.open("rb") as stream:
-        record = decode_json(stream.read(1025), max_bytes=1024)
-    if not isinstance(record, dict) or type(record.get("port")) is not int or not 1 <= record["port"] <= 65535:
-        raise ConfigError("invalid_message", "Invalid Windows runtime endpoint.", 503)
-    key = _token(record.get("key"))
-    connection = socket.create_connection(("127.0.0.1", record["port"]), timeout=AUTH_TIMEOUT)
+    port, key = _endpoint_record(runtime_directory() / "endpoint.json")
+    connection = socket.create_connection(("127.0.0.1", port), timeout=AUTH_TIMEOUT)
     try:
         challenge = _token(_read_auth(connection).get("challenge"))
         nonce = secrets.token_hex(32)

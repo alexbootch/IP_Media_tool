@@ -353,20 +353,23 @@ async def webrtc_signalling(node_id: str, body: WebRtcRequest):
 async def exchange_webrtc_request(node_id, payload):
     """Deliver a validated player or operator request to the private WebRTC socket."""
     canonical_id(node_id)
-    if WINDOWS:
-        raise HTTPException(503, "Сигналізація WebRTC у Windows ще недоступна.")
     route = await run_in_threadpool(RUNTIME.call, "worker_socket", node_id=node_id, endpoint=WEBRTC_SIGNALLING)
     if route["socket"] is None:
         raise HTTPException(409, "Нода WebRTC очікує сигнал або зупинена.")
     try:
         async with asyncio.timeout(12):
-            reader, writer = await asyncio.open_unix_connection(route["socket"])
+            if WINDOWS:
+                from converter.runtime.windows_ipc import open_worker_endpoint
+
+                reader, writer = await open_worker_endpoint(route["socket"])
+            else:
+                reader, writer = await asyncio.open_unix_connection(route["socket"])
             try:
                 await write_frame(writer, payload)
                 result = await read_frame(reader, timeout=10)
             finally:
                 writer.close()
-    except (OSError, EOFError, TimeoutError):
+    except (OSError, EOFError, TimeoutError, ConfigError):
         raise HTTPException(503, "Сигналізація WebRTC тимчасово недоступна.") from None
     status = result.get("status", 500)
     if status != 200:
