@@ -553,12 +553,21 @@ class Supervisor:
         entry.launch_stage = "gst_registry"
         with tempfile.TemporaryDirectory(prefix="ip-media-worker-preflight-") as temporary:
             environment = {**os.environ, "GST_REGISTRY": str(Path(temporary) / "registry.bin")}
-            for factory in requirements["gstreamer_factories"]:
+            factories = requirements["gstreamer_factories"]
+            gst_inspect = "gst-inspect-1.0"
+            missing_inspector = "gst-inspect-1.0 is missing on the server."
+            if os.name == "nt" and factories:
+                gstreamer = environment.get("IP_MEDIA_TOOL_GSTREAMER")
+                if not gstreamer or not Path(gstreamer).is_absolute():
+                    raise ConfigError("dependency_unavailable", "The private Windows GStreamer path is not configured.", 409)
+                gst_inspect = str(Path(gstreamer) / "bin" / "gst-inspect-1.0.exe")
+                missing_inspector = f"GStreamer inspection tool not found: {gst_inspect}."
+            for factory in factories:
                 entry.launch_stage = f"gst_probe:{factory}"
                 try:
-                    await self._probe(["gst-inspect-1.0", "--exists", factory], environment, 10, capture=False)
+                    await self._probe([gst_inspect, "--exists", factory], environment, 10, capture=False)
                 except FileNotFoundError:
-                    raise ConfigError("dependency_unavailable", "gst-inspect-1.0 is missing on the server.", 409) from None
+                    raise ConfigError("dependency_unavailable", missing_inspector, 409) from None
                 except TimeoutError:
                     raise ConfigError("timeout", f"GStreamer probe timed out for {factory}.", 409) from None
                 except ConfigError:
