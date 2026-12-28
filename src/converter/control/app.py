@@ -75,10 +75,7 @@ async def lifespan(application):
     usage = application.state.host_usage = HostUsage()
     ENCODERS.initialize()
     DECKLINK.initialize()
-    if not WINDOWS:
-        samples = [asyncio.create_task(usage.sample_host()), asyncio.create_task(usage.sample_gpu())]
-    else:
-        samples = [asyncio.create_task(usage.sample_gpu())]
+    samples = [asyncio.create_task(usage.sample_host()), asyncio.create_task(usage.sample_gpu())]
     try:
         yield
     finally:

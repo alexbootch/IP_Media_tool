@@ -124,14 +124,13 @@ class Supervisor:
 
     async def sample_process_usage(self):
         """Sample each worker's share of all host CPU time and its resident memory."""
-        page_size = os.sysconf("SC_PAGE_SIZE")
         previous_total, previous = None, {}
         while not self.closing:
             workers = self.live_processes()
             total, counters = await asyncio.to_thread(process_counters, workers)
             current, usage = {}, {}
             host_ticks = total - previous_total if total is not None and previous_total is not None else 0
-            for pid, (started, ticks, pages) in counters.items():
+            for pid, (started, ticks, resident_bytes) in counters.items():
                 identity = (workers[pid], pid)
                 key = (*identity, started)
                 current[key] = ticks
@@ -139,7 +138,7 @@ class Supervisor:
                 percent = None
                 if old is not None and ticks >= old and host_ticks > 0:
                     percent = round(100 * min(ticks - old, host_ticks) / host_ticks, 1)
-                usage[identity] = {"cpu_percent": percent, "rss_bytes": pages * page_size if pages >= 0 else None}
+                usage[identity] = {"cpu_percent": percent, "rss_bytes": resident_bytes}
             self.process_usage = usage
             previous_total, previous = total, current
             await asyncio.sleep(HOST_INTERVAL)

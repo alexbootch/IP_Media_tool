@@ -1,4 +1,4 @@
-"""Read Linux and NVIDIA resource counters and local network addresses."""
+"""Read host and NVIDIA resource counters and local network addresses."""
 
 import asyncio
 from ipaddress import ip_address
@@ -123,6 +123,11 @@ def interface_rates(previous, current, elapsed):
 
 def host_counters():
     """Read one host snapshot with a monotonic time for calculating network rates."""
+    if os.name == "nt":
+        from converter.hardware import windows_usage
+
+        network = windows_usage.interface_counters()
+        return time.monotonic(), windows_usage.cpu_times(), windows_usage.memory_usage(), network
     network = interface_counters()
     return time.monotonic(), cpu_times(), memory_usage(), network
 
@@ -199,14 +204,20 @@ def process_gpu_usage(pids):
 
 
 def process_counters(pids):
-    """Read worker counters and the host CPU tick total used as their denominator."""
+    """Read worker CPU ticks and resident bytes with their host CPU denominator."""
+    if os.name == "nt":
+        from converter.hardware import windows_usage
+
+        return windows_usage.process_counters(pids)
+    page_size = os.sysconf("SC_PAGE_SIZE")
     result = {}
     for pid in pids:
         try:
             stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
             fields = stat.rsplit(")", 1)[1].split()
             if fields[0] not in {"Z", "X"}:
-                result[pid] = (int(fields[19]), int(fields[11]) + int(fields[12]), int(fields[21]))
+                pages = int(fields[21])
+                result[pid] = (int(fields[19]), int(fields[11]) + int(fields[12]), pages * page_size if pages >= 0 else None)
         except (OSError, ValueError, IndexError):
             continue
     host_cpu = cpu_times()
