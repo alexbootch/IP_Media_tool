@@ -5,6 +5,7 @@ from fractions import Fraction
 import json
 import logging
 import math
+import os
 from pathlib import Path
 from select import select
 import sys
@@ -13,6 +14,7 @@ from types import SimpleNamespace
 
 from converter.config.validation import ConfigError, SchemaRegistry
 from converter.control.preview import MAX_JPEG, MAX_METER_CHANNELS, PACKET
+from converter.hardware.windows import gst_dll_directories
 from converter.node_sdk.gst_pipeline import check_bus, link_chain, make, play, set_enum
 from converter.node_sdk.gst_shm import gst, to_gst_buffer, video_flag_map
 from converter.node_sdk.media import GenerationRetired, ShmReader
@@ -182,6 +184,8 @@ def wait_for_audio(events, deadline):
     if events is None:
         time.sleep(timeout)
         return False
+    if os.name == "nt":
+        return events.wait(timeout)
     ready, _, _ = select((events.fd,), (), (), timeout)
     return bool(ready) and events.drain()
 
@@ -258,4 +262,5 @@ def run(node_id, runtime_socket):
 
 
 if __name__ == "__main__":
-    run(*sys.argv[1:])
+    with gst_dll_directories():
+        run(*sys.argv[1:])

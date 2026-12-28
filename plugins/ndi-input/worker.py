@@ -9,13 +9,17 @@ import tempfile
 
 from converter.config.validation import ConfigError
 from converter.node_sdk import DISCONT, NodeWorker, WorkerDiagnostic
-from converter.node_sdk.capture_wakeup import CaptureWakeup
 from converter.node_sdk.gst_pipeline import check_bus, link_chain, make, play, set_enum
 from converter.node_sdk.gst_shm import describe_caps, from_gst_buffer, gst, validate_caps, video_flag_map
 from converter.node_sdk.shm import HEADER, MAX_BYTES, SLOT, PackedRows, ring_size
 
 from .av_markers import Markers
 from .ndi_config import receive_config
+
+if os.name == "nt":
+    from .windows_bus import WindowsCaptureWakeup as CaptureWakeup
+else:
+    from converter.node_sdk.capture_wakeup import CaptureWakeup
 
 
 VIDEO_SAMPLES = 4

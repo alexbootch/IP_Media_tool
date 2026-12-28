@@ -4,13 +4,18 @@ import asyncio
 from contextlib import ExitStack
 from dataclasses import replace
 from fractions import Fraction
+import os
 import re
 
 from converter.node_sdk import DISCONT, NodeWorker, WorkerDiagnostic
-from converter.node_sdk.capture_wakeup import CaptureWakeup
 from converter.node_sdk.gst_pipeline import check_bus, decklink_id, link_chain, make, play, set_enum
 from converter.node_sdk.gst_shm import BorrowedVideo, describe_caps, gst, to_gst_buffer, video_flag_map, video_slot_wrapper
 from converter.node_sdk.shm_wakeup import ShmWakeup
+
+if os.name == "nt":
+    from .windows_bus import WindowsCaptureWakeup as CaptureWakeup
+else:
+    from converter.node_sdk.capture_wakeup import CaptureWakeup
 
 
 PIXEL_FORMATS = {"UYVY": "8bit-yuv", "v210": "10bit-yuv"}

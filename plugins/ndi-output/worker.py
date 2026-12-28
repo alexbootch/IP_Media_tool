@@ -9,12 +9,16 @@ from pathlib import Path
 import tempfile
 
 from converter.node_sdk import ConfigError, DISCONT, NodeWorker, WorkerDiagnostic
-from converter.node_sdk.capture_wakeup import CaptureWakeup
 from converter.node_sdk.gst_pipeline import check_bus, link_chain, make, play, set_enum
 from converter.node_sdk.gst_shm import BorrowedVideo, gst, to_gst_buffer, video_flag_map, video_slot_wrapper
 from converter.node_sdk.shm_wakeup import ShmWakeup
 
 from .ndi_config import send_config
+
+if os.name == "nt":
+    from .windows_bus import WindowsCaptureWakeup as CaptureWakeup
+else:
+    from converter.node_sdk.capture_wakeup import CaptureWakeup
 
 
 MAX_START_SKEW_NS = 250_000_000

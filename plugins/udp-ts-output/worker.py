@@ -3,13 +3,18 @@
 import asyncio
 from contextlib import ExitStack, contextmanager
 from ipaddress import ip_address
+import os
 from time import monotonic_ns
 
 from converter.node_sdk import DISCONT, NodeWorker, WorkerDiagnostic
 from converter.node_sdk.gst_pipeline import check_bus, link_chain, make, play
 from converter.node_sdk.gst_shm import gst
-from converter.node_sdk.capture_wakeup import CaptureWakeup
 from converter.node_sdk.shm_wakeup import ShmWakeup
+
+if os.name == "nt":
+    from .windows_bus import WindowsCaptureWakeup as CaptureWakeup
+else:
+    from converter.node_sdk.capture_wakeup import CaptureWakeup
 
 
 TS_PACKETS_PER_DATAGRAM = 7
