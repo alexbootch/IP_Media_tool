@@ -5,6 +5,9 @@ import os
 from pathlib import Path
 
 
+PROBE_PYTHON_FLAGS = ("-S", "-B", "-u")
+
+
 @contextmanager
 def gst_dll_directories():
     """Keep the configured GStreamer DLL directories registered during a Windows probe."""

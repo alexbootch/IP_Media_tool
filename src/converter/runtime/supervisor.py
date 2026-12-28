@@ -19,6 +19,7 @@ from uuid import uuid4
 from converter.config.modules import live_input_ports
 from converter.config.validation import ConfigError, canonical_id, decode_json
 from converter.hardware.resource_usage import GPU_INTERVAL, HOST_INTERVAL, process_counters, process_gpu_usage
+from converter.hardware.windows import PROBE_PYTHON_FLAGS
 from converter.node_sdk.worker import TRANSITIONS, utc_now
 from converter.node_sdk.media import GenerationRetired, endpoint_owner, endpoint_streams, validate_contract
 from converter.runtime.diagnostics import exception_details
@@ -600,8 +601,14 @@ class Supervisor:
                     await self._apply_decklink_profile(entry, lease["resource_id"], profile)
 
         entry.launch_stage = "decklink_inventory"
+        arguments = [sys.executable]
+        environment = self._environment()
+        if os.name == "nt":
+            arguments.extend(PROBE_PYTHON_FLAGS)
+            environment["PYTHONIOENCODING"] = "utf-8"
+        arguments.extend(("-m", "converter.hardware.decklink.probe"))
         try:
-            payload = await self._probe([sys.executable, "-m", "converter.hardware.decklink.probe"], self._environment(), 60)
+            payload = await self._probe(arguments, environment, 60)
         except TimeoutError:
             raise ConfigError("timeout", "DeckLink inventory probe timed out.", 409) from None
         except ConfigError:

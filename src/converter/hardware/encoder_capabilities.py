@@ -16,6 +16,8 @@ import sys
 import tempfile
 from threading import Event, Lock, Thread
 
+from converter.hardware.windows import PROBE_PYTHON_FLAGS
+
 
 LOGGER = logging.getLogger("ip-media-tool.encoder-capabilities")
 CACHE_SCHEMA = 2
@@ -94,12 +96,9 @@ class EncoderCapabilityManager:
             imports.append(source.parent / "vendor")
             if gstreamer := environment.get("IP_MEDIA_TOOL_GSTREAMER"):
                 imports.append(Path(gstreamer) / "python-gi")
-            options = {"creationflags": subprocess.CREATE_NO_WINDOW}
-            if windows_scan:
-                # Use the same startup as the working standalone Windows inventory.
-                arguments[1:1] = ["-S", "-B", "-u"]
-                environment["PYTHONIOENCODING"] = "utf-8"
-                options["stdin"] = subprocess.DEVNULL
+            arguments[1:1] = PROBE_PYTHON_FLAGS
+            environment["PYTHONIOENCODING"] = "utf-8"
+            options = {"creationflags": subprocess.CREATE_NO_WINDOW, "stdin": subprocess.DEVNULL}
         environment["PYTHONPATH"] = os.pathsep.join(map(str, imports))
         with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
             process = subprocess.Popen(arguments, stdout=stdout, stderr=stderr, env=environment, **options)

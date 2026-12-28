@@ -4,6 +4,11 @@ No capture/playout, element state changes or profile/duplex configuration.
 Device-number is the provider's global index, never an index assigned after sorting.
 """
 
+import sys
+
+if __name__ == "__main__" and sys.platform == "win32":
+    print("Запуск Python-модуля перевірки DeckLink.", file=sys.stderr, flush=True)
+
 from datetime import datetime, timezone
 from fractions import Fraction
 import hashlib
@@ -11,7 +16,6 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 
 from converter.hardware.windows import gst_dll_directories
@@ -74,12 +78,14 @@ def windows_driver_inventory():
         "ConvertTo-Json -InputObject $devices -Compress"
     )
     try:
-        response = subprocess.run(
-            [str(powershell), "-NoProfile", "-NonInteractive", "-Command", query],
-            capture_output=True, encoding="utf-8", errors="replace", timeout=12, check=True,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        )
-        devices = json.loads(response.stdout)
+        with tempfile.TemporaryFile() as output:
+            subprocess.run(
+                [str(powershell), "-NoProfile", "-NonInteractive", "-Command", query],
+                stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL, timeout=12, check=True,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            output.seek(0)
+            devices = json.loads(output.read(128 * 1024 + 1))
         if not isinstance(devices, list):
             raise ValueError("invalid PnP inventory")
     except (OSError, subprocess.SubprocessError, ValueError):
@@ -192,7 +198,9 @@ def group_boards(ports, pci_devices, pnp_devices=()):
 
 def scan():
     """Read DeckLink devices and exact provider caps without opening media streams."""
-    driver = driver_inventory()
+    driver = driver_inventory() if os.name != "nt" else None
+    if os.name == "nt":
+        print("Завантаження GStreamer для DeckLink.", file=sys.stderr, flush=True)
     import gi
 
     gi.require_version("Gst", "1.0")
@@ -207,6 +215,8 @@ def scan():
     if provider is None:
         raise RuntimeError("Не вдалося створити GStreamer DeckLink Device Provider.")
     # A direct one-shot probe avoids unrelated cameras/providers and background monitoring.
+    if os.name == "nt":
+        print("Перелік портів через DeckLink Device Provider.", file=sys.stderr, flush=True)
     devices = provider.get_devices()
     ports = {}
     errors = []
@@ -285,6 +295,9 @@ def scan():
             port["identity_status"] = "ambiguous_persistent_id"
             port["query_status"] = "partial"
             port["warnings"].append("Persistent ID повторюється; для цієї сесії порти розрізняються device-number.")
+    if driver is None:
+        print("Читання додаткових даних драйвера через Windows PnP.", file=sys.stderr, flush=True)
+        driver = driver_inventory()
     pnp_devices = driver.get("pnp_devices", [])
     boards = group_boards(result, driver["pci_devices"], pnp_devices)
     if driver.get("inventory_error"):
