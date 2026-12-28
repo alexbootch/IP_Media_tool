@@ -68,6 +68,7 @@
           "name": { "type": "string", "minLength": 1, "maxLength": 80 },
           "direction": { "enum": ["input", "output"] },
           "contract_type": { "enum": ["raw_av", "mpeg_ts"] },
+          "media_kind": { "enum": ["audio", "video"], "description": "UI hint for a raw A/V port with one kind of media." },
           "required": { "type": "boolean" }
         }
       }
@@ -81,6 +82,7 @@
           "id_prefix": { "type": "string", "maxLength": 60, "pattern": "^[a-z][a-z0-9_-]*-$" },
           "name": { "type": "string", "minLength": 1, "maxLength": 74 },
           "contract_type": { "enum": ["raw_av", "mpeg_ts"] },
+          "media_kind": { "enum": ["audio", "video"], "description": "UI hint for numbered raw A/V ports." },
           "count": { "type": "integer", "minimum": 1, "maximum": 256 },
           "collapsible": { "type": "boolean" }
         }
@@ -95,6 +97,7 @@
           "id_prefix": { "type": "string", "maxLength": 60, "pattern": "^[a-z][a-z0-9_-]*-$" },
           "name": { "type": "string", "minLength": 1, "maxLength": 74 },
           "contract_type": { "enum": ["raw_av", "mpeg_ts"] },
+          "media_kind": { "enum": ["audio", "video"], "description": "UI hint for numbered raw A/V ports." },
           "count": { "type": "integer", "minimum": 1, "maximum": 64 },
           "count_setting": { "$ref": "common.schema.json#/$defs/identifier" },
           "default_count": { "type": "integer", "minimum": 0, "maximum": 64 },

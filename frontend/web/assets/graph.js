@@ -165,6 +165,18 @@ export function initializeGraph({ request, role, notify }) {
       ?? module?.generated_outputs?.find((port) => port.id === portId && port.direction === direction);
   }
 
+  /** Resolve a port's display category independently of connection compatibility. */
+  function portMediaKind(port) {
+    if (port.contract_type === "mpeg_ts") return "mpeg-ts";
+    if (port.contract_type === "raw_av") return port.media_kind ?? "av";
+    return "unknown";
+  }
+
+  /** Describe the same categories in hints and accessible edge names. */
+  function mediaKindLabel(kind) {
+    return { av: "Відео й аудіо", video: "Відео", audio: "Аудіо", "mpeg-ts": "MPEG-TS" }[kind] ?? "";
+  }
+
   /** Resolve the input handles enabled by this instance's configured counts. */
   function configuredPorts(config, module) {
     const declared = module?.ports ?? [];
@@ -196,6 +208,7 @@ export function initializeGraph({ request, role, notify }) {
     ui.zoomOut.disabled = zoom <= MIN_ZOOM || Boolean(drag || wire || bankDrag);
     ui.zoomReset.disabled = Boolean(drag || wire || bankDrag);
     ui.zoomFit.disabled = !cards.size || Boolean(drag || wire || bankDrag);
+    const source = selection && findPort(nodes.get(selection.id), selection.portId, "output");
     for (const [id, card] of cards) {
       const config = nodes.get(id);
       const worker = workers.get(id);
@@ -232,10 +245,9 @@ export function initializeGraph({ request, role, notify }) {
       card.controls?.updateVisibility?.(!document.hidden && !$("workspace-view").hidden);
       card.controls?.updateStatus?.(runtimeReady && state === "running" ? worker : null);
       for (const port of card.ports) {
-        const source = selection && findPort(nodes.get(selection.id), selection.portId, "output");
         const possible = Boolean(port.contractType && source && selection.id !== id && source.contract_type === port.contractType && connectionEditable(config, port.id));
         port.button.disabled = !canEdit || !runtimeReady || graphBusy || Boolean(drag) || !port.contractType || (port.direction === "input" && !possible);
-        port.button.classList.toggle("is-target", port.direction === "input" && possible);
+        port.button.classList.toggle("is-target", port.direction === "input" && !port.button.disabled);
         if (port.disconnect) port.disconnect.disabled = !connectionEditable(config, port.id) || Boolean(drag || bankDrag || wire);
         if (port.direction === "output") port.button.setAttribute("aria-pressed", String(selection?.id === id && selection.portId === port.id));
       }
@@ -290,9 +302,10 @@ export function initializeGraph({ request, role, notify }) {
   }
 
   /** Draw one cubic curve for an entire media contract. */
-  function edgePath(from, to, preview = false) {
+  function edgePath(from, to, mediaKind, preview = false) {
     const bend = Math.max(34, Math.min(150, Math.abs(to.x - from.x) / 2));
     const path = document.createElementNS(SVG_NS, "path");
+    path.dataset.mediaKind = mediaKind;
     path.setAttribute("d", `M${from.x},${from.y} C${from.x + bend},${from.y} ${to.x - bend},${to.y} ${to.x},${to.y}`);
     if (preview) {
       path.classList.add("graph-edge-preview");
@@ -308,9 +321,9 @@ export function initializeGraph({ request, role, notify }) {
   }
 
   /** Give one edge a wider pointer target while keeping its visible stroke thin. */
-  function selectableEdge(from, to, config, portId, link) {
+  function selectableEdge(from, to, config, portId, link, mediaKind) {
     const group = document.createElementNS(SVG_NS, "g");
-    const line = edgePath(from, to);
+    const line = edgePath(from, to, mediaKind);
     const hit = line.cloneNode();
     hit.classList.add("graph-edge-hit");
     group.classList.add("graph-edge");
@@ -319,7 +332,8 @@ export function initializeGraph({ request, role, notify }) {
     group.setAttribute("role", "button");
     group.setAttribute("tabindex", "0");
     if (canEdit) group.setAttribute("aria-keyshortcuts", "Delete");
-    group.setAttribute("aria-label", `${nodes.get(link.source_node_id)?.name ?? "Джерело"} → ${config.name}`);
+    const route = `${nodes.get(link.source_node_id)?.name ?? "Джерело"} → ${config.name}`;
+    group.setAttribute("aria-label", [route, mediaKindLabel(mediaKind)].filter(Boolean).join(" · "));
     group.append(line, hit);
     group.addEventListener("click", () => selectEdge(config, portId, link));
     /** Support selecting a focused edge with the keyboard. */
@@ -379,10 +393,13 @@ export function initializeGraph({ request, role, notify }) {
         const output = edgeAnchor(cards.get(link.source_node_id), `output:${link.source_port_id}`);
         const input = edgeAnchor(cards.get(config.id), `input:${targetId}`);
         if (!output || !input) continue;
-        paths.append(selectableEdge(portPoint(output, bounds), portPoint(input, bounds), config, targetId, link));
+        const targetKind = input.dataset.mediaKind;
+        const mediaKind = targetKind === "audio" || targetKind === "video" ? targetKind : output.dataset.mediaKind;
+        paths.append(selectableEdge(portPoint(output, bounds), portPoint(input, bounds), config, targetId, link, mediaKind));
       }
     }
-    if (wire?.moved) paths.append(edgePath(portPoint(wire.button, bounds), planePoint(wire.x, wire.y, bounds), true));
+    if (wire?.moved) paths.append(edgePath(portPoint(wire.button, bounds),
+      planePoint(wire.x, wire.y, bounds), wire.button.dataset.mediaKind, true));
     ui.edges.replaceChildren(paths);
     paintEdgeSelection();
   }
@@ -423,12 +440,14 @@ export function initializeGraph({ request, role, notify }) {
     const row = element("div", label, "graph-port-row");
     row.dataset.direction = port.direction;
     item.dataset.direction = port.direction;
+    item.dataset.mediaKind = portMediaKind(port);
     item.dataset.nodeId = config.id;
     item.dataset.portId = port.id;
     item.setAttribute("aria-label", label);
     item.classList.toggle("is-unresolved", unresolved);
     item.classList.toggle("is-connected", Boolean(link && !unresolved));
-    item.title = link ? `${upstream?.name ?? link.source_node_id} / ${source?.name ?? link.source_port_id}` : port.name;
+    const description = link ? `${upstream?.name ?? link.source_node_id} / ${source?.name ?? link.source_port_id}` : port.name;
+    item.title = [description, mediaKindLabel(item.dataset.mediaKind)].filter(Boolean).join(" · ");
     row.append(item);
     const disconnect = link && canEdit ? button("×", () => disconnectPort(config, port.id), "graph-port-disconnect") : null;
     if (disconnect) {
@@ -453,11 +472,12 @@ export function initializeGraph({ request, role, notify }) {
   }
 
   /** Add a collapsible port group with a shared anchor on the side of its handles. */
-  function appendPortGroup(card, key, name, direction) {
+  function appendPortGroup(card, key, name, port) {
     const details = element("details", "", "graph-port-group");
-    details.dataset.direction = direction;
+    details.dataset.direction = port.direction;
     const summary = element("summary", name, "graph-port-group-summary");
     const anchor = element("span", "", "graph-port-group-anchor");
+    anchor.dataset.mediaKind = portMediaKind(port);
     anchor.setAttribute("aria-hidden", "true");
     summary.append(anchor);
     details.append(summary);
@@ -493,7 +513,7 @@ export function initializeGraph({ request, role, notify }) {
       }
       const { id, name } = port.collapse_group;
       const key = `${port.direction}:${id}`;
-      if (!groups.has(key)) groups.set(key, appendPortGroup(card, key, name, port.direction));
+      if (!groups.has(key)) groups.set(key, appendPortGroup(card, key, name, port));
       const group = groups.get(key);
       card.portGroups.set(`${port.direction}:${port.id}`, group);
       appendPort(card, config, port, group.details);

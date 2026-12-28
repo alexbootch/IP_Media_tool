@@ -14,6 +14,8 @@ def expand_port_groups(groups, direction):
         for index in range(1, group["count"] + 1):
             port = {"id": f"{group['id_prefix']}{index:02d}", "name": f"{group['name']} {index}",
                     "direction": direction, "contract_type": group["contract_type"], "required": direction == "input"}
+            if "media_kind" in group:
+                port["media_kind"] = group["media_kind"]
             if direction == "input":
                 port.update(index=index, count_setting=group["count_setting"], default_count=group["default_count"],
                             required=group.get("required", True))

@@ -10,11 +10,11 @@
   "ui": { "path": "ui.js", "stylesheet": "styles.css", "show_info": false },
   "config_schema": "config.schema.json",
   "ports": [
-    { "id": "video", "name": "Відео", "direction": "input", "contract_type": "raw_av", "required": true },
+    { "id": "video", "name": "Відео", "direction": "input", "contract_type": "raw_av", "media_kind": "video", "required": true },
     { "id": "out", "name": "Відео й аудіо", "direction": "output", "contract_type": "raw_av", "required": true }
   ],
   "input_port_groups": [
-    { "id_prefix": "audio-", "name": "Audio", "contract_type": "raw_av", "count": 63,
+    { "id_prefix": "audio-", "name": "Audio", "contract_type": "raw_av", "media_kind": "audio", "count": 63,
       "count_setting": "audio_channels", "default_count": 2, "required": false, "collapsible": true,
       "hot": true }
   ],
