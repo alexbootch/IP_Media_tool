@@ -26,6 +26,24 @@ def set_enum(element, name, nick):
         raise WorkerDiagnostic("unsupported_format", f"GStreamer rejected the value of {name}.")
 
 
+def enum_values(element, name):
+    """Read property enum nicks from either PyGObject representation of GEnumClass."""
+    enum_class = getattr(element.find_property(name), "enum_class", None)
+    if enum_class is None:
+        return set()
+    values = getattr(enum_class, "__enum_values__", None)
+    if values is not None:
+        return {value.value_nick for value in values.values()}
+
+    from gi.repository import GObject
+
+    minimum, maximum = enum_class.minimum, enum_class.maximum
+    if not 0 <= maximum - minimum <= 4096:
+        raise ValueError(f"GStreamer enum {name} exceeds the supported range.")
+    return {value.value_nick for number in range(minimum, maximum + 1)
+            if (value := GObject.enum_get_value(enum_class, number)) is not None}
+
+
 def link_chain(pipeline, *elements):
     """Add and link one branch without letting GStreamer silently skip a link."""
     for element in elements:

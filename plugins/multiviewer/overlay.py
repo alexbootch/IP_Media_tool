@@ -3,7 +3,7 @@
 from converter.node_sdk import WorkerDiagnostic
 from converter.node_sdk.gst_pipeline import link_chain, make, set_enum
 
-from .video import link_tile
+from .video import canvas_upload, link_tile
 
 
 OVERLAY_FPS = 10
@@ -36,7 +36,7 @@ class TileOverlay:
         self.app = make(Gst, "appsrc", caps=caps, is_live=True, format=Gst.Format.TIME,
                         block=False, max_buffers=1, max_bytes=0, max_time=0)
         set_enum(self.app, "leaky-type", "downstream")
-        upload = make(Gst, "cudaupload")
+        upload = canvas_upload(Gst, compositor)
         link_chain(pipeline, self.app, upload)
         link_tile(Gst, compositor, upload.get_static_pad("src"), (x, y, self.width, self.height), layer=2)
 

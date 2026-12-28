@@ -19,6 +19,6 @@
   ],
   "requirements": {
     "gstreamer_factories": ["udpsrc", "rtpjitterbuffer", "rtpmp2tdepay", "tsdemux", "appsink", "queue", "capsfilter", "audioconvert", "audioresample"],
-    "capabilities": []
+    "capabilities": [{ "provider": "gpu", "name": "nvdec", "required": false }]
   }
 }

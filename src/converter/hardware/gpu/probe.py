@@ -280,8 +280,39 @@ def cuda_devices():
     return result
 
 
+NVDEC_FACTORIES = {
+    "nvh264dec": re.compile(r"nvh264(?:device[0-9]+)?dec"),
+    "nvh265dec": re.compile(r"nvh265(?:device[0-9]+)?dec"),
+    "nvav1dec": re.compile(r"nvav1(?:device[0-9]+)?dec"),
+    "nvmpeg2videodec": re.compile(r"nvmpeg2(?:device[0-9]+)?videodec"),
+}
+
+
+def bound_cuda_ordinal(GObject, element):
+    """Read the immutable device ordinal of a GStreamer CUDA factory instance."""
+    prop = element.find_property("cuda-device-id") if element is not None else None
+    if prop is None or prop.flags & GObject.ParamFlags.WRITABLE:
+        return None
+    return int(element.get_property("cuda-device-id"))
+
+
+def factories_for_adapter(Gst, adapter_id, pattern):
+    """Find installed CUDA factory names bound to the specified NVIDIA UUID."""
+    from gi.repository import GObject
+
+    ordinals = {index for index, device in cuda_devices().items()
+                if f"nvidia:{device['uuid']}".lower() == adapter_id.lower()}
+    if not ordinals:
+        return ()
+    return tuple(sorted(
+        factory.get_name() for factory in Gst.Registry.get().get_feature_list(Gst.ElementFactory)
+        if factory.get_plugin_name() == "nvcodec" and pattern.fullmatch(factory.get_name())
+        and bound_cuda_ordinal(GObject, factory.create(None)) in ordinals
+    ))
+
+
 def probe_encoders(payload):
-    """Read GStreamer's NVENC capabilities after detecting the NVIDIA adapters."""
+    """Read device-bound NVENC capabilities and NVDEC factories from GStreamer."""
     targets = [adapter for adapter in payload["adapters"] if adapter["vendor"] == "NVIDIA" and adapter["uuid"]]
     if not targets:
         return payload
@@ -294,6 +325,7 @@ def probe_encoders(payload):
         import gi
 
         from converter.hardware.gpu import nvenc
+        from converter.node_sdk.gst_pipeline import enum_values
         from converter.node_sdk.nvenc_video import FACTORY, encoder_modes, tuning_options
 
         gi.require_version("Gst", "1.0")
@@ -342,6 +374,7 @@ def probe_encoders(payload):
         return result
 
     for adapter in targets:
+        adapter["decoders"] = []
         matching = [index for index, value in mapping.items() if value["uuid"].lower() == adapter["uuid"].lower() and value["pci_bus_id"] == adapter["pci_bus_id"]]
         if len(matching) != 1:
             adapter.update(query_status="unavailable", message="Не вдалося однозначно зіставити GPU UUID/PCI з CUDA. Можливості не приписуються іншій карті.")
@@ -353,7 +386,10 @@ def probe_encoders(payload):
     errors = []
     for factory in sorted(factories, key=lambda item: item.get_name()):
         name = factory.get_name()
-        if factory.get_plugin_name() != "nvcodec" or "auto" in name or "Encoder" not in (factory.get_metadata("klass") or ""):
+        if factory.get_plugin_name() != "nvcodec" or "auto" in name:
+            continue
+        decoder = next((base for base, pattern in NVDEC_FACTORIES.items() if pattern.fullmatch(name)), None)
+        if decoder is None and "Encoder" not in (factory.get_metadata("klass") or ""):
             continue
         try:
             element = factory.create(None)
@@ -369,6 +405,9 @@ def probe_encoders(payload):
             cuda_id = int(element.get_property("cuda-device-id"))
             adapter = next((item for item in targets if item["cuda_device_id"] == cuda_id), None)
             if adapter is None:
+                continue
+            if decoder is not None:
+                adapter["decoders"].append({"family": decoder, "element": name})
                 continue
             sink, source = [], []
             sink_strings, source_strings = [], []
@@ -403,11 +442,7 @@ def probe_encoders(payload):
                 # Device-bound H.264/HEVC omit this property when NVENC reports zero B-frames.
                 max_b_frames = 0
             lookahead = element.find_property("rc-lookahead")
-            rc_modes = []
-            rc_property = element.find_property("rc-mode") or element.find_property("rate-control")
-            if rc_property is not None:
-                enum_class = getattr(rc_property, "enum_class", None)
-                rc_modes = sorted({value.value_nick for value in getattr(enum_class, "__enum_values__", {}).values()})
+            rc_modes = sorted(enum_values(element, "rc-mode") or enum_values(element, "rate-control"))
             plugin = factory.get_plugin()
             # Retain exact per-format/per-memory caps for later route validation; global maxima are UI summaries only.
             entry = {

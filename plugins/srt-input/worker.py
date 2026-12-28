@@ -6,6 +6,7 @@ from ipaddress import ip_address
 import re
 
 from converter.node_sdk import ConfigError, DISCONT, NodeWorker, WorkerDiagnostic
+from converter.hardware.gpu.probe import NVDEC_FACTORIES, factories_for_adapter
 from converter.node_sdk.gst_pipeline import check_bus, link_chain, make, play
 from converter.node_sdk.capture_wakeup import CaptureWakeup
 from converter.node_sdk.gst_shm import describe_caps, from_gst_buffer, gst, validate_caps, video_flag_map
@@ -215,6 +216,19 @@ class ContainerInputWorker(NodeWorker):
         finally:
             self.wakeup.notify()
 
+    def hardware_decoders(self, candidates):
+        """Resolve NVDEC on the selected adapter or retain automatic backend selection."""
+        adapter = self.settings.get("gpu_id")
+        if not adapter or not candidates:
+            return candidates
+        pattern = NVDEC_FACTORIES.get(candidates[0])
+        if pattern is None:
+            return ()
+        try:
+            return factories_for_adapter(self.Gst, adapter, pattern)
+        except (OSError, RuntimeError, AttributeError):
+            return ()
+
     def video_chain(self, structure):
         """Select the parser and an installed decoder for the announced video stream."""
         Gst = self.Gst
@@ -224,7 +238,7 @@ class ContainerInputWorker(NodeWorker):
         codec, parser_name, software, hardware = VIDEO_CODECS[media_type]
         self.metrics["video_codec"] = codec
         if self.settings.get("hardware_decode", False):
-            self.decoder = next((name for name in hardware if name not in self.rejected_decoders
+            self.decoder = next((name for name in self.hardware_decoders(hardware) if name not in self.rejected_decoders
                                  and Gst.ElementFactory.find(name) is not None), None)
         self.hardware = self.decoder is not None
         if not self.hardware:

@@ -270,11 +270,26 @@ export function mount(container, { readOnly, request }) {
     readOnly, help: "0 — автоматично. JPEG XS завжди декодується на CPU.",
   });
   Object.assign(jpegxsThreads, { type: "number", min: "0", max: "2147483647", step: "1", required: true });
+  const gpu = appendField(fields, "Відеокарта для декодування", selectField([["", "Автоматично"]], ""), { readOnly });
+  let adapters = [];
   let dirty = false;
+
+  /** Preserve the selected UUID while refreshing the available NVDEC devices. */
+  function updateGpu(selected = gpu.value) {
+    const choices = adapters.map((adapter) =>
+      new Option(`${adapter.display_name} · ${adapter.pci_bus_id}`, adapter.adapter_id));
+    if (selected && !adapters.some((adapter) => adapter.adapter_id === selected)) {
+      choices.push(new Option("Збережена відеокарта недоступна", selected));
+    }
+    gpu.replaceChildren(new Option("Автоматично", ""), ...choices);
+    gpu.value = selected;
+    gpu.disabled = readOnly || !hardware.checked;
+  }
 
   /** Preserve edits when the control plane sends a newer snapshot. */
   function markDirty(event) {
     dirty = true;
+    if (event.target === hardware) updateGpu();
     if (event.target === mode) address.setMode(mode.value);
   }
 
@@ -287,7 +302,8 @@ export function mount(container, { readOnly, request }) {
       if (!host) throw new Error("Вкажіть адресу відправника SRT.");
       return { mode: mode.value, container: format.value, address: host, port: port.valueAsNumber,
         latency_ms: latency.valueAsNumber, stream_id: streamId.value, hardware_decode: hardware.checked,
-        jpegxs_threads: jpegxsThreads.valueAsNumber };
+        jpegxs_threads: jpegxsThreads.valueAsNumber,
+        ...(gpu.value ? { gpu_id: gpu.value } : {}) };
     },
     /** Load saved receiver settings while the form is untouched. */
     updateConfig(config) {
@@ -300,10 +316,14 @@ export function mount(container, { readOnly, request }) {
       latency.value = settings.latency_ms ?? 125;
       streamId.value = settings.stream_id ?? "";
       hardware.checked = settings.hardware_decode ?? false;
+      updateGpu(settings.gpu_id ?? "");
       jpegxsThreads.value = settings.jpegxs_threads ?? 0;
     },
-    /** Keep configuration editable independently of current device inventory. */
-    updateCapabilities() {},
+    /** List adapters with verified NVDEC factories. */
+    updateCapabilities(result) {
+      adapters = result?.stale ? [] : (result?.adapters ?? []).filter((adapter) => adapter.decoders?.length);
+      updateGpu();
+    },
     /** Release this instance's settings form. */
     unmount() {
       address.unmount();

@@ -11,6 +11,7 @@
     "rtp_latency_ms": { "type": "integer", "minimum": 0, "maximum": 2000, "default": 100 },
     "multicast_interface": { "type": "string", "maxLength": 15, "pattern": "^[A-Za-z0-9_.-]*$" },
     "hardware_decode": { "type": "boolean", "default": false },
+    "gpu_id": { "type": "string", "pattern": "^nvidia:GPU-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$" },
     "jpegxs_threads": { "type": "integer", "minimum": 0, "maximum": 2147483647, "default": 0 }
   }
 }

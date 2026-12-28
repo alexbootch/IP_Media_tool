@@ -1,7 +1,9 @@
 """Build the multiviewer's CUDA canvas and independent SHM input branches."""
 
+import re
 from math import isqrt
 
+from converter.hardware.gpu.probe import factories_for_adapter
 from converter.node_sdk import WorkerDiagnostic
 from converter.node_sdk.gst_pipeline import link_chain, make, set_enum
 
@@ -23,10 +25,30 @@ def tile_bounds(index, count, width, height):
     return left, top, right - left, bottom - top
 
 
-def build_canvas(Gst, pipeline, width, height, fps, bitrate):
+def canvas_encoder(Gst, adapter_id):
+    """Resolve a selected NVIDIA UUID to a device-bound H.264 encoder."""
+    if adapter_id is None:
+        return "nvh264enc"
+    try:
+        factories = factories_for_adapter(Gst, adapter_id, re.compile(r"nvh264(?:device[0-9]+)?enc"))
+    except (OSError, RuntimeError, AttributeError) as error:
+        raise WorkerDiagnostic("hardware_unavailable", f"CUDA inventory failed: {error}") from None
+    if not factories:
+        raise WorkerDiagnostic("hardware_unavailable", "The selected NVIDIA GPU exposes no device-bound H.264 encoder.")
+    return factories[0]
+
+
+def canvas_upload(Gst, compositor):
+    """Upload video to the same CUDA device that owns the canvas."""
+    return make(Gst, "cudaupload", cuda_device_id=compositor.get_property("cuda-device-id"))
+
+
+def build_canvas(Gst, pipeline, width, height, fps, bitrate, adapter_id=None):
     """Link a live black canvas, CUDA compositor and one low-delay H.264 encoder."""
-    encoder = make(Gst, "nvh264enc", bitrate=bitrate, gop_size=fps // 2, bframes=0,
+    encoder = make(Gst, canvas_encoder(Gst, adapter_id), bitrate=bitrate, gop_size=fps // 2,
                    rc_lookahead=0, zerolatency=True)
+    if encoder.find_property("bframes") is not None:
+        encoder.set_property("bframes", 0)
     set_enum(encoder, "preset", "p1")
     set_enum(encoder, "tune", "ultra-low-latency")
     set_enum(encoder, "rc-mode", "cbr")
@@ -46,7 +68,7 @@ def build_canvas(Gst, pipeline, width, height, fps, bitrate):
     black = make(Gst, "videotestsrc", is_live=True)
     set_enum(black, "pattern", "black")
     seed = Gst.Caps.from_string(f"video/x-raw,format=NV12,width=160,height=90,framerate={fps}/1,colorimetry=bt709")
-    upload = make(Gst, "cudaupload")
+    upload = canvas_upload(Gst, compositor)
     link_chain(pipeline, black, make(Gst, "capsfilter", caps=seed), upload)
     link_tile(Gst, compositor, upload.get_static_pad("src"), (0, 0, width, height), layer=0)
     return compositor, tee
@@ -100,5 +122,5 @@ def input_chain(Gst, video, compositor):
         supported = "I422_10LE" if pixel_format == "v210" else "NV12"
         system_caps = Gst.Caps.from_string(f"video/x-raw,format={supported}")
         chain.extend((make(Gst, "videoconvert"), make(Gst, "capsfilter", caps=system_caps)))
-    chain.append(make(Gst, "cudaupload"))
+    chain.append(canvas_upload(Gst, compositor))
     return app, chain

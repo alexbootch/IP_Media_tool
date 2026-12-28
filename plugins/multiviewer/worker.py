@@ -56,7 +56,7 @@ class Worker(NodeWorker):
                        for port in self.context.ports if port["direction"] == "input"}
         self.pipeline = self.Gst.Pipeline.new("multiviewer")
         self.compositor, self.tee = build_canvas(self.Gst, self.pipeline, self.width, self.height,
-                                                 self.fps, settings.get("bitrate_kbps", 4000))
+                                                 self.fps, settings.get("bitrate_kbps", 4000), settings.get("gpu_id"))
         self.audio_app, self.audio_tee = build_audio(self.Gst, self.pipeline)
         self.overlays = {
             port: TileOverlay(self.Gst, self.pipeline, self.compositor,

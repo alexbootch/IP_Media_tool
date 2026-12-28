@@ -16,7 +16,20 @@ export function mount(container, { readOnly, manifest }) {
   const size = appendField(form, "Розмір кадру", selectField([["720p", "720p"], ["1080p", "1080p"]], "1080p"), { readOnly });
   const fps = appendField(form, "Кадрів за секунду", selectField([["25", "25"], ["30", "30"], ["50", "50"], ["60", "60"]], "50"), { readOnly });
   const bitrate = appendField(form, "Бітрейт, кбіт/с", numberInput(250, 50000), { readOnly });
+  const gpu = appendField(form, "Відеокарта NVIDIA", selectField([["", "Автоматично"]], ""), { readOnly });
+  let adapters = [];
   let tileNames;
+
+  /** Preserve the selected UUID across device discovery and configuration reloads. */
+  function updateGpu(selected = gpu.value) {
+    const choices = adapters.map((adapter) =>
+      new Option(`${adapter.display_name} · ${adapter.pci_bus_id}`, adapter.adapter_id));
+    if (selected && !adapters.some((adapter) => adapter.adapter_id === selected)) {
+      choices.push(new Option("Збережена відеокарта недоступна", selected));
+    }
+    gpu.replaceChildren(new Option("Автоматично", ""), ...choices);
+    gpu.value = selected;
+  }
   container.append(form);
   return {
     /** Return the canvas settings after checking the numeric fields. */
@@ -25,6 +38,7 @@ export function mount(container, { readOnly, manifest }) {
         throw new Error(`Вкажіть від 1 до ${group.count} входів і бітрейт від 250 до 50 000 кбіт/с.`);
       }
       return { input_count: inputs.valueAsNumber, video_size: size.value, fps: Number(fps.value), bitrate_kbps: bitrate.valueAsNumber,
+        ...(gpu.value ? { gpu_id: gpu.value } : {}),
         ...(tileNames === undefined ? {} : { tile_names: tileNames }) };
     },
     /** Restore saved values or initialize a new multiviewer. */
@@ -35,9 +49,20 @@ export function mount(container, { readOnly, manifest }) {
       size.value = settings.video_size ?? "1080p";
       fps.value = settings.fps ?? 50;
       bitrate.value = settings.bitrate_kbps ?? 4000;
+      updateGpu(settings.gpu_id ?? "");
     },
-    /** Accept capability refreshes without replacing the settings draft. */
-    updateCapabilities() {},
+    /** Show adapters that support the CUDA canvas and its fixed NVENC settings. */
+    updateCapabilities(result) {
+      adapters = result?.stale ? [] : (result?.adapters ?? []).filter((adapter) =>
+        adapter.codecs?.some((codec) => codec.codec === "h264" &&
+          codec.format_modes?.some((mode) => mode.features === "memory:CUDAMemory" && mode.formats.includes("NV12")) &&
+          codec.encoder_modes?.some((mode) => mode.profile === "constrained-baseline" &&
+            mode.formats.some(({ format }) => format === "NV12")) &&
+          codec.encoder_options?.preset?.includes("p1") &&
+          codec.encoder_options?.tune?.includes("ultra-low-latency") &&
+          codec.encoder_options?.rate_control?.includes("cbr")));
+      updateGpu();
+    },
     /** Remove the form owned by this module. */
     unmount() { form.remove(); },
   };

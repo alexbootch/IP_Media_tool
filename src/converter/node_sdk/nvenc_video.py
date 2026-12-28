@@ -2,7 +2,7 @@
 
 import re
 
-from converter.node_sdk.gst_pipeline import make
+from converter.node_sdk.gst_pipeline import enum_values, make
 
 
 FACTORY = {
@@ -59,12 +59,6 @@ def input_caps(Gst, fmt, mode=None):
         w, h, n, d = mode
         spec += f",width={w},height={h},framerate={n}/{d}"
     return Gst.Caps.from_string(spec)
-
-
-def enum_values(element, name):
-    """Read the enum nicks of a property on this encoder class."""
-    prop = element.find_property(name)
-    return {item.value_nick for item in getattr(getattr(prop, "enum_class", None), "__enum_values__", {}).values()}
 
 
 def tuning_options(encoder):

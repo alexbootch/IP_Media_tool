@@ -19,6 +19,6 @@
   ],
   "requirements": {
     "gstreamer_factories": ["srtsrc", "tsdemux", "matroskademux", "appsrc", "appsink", "queue", "h264parse", "h265parse", "mpegvideoparse", "av1parse", "avdec_h264", "avdec_h265", "avdec_mpeg2video", "aacparse", "avdec_aac", "audioconvert", "audioresample", "capsfilter"],
-    "capabilities": []
+    "capabilities": [{ "provider": "gpu", "name": "nvdec", "required": false }]
   }
 }

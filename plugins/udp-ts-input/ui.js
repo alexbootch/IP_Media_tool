@@ -188,7 +188,21 @@ export function mount(container, { readOnly }) {
     readOnly, help: "0 — автоматично. JPEG XS декодується на CPU.",
   });
   Object.assign(threads, { type: "number", min: "0", max: "2147483647", required: true });
+  const gpu = appendField(fields, "Відеокарта для декодування", selectField([["", "Автоматично"]], ""), { readOnly });
+  let adapters = [];
   let dirty = false;
+
+  /** Preserve the selected UUID while refreshing the available NVDEC devices. */
+  function updateGpu(selected = gpu.value) {
+    const choices = adapters.map((adapter) =>
+      new Option(`${adapter.display_name} · ${adapter.pci_bus_id}`, adapter.adapter_id));
+    if (selected && !adapters.some((adapter) => adapter.adapter_id === selected)) {
+      choices.push(new Option("Збережена відеокарта недоступна", selected));
+    }
+    gpu.replaceChildren(new Option("Автоматично", ""), ...choices);
+    gpu.value = selected;
+    gpu.disabled = readOnly || !hardware.checked;
+  }
 
   /** Show the jitter buffer only for RTP. */
   function updateMode() {
@@ -199,6 +213,7 @@ export function mount(container, { readOnly }) {
   /** Preserve edits and update protocol-specific visibility. */
   function onEdit(event) {
     dirty = true;
+    if (event.target === hardware) updateGpu();
     if (event.target === mode) updateMode();
   }
 
@@ -209,7 +224,8 @@ export function mount(container, { readOnly }) {
     readSettings() {
       return { mode: mode.value, address: address.value.trim(), port: port.valueAsNumber,
         multicast_interface: iface.value.trim(), rtp_latency_ms: latency.valueAsNumber,
-        hardware_decode: hardware.checked, jpegxs_threads: threads.valueAsNumber };
+        hardware_decode: hardware.checked, jpegxs_threads: threads.valueAsNumber,
+        ...(gpu.value ? { gpu_id: gpu.value } : {}) };
     },
     /** Load the saved settings or initialize a local receiver. */
     updateConfig(config) {
@@ -221,11 +237,15 @@ export function mount(container, { readOnly }) {
       iface.value = settings.multicast_interface ?? "";
       latency.value = settings.rtp_latency_ms ?? 100;
       hardware.checked = settings.hardware_decode ?? false;
+      updateGpu(settings.gpu_id ?? "");
       threads.value = settings.jpegxs_threads ?? 0;
       updateMode();
     },
-    /** Decoder capabilities are resolved by the worker when caps arrive. */
-    updateCapabilities() {},
+    /** List adapters with verified NVDEC factories. */
+    updateCapabilities(result) {
+      adapters = result?.stale ? [] : (result?.adapters ?? []).filter((adapter) => adapter.decoders?.length);
+      updateGpu();
+    },
     /** Release this form's controls and listeners. */
     unmount() {
       fields.removeEventListener("input", onEdit);
