@@ -2,6 +2,7 @@
 
 import asyncio
 from dataclasses import replace
+import os
 from threading import Lock
 
 from converter.node_sdk import DISCONT, NodeWorker, WorkerDiagnostic
@@ -33,6 +34,7 @@ class Worker(NodeWorker):
         self.sample_wake_pending = False
         self.sample_handlers = []
         self.bus_fd = self.signal_timer = None
+        self.windows_bus = self.bus_error = None
         self.bus_ready = False
         self.markers = None
         self.Gst = gst()
@@ -75,9 +77,15 @@ class Worker(NodeWorker):
         link_chain(self.pipeline, audio, capture_caps, make(self.Gst, "audioconvert"), float_caps, self.sinks["audio"])
         for sink in self.sinks.values():
             self.sample_handlers.append((sink, sink.connect("new-sample", self.on_sample)))
-        bus_fd = self.pipeline.get_bus().get_pollfd().fd
-        self.capture_loop.add_reader(bus_fd, self.on_bus_ready)
-        self.bus_fd = bus_fd
+        bus = self.pipeline.get_bus()
+        if os.name == "nt":
+            from .windows_bus import BusWakeup
+
+            self.windows_bus = BusWakeup(bus, self.capture_loop, self.on_windows_bus_ready)
+        else:
+            bus_fd = bus.get_pollfd().fd
+            self.capture_loop.add_reader(bus_fd, self.on_bus_ready)
+            self.bus_fd = bus_fd
         play(self.Gst, self.pipeline)
         await self.context.set_state("waiting_signal")
         self.task = asyncio.create_task(self.consume())
@@ -93,6 +101,12 @@ class Worker(NodeWorker):
     def on_bus_ready(self):
         """Request a single wakeup until consume clears the GStreamer bus."""
         self.capture_loop.remove_reader(self.bus_fd)
+        self.bus_ready = True
+        self.capture_ready.set()
+
+    def on_windows_bus_ready(self, error):
+        """Wake the capture loop for a queued bus message or a Win32 wait error."""
+        self.bus_error = error
         self.bus_ready = True
         self.capture_ready.set()
 
@@ -117,8 +131,13 @@ class Worker(NodeWorker):
                 self.sample_wake_pending = False
             if self.bus_ready:
                 self.bus_ready = False
+                if self.bus_error is not None:
+                    raise WorkerDiagnostic("pipeline_error", f"SDI GStreamer bus wait failed (Win32 {self.bus_error}).")
                 check_bus(self.Gst, self.pipeline)
-                loop.add_reader(self.bus_fd, self.on_bus_ready)
+                if self.windows_bus is not None:
+                    self.windows_bus.rearm()
+                else:
+                    loop.add_reader(self.bus_fd, self.on_bus_ready)
             now = loop.time()
             # Give each stream a turn even when the other has a backlog.
             for _ in range(VIDEO_SINK_BUFFERS):
@@ -334,6 +353,9 @@ class Worker(NodeWorker):
         if getattr(self, "bus_fd", None) is not None:
             self.capture_loop.remove_reader(self.bus_fd)
             self.bus_fd = None
+        if getattr(self, "windows_bus", None) is not None:
+            await self.windows_bus.close()
+            self.windows_bus = None
         handlers = getattr(self, "sample_handlers", [])
         for sink, handler in handlers:
             sink.disconnect(handler)
