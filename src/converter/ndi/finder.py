@@ -1,10 +1,33 @@
 """Short-lived GStreamer NDI device provider."""
 
 import json
+import os
+from pathlib import Path
 import sys
 import time
 
+from converter.hardware.windows import gst_dll_directories
 from converter.ndi.discovery import MAX_SOURCES, SEARCH_SECONDS
+
+
+def configure_windows_ndi():
+    """Recover the NDI 6 runtime path after a fresh installation if needed."""
+    import winreg
+
+    variable = "NDI_RUNTIME_DIR_V6"
+    current = os.environ.get(variable)
+    if current and (Path(current) / "Processing.NDI.Lib.x64.dll").is_file():
+        return
+    location = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, location) as environment:
+            installed, _ = winreg.QueryValueEx(environment, variable)
+    except OSError:
+        return
+    if isinstance(installed, str):
+        directory = Path(os.path.expandvars(installed))
+        if directory.is_absolute() and (directory / "Processing.NDI.Lib.x64.dll").is_file():
+            os.environ[variable] = str(directory)
 
 
 def find_sources():
@@ -39,7 +62,10 @@ def find_sources():
 
 def main():
     """Write the snapshot for the API helper process."""
-    print(json.dumps(find_sources(), ensure_ascii=True))
+    if os.name == "nt":
+        configure_windows_ndi()
+    with gst_dll_directories():
+        print(json.dumps(find_sources(), ensure_ascii=True))
 
 
 if __name__ == "__main__":

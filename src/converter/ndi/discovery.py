@@ -12,6 +12,7 @@ import tempfile
 from threading import BoundedSemaphore
 
 from converter.config.validation import ConfigError
+from converter.hardware.windows import PROBE_PYTHON_FLAGS
 
 
 LOGGER = logging.getLogger("ip-media-tool.ndi-discovery")
@@ -99,19 +100,33 @@ def run_finder(config):
     with tempfile.TemporaryDirectory(prefix="ip-media-ndi-find-") as temporary:
         directory = Path(temporary)
         (directory / "ndi-config.v1.json").write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
+        arguments = [sys.executable]
+        source = Path(__file__).resolve().parents[2]
+        imports = [source]
+        options = {}
         environment = {
             **os.environ,
             "NDI_CONFIG_DIR": temporary,
             "PYTHONDONTWRITEBYTECODE": "1",
-            "PYTHONPATH": str(Path(__file__).resolve().parents[2]),
-            "GST_REGISTRY": str(directory / "registry.bin"),
             "GST_DEBUG": "0",
         }
+        if os.name == "nt":
+            runtime = Path(environment.get("IP_MEDIA_TOOL_GSTREAMER", ""))
+            bindings = runtime / "python-gi"
+            if not runtime.is_absolute() or not (bindings / "gi").is_dir():
+                raise ConfigError("dependency_unavailable", "Не знайдено Python GI у встановленому GStreamer для Windows.", 503)
+            arguments.extend(PROBE_PYTHON_FLAGS)
+            imports.extend((source.parent / "vendor", bindings))
+            options["creationflags"] = subprocess.CREATE_NO_WINDOW
+            environment.setdefault("GST_REGISTRY", str(directory / "registry.bin"))
+        else:
+            environment["GST_REGISTRY"] = str(directory / "registry.bin")
+        environment["PYTHONPATH"] = os.pathsep.join(map(str, imports))
         try:
             result = subprocess.run(
-                [sys.executable, "-m", "converter.ndi.finder"],
+                [*arguments, "-m", "converter.ndi.finder"],
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                env=environment, timeout=PROCESS_TIMEOUT, check=False,
+                env=environment, timeout=PROCESS_TIMEOUT, check=False, **options,
             )
         except subprocess.TimeoutExpired:
             raise ConfigError("timeout", "NDI discovery did not finish in time.", 504) from None
