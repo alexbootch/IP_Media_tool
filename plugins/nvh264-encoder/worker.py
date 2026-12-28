@@ -1,9 +1,10 @@
 """Encode raw A/V into a packet-aligned MPEG-TS SHM generation."""
 
 import asyncio
-from contextlib import ExitStack
+from contextlib import AsyncExitStack
 from dataclasses import replace
 from fractions import Fraction
+import os
 from time import monotonic_ns
 
 from converter.node_sdk import DISCONT, NodeWorker, WorkerDiagnostic
@@ -70,7 +71,7 @@ class Worker(NodeWorker):
             self.metrics["shm_skipped"] += frame.skipped
         return video, frame
 
-    async def feed(self, video_endpoint, video_app, audio, first_frame, *, wakeup):
+    async def feed(self, video_endpoint, video_app, audio, first_frame, *, wakeup, bus_watch=None):
         """Pace independent SHM streams using one timestamp offset for picture and sound."""
         Gst = self.Gst
         loop = asyncio.get_running_loop()
@@ -85,6 +86,8 @@ class Worker(NodeWorker):
         origin = anchor = None
         while True:
             check_bus(Gst, self.pipeline)
+            if bus_watch is not None:
+                bus_watch.rearm()
             clock, base = self.pipeline.get_clock(), self.pipeline.get_base_time()
             now = max(0, clock.get_time() - base) if clock is not None and base not in (0, Gst.CLOCK_TIME_NONE) else None
             wall_time = loop.time()
@@ -240,7 +243,7 @@ class Worker(NodeWorker):
             raise WorkerDiagnostic("unsupported_format", "MPEG-TS encoding needs fixed-rate raw video.")
         Gst = self.Gst
         await self.context.set_state("waiting_signal")
-        cleanup = ExitStack()
+        cleanup = AsyncExitStack()
         try:
             wakeup = CaptureWakeup(Gst)
             try:
@@ -264,8 +267,18 @@ class Worker(NodeWorker):
             app = self.make_source(Gst.Caps.from_string(video["caps"]), 4)
             self.link_mux_branch(mux, 256, [app, *encoded, queue(Gst)])
             tracks = add_audio(self, contract["audio"], mux)
-            wakeup.watch_bus(self.pipeline)
-            cleanup.callback(wakeup.unwatch_bus, self.pipeline)
+            bus_watch = None
+            if os.name == "nt":
+                from .windows_bus import BusWakeup
+
+                try:
+                    bus_watch = BusWakeup(self.pipeline.get_bus(), wakeup.ready)
+                except OSError as error:
+                    raise WorkerDiagnostic("pipeline_error", "Cannot watch the Windows NVENC GStreamer bus.") from error
+                cleanup.push_async_callback(bus_watch.close)
+            else:
+                wakeup.watch_bus(self.pipeline)
+                cleanup.callback(wakeup.unwatch_bus, self.pipeline)
             cleanup.callback(self.sink.disconnect, self.sink.connect("new-sample", wakeup.on_sample))
             audio_sources = [branch[0] for branches in tracks.values() for branch in branches]
             for source in (app, *audio_sources):
@@ -283,10 +296,10 @@ class Worker(NodeWorker):
                 # A field-order sample read before initialization is older than the live start.
                 first_frame = None
                 self.last_output = asyncio.get_running_loop().time()
-            await self.feed(video["endpoint_id"], app, tracks, first_frame, wakeup=wakeup)
+            await self.feed(video["endpoint_id"], app, tracks, first_frame, wakeup=wakeup, bus_watch=bus_watch)
         finally:
             try:
-                cleanup.close()
+                await cleanup.aclose()
             finally:
                 await self.release_pipeline()
 
