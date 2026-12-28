@@ -1,6 +1,7 @@
 """Convert raw video only as required by the selected MPEG-TS encoder."""
 
 from fractions import Fraction
+import os
 
 from converter.node_sdk import WorkerDiagnostic
 from converter.node_sdk.gst_pipeline import make, set_enum
@@ -151,10 +152,10 @@ def key_interval_frames(settings, fps_num, fps_den):
     return max(1, round(seconds * Fraction(fps_num, fps_den)))
 
 
-def linear_deinterlacer(Gst, *, alternate=False):
+def linear_deinterlacer(Gst, *, strict=False):
     """Convert both fields to full progressive frames at their original cadence."""
     element = make(Gst, "deinterlace")
-    set_enum(element, "mode", "auto-strict" if alternate else "interlaced")
+    set_enum(element, "mode", "auto-strict" if strict else "interlaced")
     set_enum(element, "fields", "all")
     set_enum(element, "method", "linear")
     return element
@@ -169,7 +170,8 @@ def nvenc_progressive_input(Gst, raw, description, source, target, pixel_format)
         field_caps = raw.copy()
         field_caps.set_value("format", intermediate)
         chain.extend((make(Gst, "videoconvert"), make(Gst, "capsfilter", caps=field_caps)))
-    chain.append(linear_deinterlacer(Gst, alternate=description["interlace_mode"] == "alternate"))
+    # Auto-strict translates fixed downstream picture rates back to the input frame rate.
+    chain.append(linear_deinterlacer(Gst, strict=os.name == "nt" or description["interlace_mode"] == "alternate"))
     if intermediate != pixel_format or source[:2] != target[:2]:
         converter = "videoconvertscale" if source[:2] != target[:2] else "videoconvert"
         chain.append(make(Gst, converter))

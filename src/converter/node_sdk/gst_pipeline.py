@@ -75,7 +75,8 @@ def check_bus(Gst, pipeline, *, allow_eos=False, handle_error=None):
             factory = source.get_factory() if isinstance(source, Gst.Element) else None
             name = factory.get_name() if factory is not None else "pipeline"
             if name == "appsrc" and re.fullmatch(
-                r"(?:sdi-(?:video-source|audio-source-[0-9]{1,2})|webrtc-(?:video|audio)-source)", source.get_name(),
+                r"(?:sdi-(?:video-source|audio-source-[0-9]{1,2})|webrtc-(?:video|audio)-source"
+                r"|nvenc-(?:video-source|audio-source-[0-9]{3}-[12]))", source.get_name(),
             ):
                 name = f"{name} ({source.get_name()})"
             detail = message.parse_error_details()

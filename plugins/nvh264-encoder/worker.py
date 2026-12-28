@@ -38,10 +38,10 @@ class Worker(NodeWorker):
             return self.reader.read(endpoint, newest=newest, wrap_video=self.wrap_video_slot)
         return self.reader.read(endpoint, newest=newest)
 
-    def make_source(self, caps, maximum):
-        """Provide live TIME buffers while keeping the software encoder's backlog bounded."""
+    def make_source(self, caps, maximum, *, name):
+        """Create a named live appsrc with a bounded backlog."""
         Gst = self.Gst
-        return make(Gst, "appsrc", caps=caps, is_live=True, format=Gst.Format.TIME,
+        return make(Gst, "appsrc", name=name, caps=caps, is_live=True, format=Gst.Format.TIME,
                     do_timestamp=False, block=False, max_bytes=0, max_buffers=maximum)
 
     def link_mux_branch(self, mux, pid, chain):
@@ -264,7 +264,7 @@ class Worker(NodeWorker):
             self.sink = make(Gst, "appsink", sync=False, **{"async": False},
                              max_buffers=32, wait_on_eos=False, enable_last_sample=False, emit_signals=True)
             link_chain(self.pipeline, mux, self.sink)
-            app = self.make_source(Gst.Caps.from_string(video["caps"]), 4)
+            app = self.make_source(Gst.Caps.from_string(video["caps"]), 4, name="nvenc-video-source")
             self.link_mux_branch(mux, 256, [app, *encoded, queue(Gst)])
             tracks = add_audio(self, contract["audio"], mux)
             bus_watch = None

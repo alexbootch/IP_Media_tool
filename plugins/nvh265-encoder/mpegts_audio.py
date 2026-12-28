@@ -55,12 +55,13 @@ def add_audio(worker, tracks, mux):
             source = make(Gst, "audiotestsrc", is_live=True)
             set_enum(source, "wave", "silence")
             worker.link_mux_branch(mux, 257 + index, [source, *tail])
-        for endpoint, slots in routes.items():
+        for branch_index, (endpoint, slots) in enumerate(routes.items(), 1):
             track = descriptions[endpoint]
             original, rate = track["format"], track["sample_rate"]
             if original not in PCM_BYTES:
                 raise WorkerDiagnostic("unsupported_format", "MPEG-TS audio encoding needs interleaved S16LE, S32LE or F32LE PCM.")
-            app = worker.make_source(pcm_caps(Gst, original, rate), 12)
+            app = worker.make_source(pcm_caps(Gst, original, rate), 12,
+                                     name=f"nvenc-audio-source-{257 + index}-{branch_index}")
             branch = [app]
             if original != fmt:
                 convert = make(Gst, "audioconvert")
