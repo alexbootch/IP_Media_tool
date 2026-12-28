@@ -71,4 +71,5 @@ class ShmWakeup:
 
 
 if os.name == "nt":
+    from converter.node_sdk.windows_shm import ShmCommitEvents as ShmCommitEvents
     from converter.node_sdk.windows_shm import ShmWakeup as ShmWakeup

@@ -41,7 +41,11 @@
       "required": ["worker_path", "source_port_id"],
       "properties": {
         "worker_path": { "type": "string", "maxLength": 256, "pattern": "^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)*[A-Za-z0-9_][A-Za-z0-9_.-]*\\.py$" },
-        "source_port_id": { "$ref": "common.schema.json#/$defs/identifier" }
+        "source_port_id": { "$ref": "common.schema.json#/$defs/identifier" },
+        "platforms": {
+          "type": "array", "minItems": 1, "uniqueItems": true,
+          "items": { "enum": ["linux", "windows"] }
+        }
       }
     },
     "ui": {

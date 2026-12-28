@@ -233,11 +233,7 @@ def node_editor(current=Depends(identity)):
 @app.get("/api/node-modules")
 def node_modules(current=Depends(identity)):
     """List registered node types without importing or starting their workers."""
-    catalog = MODULES.snapshot()
-    if WINDOWS:
-        for module in catalog["modules"]:
-            module.pop("preview", None)
-    return catalog
+    return MODULES.snapshot()
 
 
 @app.get("/assets/node-modules/{node_type}/{asset}")
@@ -384,8 +380,6 @@ async def exchange_webrtc_request(node_id, payload):
 @app.get("/api/nodes/{node_id}/preview.mjpg")
 async def node_preview(node_id: str, request: Request, viewer: PreviewViewerId, current=Depends(identity)):
     """Stream an authenticated input preview as multipart in-memory JPEG frames."""
-    if WINDOWS:
-        raise HTTPException(503, "Прев’ю у Windows ще недоступне.")
     config = await run_in_threadpool(NODES.get, node_id)
     preview = MODULES.get_preview(config["type"])
     if preview is None:

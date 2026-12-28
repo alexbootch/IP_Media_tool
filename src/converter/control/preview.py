@@ -8,9 +8,11 @@ import logging
 import os
 from pathlib import Path
 import struct
+import subprocess
 import sys
 
 from converter.config.validation import ConfigError
+from converter.hardware.windows import PROBE_PYTHON_FLAGS
 
 
 LOGGER = logging.getLogger("ip-media-tool.preview")
@@ -131,10 +133,20 @@ class PreviewPool:
             worker = session.worker_path
             if worker.resolve(strict=True) != worker or not worker.is_file():
                 raise ValueError("Invalid preview worker path")
+            arguments = [sys.executable]
+            imports = [self.root / "src"]
+            options = {}
+            if os.name == "nt":
+                arguments.extend(PROBE_PYTHON_FLAGS)
+                imports.append(self.root / "vendor")
+                if runtime := os.environ.get("IP_MEDIA_TOOL_GSTREAMER"):
+                    imports.append(Path(runtime) / "python-gi")
+                options["creationflags"] = subprocess.CREATE_NO_WINDOW
+            arguments.extend((str(worker), node_id, self.runtime_socket))
             spawn = asyncio.create_task(asyncio.create_subprocess_exec(
-                sys.executable, str(worker), node_id, self.runtime_socket,
-                cwd=self.root, env={**os.environ, "PYTHONPATH": str(self.root / "src"), "PYTHONDONTWRITEBYTECODE": "1"},
-                stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE))
+                *arguments, cwd=self.root,
+                env={**os.environ, "PYTHONPATH": os.pathsep.join(map(str, imports)), "PYTHONDONTWRITEBYTECODE": "1"},
+                stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, **options))
             try:
                 process = await asyncio.shield(spawn)
             except asyncio.CancelledError:

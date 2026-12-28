@@ -3,6 +3,7 @@
 import asyncio
 import ctypes
 from ctypes import wintypes
+import math
 import mmap
 import msvcrt
 import os
@@ -135,6 +136,43 @@ def notify_commit(fd):
     timestamp = wintypes.FILETIME(now & 0xFFFFFFFF, now >> 32)
     if not _file_time(msvcrt.get_osfhandle(fd), None, None, ctypes.byref(timestamp)):
         raise ctypes.WinError(ctypes.get_last_error())
+
+
+class ShmCommitEvents:
+    """Expose synchronous SHM directory notifications to a disposable preview process."""
+
+    def __init__(self, rings):
+        """Watch each generation directory once for mapped commit notifications."""
+        directories = dict.fromkeys(ring.path.parent for ring in rings)
+        if not 0 < len(directories) <= 64:
+            raise ValueError("Invalid number of Windows SHM notification directories.")
+        self.watches = []
+        try:
+            for directory in directories:
+                watch = _watch(str(directory), False, 0x10)  # FILE_NOTIFY_CHANGE_LAST_WRITE
+                if watch == INVALID_HANDLE:
+                    raise ctypes.WinError(ctypes.get_last_error())
+                self.watches.append(watch)
+            self.handles = (wintypes.HANDLE * len(self.watches))(*self.watches)
+        except BaseException:
+            self.close()
+            raise
+
+    def wait(self, timeout):
+        """Return when a commit is signaled, or at the caller's thumbnail deadline."""
+        milliseconds = min(math.ceil(timeout * 1000), 0xFFFFFFFE)
+        index = _wait(len(self.watches), self.handles, False, milliseconds)
+        if index == 258:  # WAIT_TIMEOUT
+            return False
+        if not 0 <= index < len(self.watches) or not _rearm(self.handles[index]):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return True
+
+    def close(self):
+        """Release only the notification handles owned by this preview."""
+        for watch in self.watches:
+            _unwatch(watch)
+        self.watches.clear()
 
 
 class ShmWakeup:

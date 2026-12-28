@@ -1,6 +1,7 @@
 """Read-only plugin discovery; worker modules are never imported by control."""
 
 import copy
+import os
 from pathlib import Path
 
 from converter.config.validation import ConfigError, canonical_id, issue, read_json
@@ -107,7 +108,8 @@ class ModuleRegistry:
                     resolved = worker_path.resolve()
                     if worker_path.is_symlink() or not resolved.is_relative_to(directory) or not resolved.is_file():
                         raise ConfigError("invalid_module", "Preview worker file is absent or unsafe.")
-                    preview = {**preview, "worker_path": resolved}
+                    platform = "windows" if os.name == "nt" else "linux"
+                    preview = {**preview, "worker_path": resolved} if platform in preview.get("platforms", ("linux",)) else None
                 schema, uri, store = self.schemas.plugin_schema(directory)
                 modules[manifest["type"]] = {"manifest": manifest, "ports": ports, "schema": schema, "uri": uri,
                                              "store": store, "preview": preview, "generated_outputs": generated_outputs,
@@ -121,6 +123,8 @@ class ModuleRegistry:
         catalog = []
         for module in self.modules.values():
             metadata = copy.deepcopy(module["manifest"])
+            if module["preview"] is None:
+                metadata.pop("preview", None)
             for group in ("generated_inputs", "generated_outputs"):
                 if module[group]:
                     metadata[group] = copy.deepcopy(module[group])
