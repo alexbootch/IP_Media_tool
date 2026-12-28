@@ -143,22 +143,36 @@ def mode_signature(mode):
     ))
 
 
-def output_mode_names(Gst):
+def mode_enum_values(GObject, source):
+    """Read the mode enum through either the Python enum type or the GI EnumClass."""
+    enum_class = source.find_property("mode").enum_class
+    if (values := getattr(enum_class, "__enum_values__", None)) is not None:
+        yield from ((number, value.value_nick) for number, value in values.items())
+        return
+
+    minimum, maximum = enum_class.minimum, enum_class.maximum
+    if not 0 <= maximum - minimum <= 4096:
+        raise RuntimeError("DeckLink mode enum exceeds the supported range.")
+    for number in range(minimum, maximum + 1):
+        value = GObject.enum_get_value(enum_class, number)
+        if value is not None:
+            yield number, value.value_nick
+
+
+def output_mode_names(Gst, GObject):
     """Index the installed DeckLink enum by exact caps without opening an SDI input."""
     # The source and sink share the mode enum. The source pad retains the exact
     # cadence in its caps, while the sink pad accepts a range of input cadences.
     source = Gst.ElementFactory.make("decklinkvideosrc", None)
     if source is None:
         raise RuntimeError("GStreamer decklinkvideosrc недоступний для визначення назв режимів.")
-    enum_class = source.find_property("mode").enum_class
     pad = source.get_static_pad("src")
     names = {}
-    for value in enum_class.__enum_values__.values():
-        nick = value.value_nick
+    for number, nick in mode_enum_values(GObject, source):
         if nick == "auto":
             continue
         Gst.util_set_object_arg(source, "mode", nick)
-        if source.get_property("mode").value_nick != nick:
+        if int(source.get_property("mode")) != number:
             continue
         # A single timing can have several colorimetry variants in newer GStreamer.
         modes, skipped = parse_modes(pad.query_caps(None))
@@ -204,7 +218,7 @@ def scan():
     import gi
 
     gi.require_version("Gst", "1.0")
-    from gi.repository import Gst
+    from gi.repository import GObject, Gst
 
     Gst.init(None)
     factory = Gst.DeviceProviderFactory.find("decklinkdeviceprovider")
@@ -267,7 +281,7 @@ def scan():
             if direction == "output":
                 if mode_names is None:
                     try:
-                        mode_names = output_mode_names(Gst)
+                        mode_names = output_mode_names(Gst, GObject)
                     except Exception as error:
                         errors.append(f"DeckLink: не вдалося прочитати назви режимів GStreamer: {error}"[:500])
                         mode_names = {}
