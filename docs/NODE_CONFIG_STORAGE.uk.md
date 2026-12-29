@@ -37,7 +37,7 @@ Backup містить лише останню попередню версію, �
 | PUT | `/api/nodes/{uuid}?expected_revision=N` | Повний config з revision=N+1 |
 | DELETE | `/api/nodes/{uuid}?expected_revision=N` | Видалити саме revision N, очистити з’єднання у споживачів і зберегти backup |
 
-GET потребує входу; записи дозволені admin/operator зі стандартними Origin/CSRF перевірками. POST/PUT приймають raw JSON і відхиляють duplicate keys; ліміт web request поки 16 KiB, навіть якщо файловий loader допускає 1 MiB. DELETE також підпорядковується поточній middleware: передати Content-Length, наприклад JSON `{}`. Аудит зберігає node ID/revision/action, не settings.
+GET потребує входу. Створення дозволене адміністратору й інженеру з дозволом на тип. Web API призначає `created_by` під час створення. PUT, DELETE і PATCH координат дозволені адміністратору або інженеру, який створив ноду дозволеного типу. Будь-яка авторизована роль може оновити лише з’єднання через `PATCH /api/nodes/{id}/connections?expected_revision=…`, передавши об’єкт з’єднань споживача. Зберігаються стандартні перевірки Origin/CSRF і ревізій. POST, PUT і PATCH з’єднань відхиляють дублікати JSON-ключів. Ліміт вебзапиту 16 KiB. Для DELETE передати Content-Length, наприклад JSON `{}`. Аудит фіксує дію, ноду та ревізію.
 
 Ручний запуск залежить від прав і перевірок runtime. `restart_required` у відповіді update вказує, що змінилися settings, connections або secret references. Зміна координат чи назви restart не потребує. Видалення й зміну конфігів виконує runtime writer.
 

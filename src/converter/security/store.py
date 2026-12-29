@@ -41,9 +41,12 @@ def utc_now():
 
 
 def public_user(user):
-    return {key: user[key] for key in (
+    """Expose account metadata and the engineer's current node permissions."""
+    result = {key: user[key] for key in (
         "id", "username", "display_name", "role", "enabled", "revision", "created_at", "last_login"
     )}
+    result["allowed_node_types"] = user.get("allowed_node_types", []) if user["role"] == "operator" else []
+    return result
 
 
 def validate_password(password):
@@ -180,7 +183,8 @@ class IdentityStore:
         with self.transaction(write=False) as state:
             return bool(state["users"])
 
-    def _create(self, state, username, display_name, password, role):
+    def _create(self, state, username, display_name, password, role, allowed_node_types=None):
+        """Create an account and persist explicit grants for engineers."""
         username = username.strip().lower()
         display_name = display_name.strip()
         if not USERNAME.fullmatch(username):
@@ -196,6 +200,7 @@ class IdentityStore:
             "id": secrets.token_hex(12), "username": username, "display_name": display_name,
             "password_hash": PASSWORDS.hash(password), "role": role, "enabled": True,
             "revision": 1, "created_at": utc_now(), "last_login": None,
+            "allowed_node_types": sorted(set(allowed_node_types or ())) if role == "operator" else [],
         }
         state["users"].append(user)
         return user
@@ -301,7 +306,9 @@ class IdentityStore:
         self.record("user.create", actor["username"], user_id=result["id"], role=result["role"])
         return result
 
-    def modify_user(self, actor_id, user_id, revision, display_name, role, enabled, delete=False):
+    def modify_user(self, actor_id, user_id, revision, display_name, role, enabled, delete=False,
+                    allowed_node_types=None):
+        """Apply administrative changes and invalidate the affected sessions."""
         with self.transaction() as state:
             actor = self.administrator(state, actor_id)
             target = next((user for user in state["users"] if user["id"] == user_id), None)
@@ -319,7 +326,9 @@ class IdentityStore:
             if delete:
                 state["users"].remove(target)
             else:
-                target.update(display_name=display_name.strip(), role=role, enabled=enabled, revision=revision + 1)
+                grants = allowed_node_types if allowed_node_types is not None else target.get("allowed_node_types", [])
+                target.update(display_name=display_name.strip(), role=role, enabled=enabled, revision=revision + 1,
+                              allowed_node_types=sorted(set(grants)) if role == "operator" else [])
             # Revoke existing sessions whenever administrative user settings change.
             if actor_id != user_id:
                 self.revoke(state, user_id)

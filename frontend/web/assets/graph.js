@@ -72,7 +72,7 @@ function failureText(failure) {
 }
 
 /** Attach the editor to the authenticated workspace and its existing APIs. */
-export function initializeGraph({ request, role, notify }) {
+export function initializeGraph({ request, user, notify }) {
   const $ = (id) => document.getElementById(id);
   const ui = {
     viewport: $("graph-viewport"), stage: $("graph-stage"), plane: $("graph-plane"), cards: $("graph-nodes"), edges: $("graph-edges"),
@@ -91,7 +91,8 @@ export function initializeGraph({ request, role, notify }) {
     infoDialog: $("graph-info-dialog"), infoTitle: $("graph-info-title"), infoFields: $("graph-info-fields"),
     infoNotice: $("graph-info-notice"), infoError: $("graph-info-error"), infoClose: $("graph-info-close"),
   };
-  const canEdit = role === "admin" || role === "operator";
+  const canReadLogs = user.role === "admin" || user.role === "operator";
+  const allowedTypes = new Set(user.allowed_node_types);
   let nodes = new Map();
   let modules = new Map();
   let workers = new Map();
@@ -127,8 +128,8 @@ export function initializeGraph({ request, role, notify }) {
   if (matchMedia("(max-width: 760px)").matches) ui.bank.open = false;
 
   /** Allow creation only while the runtime can persist the new config. */
-  function canCreate() {
-    return canEdit && runtimeReady && !graphBusy && !drag && !wire && !ui.dialog.open;
+  function canCreate(type) {
+    return modules.get(type)?.can_create && runtimeReady && !graphBusy && !drag && !wire && !ui.dialog.open;
   }
 
   /** Surface diagnostics outside the workspace through the shared app toast. */
@@ -136,26 +137,37 @@ export function initializeGraph({ request, role, notify }) {
     notify(failureText(failure), true);
   }
 
-  /** Check whether lifecycle rules allow modifying this node. */
-  function editable(config) {
+  /** Check whether the account manages this node's configuration. */
+  function managesNode(config) {
+    return user.role === "admin" || (user.role === "operator" &&
+      config.created_by === user.id && allowedTypes.has(config.type));
+  }
+
+  /** Check whether the worker is inactive and its configuration is available. */
+  function inactive(config) {
     const worker = workers.get(config.id);
-    return canEdit && runtimeReady && !graphBusy && !commands.has(config.id) && modules.has(config.type) &&
+    return runtimeReady && !graphBusy && !commands.has(config.id) && modules.has(config.type) &&
       !worker?.process_alive && !worker?.restart_pending && !["starting", "stopping"].includes(worker?.state);
+  }
+
+  /** Allow editing inactive instances managed by this account. */
+  function editable(config) {
+    return managesNode(config) && inactive(config);
   }
 
   /** Allow edits to declared live inputs while keeping the rest of the running config locked. */
   function connectionEditable(config, portId) {
-    if (editable(config)) return true;
+    if (inactive(config)) return true;
     const worker = workers.get(config.id);
     const port = findPort(config, portId, "input");
-    return Boolean(canEdit && runtimeReady && !graphBusy && !commands.has(config.id) && worker?.process_alive &&
+    return Boolean(runtimeReady && !graphBusy && !commands.has(config.id) && worker?.process_alive &&
       !worker.restart_pending && ["running", "waiting_source", "waiting_signal"].includes(worker.state) &&
       (port?.hot || (port?.hot_setting && config.settings[port.hot_setting]?.includes(port.index))));
   }
 
   /** A canvas move is independent of the worker's current state. */
   function movable(config) {
-    return canEdit && runtimeReady && !graphBusy && nodes.get(config.id) === config;
+    return managesNode(config) && runtimeReady && !graphBusy && nodes.get(config.id) === config;
   }
 
   /** Return the configured port or a placeholder for a missing module. */
@@ -202,7 +214,7 @@ export function initializeGraph({ request, role, notify }) {
 
   /** Refresh worker state and permissions without replacing cards or the open form. */
   function paintControls() {
-    for (const item of bankItems) item.disabled = !canCreate() && !bankDrag;
+    for (const item of bankItems) item.disabled = !canCreate(item.dataset.nodeType) && !bankDrag;
     ui.reload.disabled = graphBusy || Boolean(drag || bankDrag || wire);
     ui.zoomIn.disabled = zoom >= MAX_ZOOM || Boolean(drag || wire || bankDrag);
     ui.zoomOut.disabled = zoom <= MIN_ZOOM || Boolean(drag || wire || bankDrag);
@@ -239,14 +251,14 @@ export function initializeGraph({ request, role, notify }) {
         card.edit.setAttribute("aria-label", card.edit.title);
       }
       card.header.classList.toggle("can-move", movable(config));
-      card.start.disabled = !editable(config) || active || Boolean(drag);
+      card.start.disabled = !inactive(config) || active || Boolean(drag);
       card.stop.disabled = !runtimeReady || pending === "stop" || (!active && state !== "error");
       card.remove.disabled = !editable(config) || Boolean(drag || bankDrag || wire);
       card.controls?.updateVisibility?.(!document.hidden && !$("workspace-view").hidden);
       card.controls?.updateStatus?.(runtimeReady && state === "running" ? worker : null);
       for (const port of card.ports) {
         const possible = Boolean(port.contractType && source && selection.id !== id && source.contract_type === port.contractType && connectionEditable(config, port.id));
-        port.button.disabled = !canEdit || !runtimeReady || graphBusy || Boolean(drag) || !port.contractType || (port.direction === "input" && !possible);
+        port.button.disabled = !runtimeReady || graphBusy || Boolean(drag) || !port.contractType || (port.direction === "input" && !possible);
         port.button.classList.toggle("is-target", port.direction === "input" && !port.button.disabled);
         if (port.disconnect) port.disconnect.disabled = !connectionEditable(config, port.id) || Boolean(drag || bankDrag || wire);
         if (port.direction === "output") port.button.setAttribute("aria-pressed", String(selection?.id === id && selection.portId === port.id));
@@ -331,7 +343,7 @@ export function initializeGraph({ request, role, notify }) {
     group.dataset.portId = portId;
     group.setAttribute("role", "button");
     group.setAttribute("tabindex", "0");
-    if (canEdit) group.setAttribute("aria-keyshortcuts", "Delete");
+    group.setAttribute("aria-keyshortcuts", "Delete");
     const route = `${nodes.get(link.source_node_id)?.name ?? "Джерело"} → ${config.name}`;
     group.setAttribute("aria-label", [route, mediaKindLabel(mediaKind)].filter(Boolean).join(" · "));
     group.append(line, hit);
@@ -449,7 +461,7 @@ export function initializeGraph({ request, role, notify }) {
     const description = link ? `${upstream?.name ?? link.source_node_id} / ${source?.name ?? link.source_port_id}` : port.name;
     item.title = [description, mediaKindLabel(item.dataset.mediaKind)].filter(Boolean).join(" · ");
     row.append(item);
-    const disconnect = link && canEdit ? button("×", () => disconnectPort(config, port.id), "graph-port-disconnect") : null;
+    const disconnect = link ? button("×", () => disconnectPort(config, port.id), "graph-port-disconnect") : null;
     if (disconnect) {
       disconnect.title = "Роз’єднати";
       disconnect.setAttribute("aria-label", `Роз’єднати ${port.name}`);
@@ -583,11 +595,11 @@ export function initializeGraph({ request, role, notify }) {
       const stop = iconButton("■", "Зупинити", () => lifecycle(config, "stop"));
       const remove = iconButton("×", "Видалити ноду", () => confirmNodeDeletion(config));
       remove.classList.add("graph-card-delete");
-      start.hidden = stop.hidden = remove.hidden = !canEdit;
+      remove.hidden = !managesNode(config);
       actions.append(start, stop);
       if (edit) actions.append(edit);
       if (module?.ui.show_info !== false) actions.append(iconButton("ⓘ", "Інфо", () => openNodeInfo(config)));
-      if (canEdit) actions.append(iconButton("≡", "Журнал", () => openNodeLog(config)));
+      if (canReadLogs) actions.append(iconButton("≡", "Журнал", () => openNodeLog(config)));
       actions.append(remove);
       header.append(dot, name, actions);
       root.append(header, controlsHost, body, portList);
@@ -645,10 +657,10 @@ export function initializeGraph({ request, role, notify }) {
       /** Merge a module's inline setting edits with the latest saved graph configuration. */
       async function saveSettings(settings) {
         const current = nodes.get(config.id);
-        if (!canEdit || cards.get(config.id) !== card || !current) throw new Error("Картка більше недоступна для редагування.");
+        if (!current || !managesNode(current) || cards.get(config.id) !== card) throw new Error("Картка більше недоступна для редагування.");
         await saveConfig({ ...current, settings: { ...current.settings, ...settings } }, current);
       }
-      const controller = mountCard(host, { config, request, canEdit, viewState: cardViews.get(config.id), saveSettings });
+      const controller = mountCard(host, { config, request, canEdit: managesNode(config), viewState: cardViews.get(config.id), saveSettings });
       card.controls = controller;
       if (controller.mountInput) {
         renderPorts(card, config, module);
@@ -831,15 +843,15 @@ export function initializeGraph({ request, role, notify }) {
   }
 
   /** Persist a new config or an exact revision, then redraw from the server response. */
-  async function saveConfig(config, previous = null, positionOnly = false) {
+  async function saveConfig(config, previous = null, field = null) {
     if (graphBusy) throw new Error("Зачекай завершення поточного запису.");
     graphBusy = true;
     paintControls();
     try {
       const path = previous ? `/api/nodes/${previous.id}` : "/api/nodes";
       const query = previous ? `?expected_revision=${previous.revision}` : "";
-      const data = positionOnly
-        ? await request(`${path}/position${query}`, { method: "PATCH", body: config.position })
+      const data = field
+        ? await request(`${path}/${field}${query}`, { method: "PATCH", body: config[field] })
         : await request(path + query, { method: previous ? "PUT" : "POST", body: { ...config, revision: previous ? previous.revision + 1 : 1 } });
       nodes.set(data.node.id, data.node);
       paintDiagnostics(data.diagnostics);
@@ -852,7 +864,7 @@ export function initializeGraph({ request, role, notify }) {
 
   /** Submit one explicit lifecycle command and let the next poll reconcile status. */
   async function lifecycle(config, operation) {
-    if (!canEdit || !runtimeReady || (commands.has(config.id) && (operation !== "stop" || commands.get(config.id) === "stop"))) return;
+    if (!runtimeReady || (commands.has(config.id) && (operation !== "stop" || commands.get(config.id) === "stop"))) return;
     const pending = operation;
     commands.set(config.id, pending);
     pollGeneration += 1;
@@ -886,7 +898,7 @@ export function initializeGraph({ request, role, notify }) {
     const source = selection && findPort(nodes.get(selection.id), selection.portId, "output");
     if (!source || selection.id === config.id || source.contract_type !== port.contract_type || !connectionEditable(config, port.id)) return;
     const connections = { ...config.connections, [port.id]: { source_node_id: selection.id, source_port_id: selection.portId } };
-    try { await saveConfig({ ...config, connections }, config); }
+    try { await saveConfig({ connections }, config, "connections"); }
     catch (failure) { report(failure); }
   }
 
@@ -896,7 +908,7 @@ export function initializeGraph({ request, role, notify }) {
     const connections = { ...config.connections };
     delete connections[portId];
     try {
-      await saveConfig({ ...config, connections }, config);
+      await saveConfig({ connections }, config, "connections");
       if (edgeSelection?.nodeId === config.id && edgeSelection.portId === portId) edgeSelection = null;
     }
     catch (failure) { report(failure); }
@@ -911,13 +923,14 @@ export function initializeGraph({ request, role, notify }) {
     const banks = { input: ui.inputBank, processor: ui.processorBank, output: ui.outputBank };
     for (const module of modules.values()) {
       const group = banks[module.kind];
-      if (!group || module.deprecated) continue;
+      if (!group || !module.can_create) continue;
       const item = button(module.name, (event) => {
         if (event.detail !== 0) return;
         const bounds = ui.viewport.getBoundingClientRect();
         void addAtPoint(module.type, bounds.left + bounds.width / 3, bounds.top + bounds.height / 3);
       }, "node-bank-item");
       item.title = "Перетягни на робоче поле";
+      item.dataset.nodeType = module.type;
       item.addEventListener("pointerdown", (event) => beginBankDrag(event, module, item));
       item.addEventListener("pointermove", moveBankDrag);
       item.addEventListener("pointerup", finishBankDrag);
@@ -930,7 +943,7 @@ export function initializeGraph({ request, role, notify }) {
 
   /** Capture a bank drag consistently for mouse, pen and touch. */
   function beginBankDrag(event, module, item) {
-    if (!canCreate() || bankDrag || !event.isPrimary || event.button !== 0) return;
+    if (!canCreate(module.type) || bankDrag || !event.isPrimary || event.button !== 0) return;
     bankDrag = { id: event.pointerId, x: event.clientX, y: event.clientY, module, item, ghost: null };
     item.setPointerCapture(event.pointerId);
     paintControls();
@@ -980,7 +993,7 @@ export function initializeGraph({ request, role, notify }) {
   /** Create a node with defaults on drop, or open its form when settings are available. */
   async function addAtPoint(type, x, y) {
     const module = modules.get(type);
-    if (!canCreate() || !module) return;
+    if (!canCreate(type)) return;
     const point = planePoint(x, y);
     const position = { x: Math.round(drawingCoordinate(point.x - offset.x)), y: Math.round(drawingCoordinate(point.y - offset.y)) };
     if (module.ui.show_settings !== false) {
@@ -1075,7 +1088,7 @@ export function initializeGraph({ request, role, notify }) {
     const { config, position } = drag;
     cancelDrag(event);
     if (!position || !movable(config) || (position.x === config.position.x && position.y === config.position.y)) return;
-    try { await saveConfig({ ...config, position }, config, true); }
+    try { await saveConfig({ position }, config, "position"); }
     catch (failure) { report(failure); }
   }
 
@@ -1197,7 +1210,7 @@ export function initializeGraph({ request, role, notify }) {
 
   /** Open creation, revision-bound editing or a read-only view of the config. */
   function openForm(config = null, placement = null) {
-    if (graphBusy || drag || wire || bankDrag || ui.dialog.open || (!config && (!canCreate() || !modules.has(placement?.type)))) return;
+    if (graphBusy || drag || wire || bankDrag || ui.dialog.open || (!config && !canCreate(placement?.type))) return;
     editBase = config;
     formPlacement = placement;
     formNodeId = config?.id ?? nodeId();
@@ -1380,7 +1393,7 @@ export function initializeGraph({ request, role, notify }) {
 
   /** Delete the selected contract through the consumer's saved configuration. */
   function deleteSelectedEdge(event) {
-    if (event.key !== "Delete" || !canEdit || !edgeSelection || drag || wire || bankDrag || pan ||
+    if (event.key !== "Delete" || !edgeSelection || drag || wire || bankDrag || pan ||
         $("workspace-view").hidden || document.querySelector("dialog[open]") ||
         event.target?.closest?.("input, textarea, select, [contenteditable]")) return;
     const { nodeId, portId } = edgeSelection;

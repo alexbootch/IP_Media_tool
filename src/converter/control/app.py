@@ -172,11 +172,15 @@ class Login(BaseModel):
     password: str = Field(min_length=1, max_length=128)
 
 
+NodeTypeGrant = Annotated[str, Field(max_length=64, pattern=r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")]
+
+
 class CreateUser(BaseModel):
     username: str = Field(min_length=3, max_length=32)
     display_name: str = Field(min_length=1, max_length=80)
     password: str = Field(min_length=12, max_length=128)
     role: Literal["admin", "operator", "viewer"]
+    allowed_node_types: list[NodeTypeGrant] = Field(default_factory=list, max_length=200)
 
 
 class UpdateUser(BaseModel):
@@ -184,6 +188,7 @@ class UpdateUser(BaseModel):
     display_name: str = Field(min_length=1, max_length=80)
     role: Literal["admin", "operator", "viewer"]
     enabled: bool
+    allowed_node_types: list[NodeTypeGrant] | None = Field(default=None, max_length=200)
 
 
 class Password(BaseModel):
@@ -221,16 +226,34 @@ def session(current=Depends(identity)):
 
 
 def node_editor(current=Depends(identity)):
-    """Authorize explicit configuration mutations for administrators and operators."""
+    """Require an administrator or engineer for workspace management."""
     if current[0]["role"] not in {"admin", "operator"}:
-        raise HTTPException(403, "Потрібні права адміністратора або оператора.")
+        raise HTTPException(403, "Потрібні права адміністратора або інженера.")
     return current[0]
+
+
+def can_add_node_type(actor, node_type):
+    """Check the account's grants for a node type."""
+    return actor["role"] == "admin" or (
+        actor["role"] == "operator" and node_type in actor["allowed_node_types"]
+    )
+
+
+def require_node_manager(actor, config):
+    """Allow administrators and engineers who own an instance of an approved type."""
+    if actor["role"] == "admin":
+        return
+    if config.get("created_by") != actor["id"] or not can_add_node_type(actor, config["type"]):
+        raise HTTPException(403, "Немає дозволу керувати налаштуваннями цієї ноди.")
 
 
 @app.get("/api/node-modules")
 def node_modules(current=Depends(identity)):
-    """List registered node types without importing or starting their workers."""
-    return MODULES.snapshot()
+    """Provide module metadata for existing nodes and permissions for the add menu."""
+    catalog = MODULES.snapshot()
+    for module in catalog["modules"]:
+        module["can_create"] = not module.get("deprecated") and can_add_node_type(current[0], module["type"])
+    return catalog
 
 
 @app.get("/assets/node-modules/{node_type}/{asset}")
@@ -260,6 +283,11 @@ def node_config(node_id: str, current=Depends(identity)):
 async def create_node_config(request: Request, actor=Depends(node_editor)):
     """Strictly decode and create revision one without launching any worker."""
     config = decode_json(await request.body())
+    if not isinstance(config, dict) or not isinstance(config.get("type"), str):
+        raise ConfigError("invalid_config", "Node type is required.")
+    if not can_add_node_type(actor, config["type"]):
+        raise HTTPException(403, "Немає дозволу додавати ноди цього типу.")
+    config["created_by"] = actor["id"]
     result = await run_in_threadpool(RUNTIME.call, "save_config", config=config, expected_revision=0)
     STORE.record("node.create", actor["username"], node_id=result["node"]["id"], revision=result["node"]["revision"])
     return result
@@ -273,14 +301,33 @@ async def update_node_config(node_id: str, request: Request, expected_revision: 
         raise ConfigError("invalid_config", "Config ID must match the URL node ID.")
     if expected_revision < 1:
         raise ConfigError("revision_conflict", "Update requires a current revision; use POST to create.", 409)
+    current = await run_in_threadpool(NODES.get, node_id)
+    require_node_manager(actor, current)
+    config.pop("created_by", None)
+    if "created_by" in current:
+        config["created_by"] = current["created_by"]
     result = await run_in_threadpool(RUNTIME.call, "save_config", config=config, expected_revision=expected_revision)
     STORE.record("node.update", actor["username"], node_id=node_id, revision=result["node"]["revision"])
     return result
 
 
+@app.patch("/api/nodes/{node_id}/connections")
+async def update_node_connections(node_id: str, request: Request, expected_revision: int, current=Depends(identity)):
+    """Replace only the consumer's edges at the expected config revision."""
+    connections = decode_json(await request.body())
+    config = await run_in_threadpool(NODES.get, node_id)
+    if config["revision"] != expected_revision:
+        raise ConfigError("revision_conflict", "Reload the config before changing connections.", 409)
+    config.update(connections=connections, revision=expected_revision + 1)
+    result = await run_in_threadpool(RUNTIME.call, "save_config", config=config, expected_revision=expected_revision)
+    STORE.record("node.connections", current[0]["username"], node_id=node_id, revision=result["node"]["revision"])
+    return result
+
+
 @app.delete("/api/nodes/{node_id}")
 def delete_node_config(node_id: str, expected_revision: int, actor=Depends(node_editor)):
-    """Delete one revision, retaining the backup and consumer references."""
+    """Delete one revision and remove its graph connections."""
+    require_node_manager(actor, NODES.get(node_id))
     RUNTIME.call("delete_config", node_id=node_id, expected_revision=expected_revision)
     STORE.record("node.delete", actor["username"], node_id=node_id, revision=expected_revision)
     return {"deleted": node_id}
@@ -290,6 +337,7 @@ def delete_node_config(node_id: str, expected_revision: int, actor=Depends(node_
 async def move_node(node_id: str, request: Request, expected_revision: int, actor=Depends(node_editor)):
     """Save graph coordinates independently of the running worker configuration."""
     position = decode_json(await request.body())
+    require_node_manager(actor, await run_in_threadpool(NODES.get, node_id))
     result = await run_in_threadpool(RUNTIME.call, "move_node", node_id=node_id,
                                      position=position, expected_revision=expected_revision)
     STORE.record("node.move", actor["username"], node_id=node_id, revision=result["node"]["revision"])
@@ -333,7 +381,8 @@ class WebRtcAudioPair(BaseModel):
 
 @app.post("/api/nodes/{node_id}/webrtc/audio-pair")
 async def webrtc_audio_pair(node_id: str, body: WebRtcAudioPair, actor=Depends(node_editor)):
-    """Change the audio shared by all viewers with workspace edit permissions."""
+    """Allow node managers to change the audio shared by all viewers."""
+    require_node_manager(actor, await run_in_threadpool(NODES.get, node_id))
     return await exchange_webrtc_request(node_id, {"operation": "audio-pair", "pair": body.pair})
 
 
@@ -412,18 +461,18 @@ async def stop_node_preview(node_id: str, viewer: PreviewViewerId, current=Depen
 
 
 @app.post("/api/nodes/{node_id}/start", status_code=202)
-def start_worker(node_id: str, expected_revision: int, actor=Depends(node_editor)):
+def start_worker(node_id: str, expected_revision: int, current=Depends(identity)):
     """Explicitly start the requested config revision; acceptance is not readiness."""
     result = RUNTIME.call("start", node_id=node_id, expected_revision=expected_revision)
-    STORE.record("node.start", actor["username"], node_id=node_id, revision=expected_revision)
+    STORE.record("node.start", current[0]["username"], node_id=node_id, revision=expected_revision)
     return result
 
 
 @app.post("/api/nodes/{node_id}/stop", status_code=202)
-def stop_worker(node_id: str, actor=Depends(node_editor)):
+def stop_worker(node_id: str, current=Depends(identity)):
     """Cancel recovery and request a bounded stop of this node alone."""
     result = RUNTIME.call("stop", node_id=node_id)
-    STORE.record("node.stop", actor["username"], node_id=node_id)
+    STORE.record("node.stop", current[0]["username"], node_id=node_id)
     return result
 
 

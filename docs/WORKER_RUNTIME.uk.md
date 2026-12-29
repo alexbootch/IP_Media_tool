@@ -70,7 +70,7 @@ POST/PUT/PATCH/DELETE конфігів проходять через runtime і 
 | POST | `/api/nodes/{uuid}/start?expected_revision=N` | Явний запуск саме збереженої revision N |
 | POST | `/api/nodes/{uuid}/stop` | Ідемпотентна зупинка та скасування recovery |
 
-Viewer читає; admin/operator змінюють. Стандартні session/Origin/CSRF перевірки зберігаються. Для POST передавати JSON `{}` із Content-Length. HTTP 202 означає прийняття команди, не running. До першого запуску state=stopped і status=null: instance не вигадується. Runtime й web повинні належати одній release revision для mutations.
+Авторизовані ролі можуть читати статус, запускати й зупиняти воркери. Стандартні перевірки сесії, Origin і CSRF зберігаються. Для POST передавати JSON `{}` із Content-Length. HTTP 202 підтверджує прийняття команди. До першого запуску `state=stopped` і `status=null`. Для змін runtime та web мають належати одній ревізії релізу.
 
 ## Ручне встановлення, запуск та update
 

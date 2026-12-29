@@ -8,6 +8,7 @@
     "$schema": { "type": "string", "maxLength": 512 },
     "schema_version": { "const": 1 },
     "id": { "$ref": "common.schema.json#/$defs/uuid" },
+    "created_by": { "type": "string", "pattern": "^[a-f0-9]{24}$", "description": "Account ID assigned by the control API at creation. Older configs omit it." },
     "type": { "$ref": "common.schema.json#/$defs/node_type" },
     "revision": { "$ref": "common.schema.json#/$defs/revision" },
     "settings_version": { "$ref": "common.schema.json#/$defs/revision" },

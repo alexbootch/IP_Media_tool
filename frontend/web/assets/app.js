@@ -6,7 +6,7 @@ import { initializeResourceUsage } from "/assets/resource-usage.js";
 import { initializeSystemUpdate } from "/assets/system-update.js";
 
 const $ = (selector) => document.querySelector(selector);
-const roles = { admin: "Адміністратор", operator: "Оператор", viewer: "Перегляд" };
+const roles = { admin: "Адміністратор", operator: "Інженер", viewer: "Користувач" };
 let session;
 let users = [];
 let editing = null;
@@ -93,7 +93,41 @@ async function navigate(page) {
     try { await refreshUsers(); } catch (failure) { toast(failure.message, true); }
   }
 }
-function openUser(user = null) {
+/** Show node type grants only for the engineer role. */
+function updateNodeGrantVisibility() {
+  $("#user-node-grants").hidden = $("#user-role").value !== "operator";
+}
+
+/** Build the node grants from the installed catalog and preserve existing grants. */
+function renderNodeGrants(modules, user) {
+  const granted = new Set(user?.allowed_node_types);
+  const choices = new Map(modules.filter((module) => !module.deprecated).map((module) => [module.type, module.name]));
+  for (const type of granted) {
+    if (!choices.has(type)) choices.set(type, type);
+  }
+  const list = $("#user-node-types");
+  list.replaceChildren();
+  for (const [type, name] of [...choices].sort((a, b) => a[1].localeCompare(b[1], "uk"))) {
+    const label = node("label", "", "checkbox-label");
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.value = type;
+    input.checked = granted.has(type);
+    label.append(input, document.createTextNode(name));
+    list.append(label);
+  }
+}
+
+/** Open the account form after loading the available node types. */
+async function openUser(user = null) {
+  let modules;
+  try {
+    ({ modules } = await request("/api/node-modules"));
+  } catch (failure) {
+    toast(failure.message, true);
+    return;
+  }
+  if ($("#user-dialog").open) return;
   editing = user;
   $("#user-form").reset();
   showError($("#user-form [data-error]"));
@@ -103,6 +137,8 @@ function openUser(user = null) {
   $("#user-login").disabled = Boolean(user);
   $("#user-role").value = user?.role ?? "viewer";
   $("#user-role").disabled = user?.id === session.user.id;
+  renderNodeGrants(modules, user);
+  updateNodeGrantVisibility();
   $("#user-enabled").checked = user?.enabled ?? true;
   $("#user-enabled").disabled = user?.id === session.user.id;
   $("#user-enabled-group").hidden = !user;
@@ -133,6 +169,7 @@ $("#users-nav").addEventListener("click", () => navigate("users"));
 $("#user-search").addEventListener("input", renderUsers);
 $("#refresh-users").addEventListener("click", () => refreshUsers().catch((failure) => toast(failure.message, true)));
 $("#add-user-button").addEventListener("click", () => openUser());
+$("#user-role").addEventListener("change", updateNodeGrantVisibility);
 $("#own-password-button").addEventListener("click", () => openPassword());
 $("#logout-button").addEventListener("click", async () => {
   try { await request("/api/auth/logout", { method: "POST", body: {} }); window.location.replace("/login"); }
@@ -142,6 +179,9 @@ $("#user-form").addEventListener("submit", (event) => {
   event.preventDefault();
   submitForm(event.currentTarget, async () => {
     const fields = { display_name: $("#user-name").value.trim(), role: $("#user-role").value };
+    fields.allowed_node_types = fields.role === "operator"
+      ? [...$("#user-node-types").querySelectorAll("input:checked")].map((input) => input.value)
+      : [];
     if (editing) {
       await request(`/api/users/${editing.id}`, { method: "PATCH", body: { ...fields, enabled: $("#user-enabled").checked, revision: editing.revision } });
     } else {
@@ -187,7 +227,7 @@ async function initialize() {
     initializeGpuPanel({ request, role: session.user.role });
     initializeDeckLinkPanel({ request, role: session.user.role });
     initializeResourceUsage({ request });
-    initializeGraph({ request, role: session.user.role, notify: toast });
+    initializeGraph({ request, user: session.user, notify: toast });
     $("#main-content").setAttribute("aria-busy", "false");
   } catch (failure) { toast(failure.message, true); }
 }
