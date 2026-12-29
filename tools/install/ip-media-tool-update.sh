@@ -81,6 +81,16 @@ REVISION=$(/usr/bin/python3 -c 'import json,sys; print(json.load(open(sys.argv[1
 [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]] || die 'Invalid commit SHA returned by GitHub.'
 INSTALLED=none
 if [[ -r /var/lib/ip-media-tool/installed-revision ]]; then read -r INSTALLED < /var/lib/ip-media-tool/installed-revision; fi
+SELECTOR=/opt/ip-media-tool/current/src/converter/updates/selection.py
+if [[ "$CHANNEL" == main && "$BASE_ONLY" == 0 && -f "$SELECTOR" ]]; then
+    TARGET=$(/usr/bin/python3 -I -B "$SELECTOR" "$REPOSITORY" "$INSTALLED" "$REVISION") ||
+        die 'Failed to determine whether this revision updates Linux.'
+    if [[ "$TARGET" == none ]]; then
+        printf 'OS: %s\nInstalled: %s\nNo Linux update available on main.\n' "$OS_PROFILE" "$INSTALLED"
+        exit 0
+    fi
+    [[ "$TARGET" == "$REVISION" ]] || die 'Update selector returned an unexpected revision.'
+fi
 printf 'OS: %s\nInstalled: %s\nAvailable %s: %s\n' "$OS_PROFILE" "$INSTALLED" "$CHANNEL" "$REVISION"
 if [[ "$MODE" == check ]]; then exit 0; fi
 if ((SKIP_CURRENT && !BASE_ONLY)) && [[ "$INSTALLED" == "$REVISION" ]]; then

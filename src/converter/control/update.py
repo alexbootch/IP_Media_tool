@@ -3,8 +3,10 @@
 import os
 from pathlib import Path
 import subprocess
-from threading import Lock
-from time import monotonic_ns
+from threading import Lock, Thread
+from time import monotonic, monotonic_ns
+
+from converter.updates.selection import REPOSITORY, linux_github_json, select_update
 
 
 REQUEST = Path("/run/ip-media-tool-update/request")
@@ -13,6 +15,7 @@ WATCHER = "ip-media-tool-update.path"
 SERVICE = "ip-media-tool-update.service"
 QUEUE_TIMEOUT_US = 15_000_000
 SUBMIT_LOCK = Lock()
+CHECK_INTERVAL = 30
 
 
 class UpdateError(Exception):
@@ -33,7 +36,55 @@ def unit_properties(unit, *keys):
     return dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
 
 
-def update_status():
+class LinuxUpdateAvailability:
+    """Cache one background platform check while keeping status requests responsive."""
+
+    def __init__(self):
+        """Initialize a detached snapshot for the current web process."""
+        self.lock = Lock()
+        self.checked = 0
+        self.checking = False
+        self.target = None
+        self.failed = False
+
+    def snapshot(self, installed):
+        """Return the latest scope check and refresh it once its cache expires."""
+        with self.lock:
+            if not self.checking and (not self.checked or monotonic() - self.checked >= CHECK_INTERVAL):
+                self.checking = True
+                Thread(target=self.check, args=(installed,), name="linux-update-check", daemon=True).start()
+            if self.checking:
+                return {"state": "checking", "can_start": False}
+            if self.failed:
+                return {"state": "failed", "can_start": False,
+                        "message": "Не вдалося перевірити оновлення Linux на GitHub."}
+            return {"state": "available" if self.target else "current", "can_start": self.target is not None,
+                    "target_revision": self.target}
+
+    def check(self, installed):
+        """Resolve main and compare its Linux files outside the status request."""
+        repository = os.environ.get("IP_MEDIA_TOOL_REPOSITORY", REPOSITORY)
+
+        def read_json(path):
+            """Read GitHub metadata for the same repository as the Linux updater."""
+            return linux_github_json(repository, path)
+
+        try:
+            revision = read_json("git/ref/heads/main")["object"]["sha"]
+            target = select_update("linux", installed, revision, read_json)
+            failed = False
+        except (OSError, ValueError, TypeError, KeyError):
+            target, failed = None, True
+        with self.lock:
+            self.target, self.failed = target, failed
+            self.checked = monotonic()
+            self.checking = False
+
+
+LINUX_AVAILABILITY = LinuxUpdateAvailability()
+
+
+def update_status(revision):
     """Report the persisted request and systemd result using the host's monotonic clock."""
     try:
         watcher = unit_properties(WATCHER, "ActiveState")
@@ -58,7 +109,12 @@ def update_status():
         state = "failed"
     else:
         state = "idle" if available else "unavailable"
-    return {"state": state, "can_start": available and state not in {"queued", "running"}}
+    if not available or state in {"queued", "running"}:
+        return {"state": state if available else "unavailable", "can_start": False}
+    result = LINUX_AVAILABILITY.snapshot(revision)
+    if state == "failed" and result["state"] == "available":
+        result["state"] = "failed"
+    return result
 
 
 def recorded_result():
@@ -71,14 +127,16 @@ def recorded_result():
     return outcome, int(timestamp)
 
 
-def request_update(audit):
+def request_update(audit, revision):
     """Close the fixed trigger once per accepted request without passing arguments to root."""
     with SUBMIT_LOCK:
-        state = update_status()
+        state = update_status(revision)
         if state["state"] in {"queued", "running"}:
             raise UpdateError("Оновлення вже запущено.", 409)
         if not state["can_start"]:
-            raise UpdateError("Служба оновлення недоступна. Перевірте ip-media-tool-update.path на сервері.")
+            if state["state"] == "unavailable":
+                raise UpdateError("Служба оновлення недоступна. Перевірте ip-media-tool-update.path на сервері.")
+            raise UpdateError("Оновлення для Linux немає або перевірка ще триває.", 409)
         try:
             audit()
             descriptor = os.open(REQUEST, os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC)

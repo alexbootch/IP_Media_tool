@@ -146,7 +146,7 @@ def system_update_status(request: Request, actor=Depends(administrator)):
             "state": "unavailable", "can_start": False, "revision": ROOT.name, "platform": "windows",
             "message": "Для вебоновлення відкрийте встановлений IP Media Tool з меню «Пуск» без підвищення прав.",
         }
-    return {**update_status(), "revision": ROOT.name}
+    return {**update_status(ROOT.name), "revision": ROOT.name}
 
 
 @app.post("/api/system/update", status_code=202)
@@ -162,7 +162,7 @@ def start_system_update(request: Request, actor=Depends(administrator)):
             if updater is None:
                 raise UpdateError("Запустіть встановлений IP Media Tool з меню «Пуск» як звичайний користувач.")
             return updater.start(audit)
-        return {**request_update(audit), "revision": ROOT.name}
+        return {**request_update(audit, ROOT.name), "revision": ROOT.name}
     except UpdateError as error:
         raise HTTPException(error.status, str(error)) from None
 

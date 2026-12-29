@@ -1,4 +1,4 @@
-"""Update the per-user Windows application from a pinned commit of windows-port."""
+"""Update the per-user Windows application from a compatible commit of main."""
 
 import hashlib
 import json
@@ -20,11 +20,12 @@ from zipfile import BadZipFile, ZipFile
 import truststore
 
 from converter.control.update import UpdateError
+from converter.updates.selection import select_update
 
 
 LOGGER = logging.getLogger("ip-media-tool.windows-update")
 REPOSITORY = "alexbootch/IP_Media_tool"
-CHANNEL = "windows-port"
+CHANNEL = "main"
 GIT_ID = re.compile(r"[0-9a-f]{40}")
 SOURCE_DIRECTORIES = {"src", "frontend", "plugins", "schemas"}
 EXTRA_FILES = {"LICENSE", "tools/install/ensure-windows-tls.ps1", "update-manifest.json"}
@@ -229,10 +230,10 @@ class WindowsUpdater:
         }
 
     def _check(self):
-        """Compare the Windows branch head with the source currently running."""
+        """Offer the main revision when its Windows or common files have changed."""
         try:
             revision = latest_revision()
-            target = revision if revision != self.revision else None
+            target = select_update("windows", self.revision, revision, github_json)
             state = "available" if target else "current"
             message = None
             if target and target == self._failed_revision:

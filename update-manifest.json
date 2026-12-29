@@ -6,7 +6,7 @@
     {
       "platforms": ["linux", "windows"],
       "prefixes": ["frontend/", "plugins/", "schemas/", "src/"],
-      "files": ["update-manifest.json"]
+      "files": ["LICENSE", "update-manifest.json"]
     },
     {
       "platforms": ["linux"],

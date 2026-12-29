@@ -33,13 +33,13 @@ export function initializeSystemUpdate({ request, role }) {
   function render(result) {
     pageRevision ??= result.revision;
     const windows = result.platform === "windows";
-    reload = result.revision !== pageRevision && (windows || result.state === "succeeded");
+    reload = result.revision !== pageRevision;
     watching = !reload && ["queued", "running", "checking"].includes(result.state);
     if (windows) {
       description.textContent = "Оновлення перезапустить застосунок і зупинить активні ноди. Після перезапуску ноди потрібно запустити вручну.";
     }
     status.textContent = reload ? messages.succeeded : result.message || messages[result.state];
-    if (windows && !reload && result.state === "available" && result.target_revision) {
+    if (!reload && result.state === "available" && result.target_revision) {
       status.textContent = `Доступна версія ${result.target_revision.slice(0, 12)}. Встановлена версія ${result.revision.slice(0, 12)}.`;
     }
     submit.disabled = posting || (!reload && !result.can_start);
