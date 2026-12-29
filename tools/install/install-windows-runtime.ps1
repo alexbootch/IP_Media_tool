@@ -41,6 +41,49 @@ function Expand-RuntimeFiles {
     }
 }
 
+function Test-RuntimePython {
+    <# Check a trusted machine-wide CPython installation against the GI wheel ABI. #>
+    param([string]$Path, [string]$ExpectedVersion)
+
+    if (-not $Path -or -not [IO.Path]::IsPathRooted($Path)) { return $false }
+    try { $fullPath = [IO.Path]::GetFullPath($Path) } catch { return $false }
+    $programFiles = [Environment]::GetFolderPath('ProgramFiles').TrimEnd('\') + '\'
+    if (-not $fullPath.StartsWith($programFiles, [StringComparison]::OrdinalIgnoreCase) -or
+        [IO.Path]::GetFileName($fullPath) -ne 'python.exe' -or
+        -not (Test-Path -LiteralPath $fullPath -PathType Leaf)) {
+        return $false
+    }
+    $entry = Get-Item -LiteralPath $fullPath
+    while ($entry) {
+        if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
+        $parent = Split-Path -Parent $entry.FullName
+        if ($parent -eq $programFiles.TrimEnd('\')) { break }
+        $entry = Get-Item -LiteralPath $parent
+    }
+    try {
+        & $fullPath -I -B -S -c "import sys, sysconfig; sys.exit(not (sys.implementation.name == 'cpython' and sys.version.split()[0] == sys.argv[1] and sysconfig.get_platform() == 'win-amd64' and not sysconfig.get_config_var('Py_GIL_DISABLED')))" $ExpectedVersion 2>$null
+        return $LASTEXITCODE -eq 0
+    } catch {
+        return $false
+    }
+}
+
+function Find-RuntimePython {
+    <# Prefer the private Python and reuse the same version from HKLM if it is already installed. #>
+    param([string]$PrivateExecutable, [string]$ExpectedVersion)
+
+    if (Test-RuntimePython $PrivateExecutable $ExpectedVersion) { return $PrivateExecutable }
+    $tag = ([version]$ExpectedVersion).ToString(2)
+    $key = Get-Item -LiteralPath "HKLM:\SOFTWARE\Python\PythonCore\$tag\InstallPath" -ErrorAction SilentlyContinue
+    if ($null -eq $key) { return }
+    $registered = $key.GetValue('ExecutablePath')
+    $registeredRoot = $key.GetValue('')
+    if (-not $registered -and $registeredRoot) {
+        $registered = [IO.Path]::Combine($registeredRoot, 'python.exe')
+    }
+    if (Test-RuntimePython $registered $ExpectedVersion) { return [IO.Path]::GetFullPath($registered) }
+}
+
 if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64' -or -not [Environment]::Is64BitProcess) {
     throw 'Use 64-bit PowerShell on Windows x64.'
 }
@@ -72,12 +115,13 @@ $publishers = [ordered]@{
 }
 $verifyScript = Get-Item -LiteralPath (Join-Path $scriptDirectory 'verify-windows-runtime.py')
 $tlsScript = Get-Item -LiteralPath (Join-Path $scriptDirectory 'ensure-windows-tls.ps1')
-$runtimeRoot = Join-Path $env:ProgramFiles 'IP Media Tool\runtime'
+$runtimeRoot = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'IP Media Tool\runtime'
 $pythonRoot = Join-Path $runtimeRoot "python-$pythonVersion"
-$pythonExe = Join-Path $pythonRoot 'python.exe'
+$privatePythonExe = Join-Path $pythonRoot 'python.exe'
+$pythonExe = Find-RuntimePython $privatePythonExe $pythonVersion
 $installedGstRoot = Join-Path $runtimeRoot "windows-$gstVersion"
 $logRoot = Join-Path $env:ProgramData 'IP Media Tool\logs'
-$installPython = -not (Test-Path -LiteralPath $pythonExe -PathType Leaf)
+$installPython = -not $pythonExe
 $installGst = -not (Test-Path -LiteralPath $installedGstRoot -PathType Container)
 $ndiDirectory = [Environment]::GetEnvironmentVariable('NDI_RUNTIME_DIR_V6', 'Machine')
 $installNdi = -not $ndiDirectory -or -not (Test-Path -LiteralPath (
@@ -155,10 +199,15 @@ try {
         Write-Host "Installing Python $pythonVersion x64..."
         Invoke-Installer $installers[$pythonInstaller] @(
             '/quiet', '/norestart', 'InstallAllUsers=1', "TargetDir=`"$pythonRoot`"",
-            'Include_launcher=0', 'Include_test=0', 'AssociateFiles=0',
+            'Include_exe=1', 'Include_lib=1', 'Include_launcher=0', 'Include_test=0', 'AssociateFiles=0',
             'PrependPath=0', 'AppendPath=0', 'Shortcuts=0', '/log', "`"$logRoot\python-install.log`""
         )
+        $pythonExe = Find-RuntimePython $privatePythonExe $pythonVersion
+        if (-not $pythonExe) {
+            throw "Python installer completed, but CPython $pythonVersion x64 is unavailable. Expected $privatePythonExe or a matching machine-wide installation in Program Files. Python installer log: $logRoot\python-install.log"
+        }
     }
+    Write-Host "Using CPython $pythonVersion x64: $pythonExe"
     $gstRoot = $installedGstRoot
     if ($installGst) {
         $gstRoot = Join-Path $stage.FullName 'gstreamer'
@@ -191,7 +240,7 @@ try {
     $registry = Join-Path $stage.FullName 'gst-registry.bin'
     $verifier = Start-Process -FilePath $pythonExe -ArgumentList @(
         '-I', '-B', '-u', "`"$($verifyScript.FullName)`"", "`"$gstRoot`"", "`"$registry`""
-    ) -RedirectStandardOutput $stdout -RedirectStandardError $stderr -NoNewWindow -Wait -PassThru
+    ) -WorkingDirectory (Split-Path -Parent $pythonExe) -RedirectStandardOutput $stdout -RedirectStandardError $stderr -NoNewWindow -Wait -PassThru
     Get-Content -LiteralPath $stdout
     Get-Content -LiteralPath $stderr
     if ($verifier.ExitCode -ne 0) {
@@ -213,6 +262,14 @@ try {
     & $pythonExe -I -B -c 'import ssl,sys; ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(sys.argv[1])' $tlsBundle
     if ($LASTEXITCODE -ne 0) {
         throw 'Windows Python could not load the provisioned TLS certificate and key.'
+    }
+    $pythonPathFile = Join-Path $runtimeRoot 'python-path.txt'
+    $pythonPathStage = Join-Path $stage.FullName 'python-path.txt'
+    [IO.File]::WriteAllText($pythonPathStage, $pythonExe)
+    if ([IO.File]::Exists($pythonPathFile)) {
+        [IO.File]::Replace($pythonPathStage, $pythonPathFile, (Join-Path $stage.FullName 'python-path.previous.txt'))
+    } else {
+        [IO.File]::Move($pythonPathStage, $pythonPathFile)
     }
     Write-Host "IP Media Tool HTTPS certificate SHA-256: $($tls.fingerprint)"
     foreach ($address in $tls.addresses) {

@@ -35,9 +35,9 @@ internal sealed class DesktopWindow : Form
 {
     private const string WebUrl = "https://127.0.0.1:8080/";
     private readonly string root = AppDomain.CurrentDomain.BaseDirectory;
-    private readonly string python = Path.Combine(
+    private readonly string runtimeDirectory = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-        @"IP Media Tool\runtime\python-3.13.17\python.exe");
+        @"IP Media Tool\runtime");
     private readonly string logPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         @"IP Media Tool Launcher\desktop.log");
@@ -114,6 +114,7 @@ internal sealed class DesktopWindow : Form
             string appRoot = bundle == null ? root : BundlePath(bundle);
             if (appRoot == null)
                 throw new DirectoryNotFoundException("Папка оновлення недоступна.");
+            string python = ResolvePython();
             if (!File.Exists(python))
                 throw new FileNotFoundException("Встанови Windows-рантайм IP Media Tool.");
             if (!Directory.Exists(Path.Combine(appRoot, "vendor")) || !Directory.Exists(Path.Combine(appRoot, "src")))
@@ -160,6 +161,27 @@ internal sealed class DesktopWindow : Form
             if (trialBundle != null)
                 RestorePreviousRelease();
         }
+    }
+
+    /// <summary>Use the interpreter validated by Setup or the legacy private runtime path.</summary>
+    private string ResolvePython()
+    {
+        string marker = Path.Combine(runtimeDirectory, "python-path.txt");
+        if (File.Exists(marker))
+        {
+            string recorded = File.ReadAllText(marker).Trim();
+            string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles)
+                .TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            if (Path.IsPathRooted(recorded))
+            {
+                string fullPath = Path.GetFullPath(recorded);
+                if (fullPath.StartsWith(programFiles, StringComparison.OrdinalIgnoreCase) &&
+                    String.Equals(Path.GetFileName(fullPath), "python.exe", StringComparison.OrdinalIgnoreCase) &&
+                    File.Exists(fullPath))
+                    return fullPath;
+            }
+        }
+        return Path.Combine(runtimeDirectory, @"python-3.13.17\python.exe");
     }
 
     /// <summary>Capture service messages and open the default browser after authenticated readiness.</summary>
