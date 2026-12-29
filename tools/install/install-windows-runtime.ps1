@@ -196,15 +196,17 @@ try {
         )
     }
     if ($installPython) {
-        Write-Host "Installing Python $pythonVersion x64..."
+        # CPython converts repair to install when its bundle is absent. An installed
+        # bundle needs repair to restore missing files even when MSI reports Present.
+        Write-Host "Installing or repairing Python $pythonVersion x64..."
         Invoke-Installer $installers[$pythonInstaller] @(
-            '/quiet', '/norestart', 'InstallAllUsers=1', "TargetDir=`"$pythonRoot`"",
+            '/repair', '/quiet', '/norestart', 'InstallAllUsers=1', "TargetDir=`"$pythonRoot`"",
             'Include_exe=1', 'Include_lib=1', 'Include_launcher=0', 'Include_test=0', 'AssociateFiles=0',
-            'PrependPath=0', 'AppendPath=0', 'Shortcuts=0', '/log', "`"$logRoot\python-install.log`""
+            'PrependPath=0', 'AppendPath=0', 'Shortcuts=0', 'CompileAll=0', '/log', "`"$logRoot\python-install.log`""
         )
         $pythonExe = Find-RuntimePython $privatePythonExe $pythonVersion
         if (-not $pythonExe) {
-            throw "Python installer completed, but CPython $pythonVersion x64 is unavailable. Expected $privatePythonExe or a matching machine-wide installation in Program Files. Python installer log: $logRoot\python-install.log"
+            throw "Python installation or repair completed, but CPython $pythonVersion x64 is unavailable. Expected $privatePythonExe or a matching machine-wide installation in Program Files. Python installer log: $logRoot\python-install.log"
         }
     }
     Write-Host "Using CPython $pythonVersion x64: $pythonExe"
