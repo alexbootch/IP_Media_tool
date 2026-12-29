@@ -18,6 +18,7 @@
         <button class="nav-item" id="users-nav" type="button" hidden><span aria-hidden="true">♙</span>Користувачі</button>
       </nav>
       <div id="graph-sidebar">
+        <button class="nav-item" id="graph-presets-open" type="button">Пресети графа</button>
         <details class="node-bank" id="node-bank" open>
           <summary aria-label="Банк нод"><span aria-hidden="true">▤</span><span>Банк нод</span></summary>
           <div class="node-bank-content">
@@ -113,6 +114,36 @@
       <button type="button" class="button subtle" data-close>Закрити</button>
       <button type="button" class="button primary" id="system-update-start" disabled>Запустити оновлення</button>
     </div>
+  </dialog>
+  <dialog id="graph-presets-dialog" aria-labelledby="graph-presets-title">
+    <div class="dialog-heading">
+      <h2 id="graph-presets-title">Пресети графа</h2>
+      <button class="icon-button" id="graph-presets-close" type="button" aria-label="Закрити">×</button>
+    </div>
+    <form id="graph-preset-save" class="graph-preset-row">
+      <label for="graph-preset-name">Назва пресета</label>
+      <input id="graph-preset-name" maxlength="100" required>
+      <button class="button primary" type="submit">Зберегти поточний граф</button>
+    </form>
+    <div class="graph-preset-row">
+      <label for="graph-preset-list">Збережені пресети</label>
+      <select id="graph-preset-list"></select>
+      <div class="graph-preset-actions">
+        <button class="button subtle" id="graph-preset-preview" type="button">Переглянути зміни</button>
+        <button class="button subtle" id="graph-preset-export" type="button">Експорт JSON</button>
+        <button class="button subtle" id="graph-preset-remove" type="button" hidden>Видалити пресет</button>
+        <button class="button subtle" id="graph-preset-import" type="button">Імпорт JSON</button>
+        <input type="file" id="graph-preset-file" accept=".json,application/json" hidden>
+      </div>
+    </div>
+    <p class="form-error" id="graph-preset-error" role="alert" hidden></p>
+    <section id="graph-preset-plan" aria-label="Зміни графа" hidden>
+      <p class="muted" id="graph-preset-notice"></p>
+      <ul id="graph-preset-changes"></ul>
+      <div class="dialog-actions">
+        <button class="button primary" id="graph-preset-apply" type="button">Завантажити в граф</button>
+      </div>
+    </section>
   </dialog>
   <dialog id="graph-log-dialog" aria-labelledby="graph-log-title">
     <div class="dialog-heading"><h2 id="graph-log-title">Журнал ноди</h2></div>

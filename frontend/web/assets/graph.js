@@ -1,5 +1,6 @@
 import { showError } from "/assets/api.js";
 import { formatBytes, formatPercent } from "/assets/resource-usage.js";
+import { initializeGraphPresets } from "/assets/graph-presets.js";
 
 const STATUS = {
   stopped: "Зупинено", starting: "Запуск…", stopping: "Зупинка…", running: "Працює",
@@ -1448,6 +1449,10 @@ export function initializeGraph({ request, user, notify }) {
     paintControls();
   });
   ui.form.addEventListener("submit", submitConfig);
+  initializeGraphPresets({
+    request, notify, reloadGraph: loadGraph,
+    canOpen: () => !graphBusy && !drag && !bankDrag && !wire && !ui.dialog.open && !ui.deleteDialog.open,
+  });
   loadGraph();
   pollLoop();
 }

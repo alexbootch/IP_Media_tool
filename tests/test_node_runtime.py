@@ -17,6 +17,7 @@ import unittest
 from unittest.mock import AsyncMock, Mock, call, patch
 
 from converter.config.modules import ModuleRegistry, configured_ports, live_input_ports, node_entry_path
+from converter.config.presets import capture_preset
 from converter.config.store import NodeConfigStore
 from converter.config.validation import ConfigError, SchemaRegistry
 from converter.control.preview import PreviewPool
@@ -534,6 +535,60 @@ class NodeDeletionTests(unittest.TestCase):
             with self.assertRaises(ConfigError) as error:
                 store.save({**updated, "revision": 6, "connections": consumer["connections"]}, 5)
             self.assertEqual(error.exception.code, "invalid_connection")
+
+
+class GraphPresetTests(unittest.TestCase):
+    """Cover scoped permissions, stale confirmations and recovery of graph writes."""
+
+    def setUp(self):
+        """Set up two saved configurations without launching a worker."""
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        modules = ModuleRegistry(ROOT / "plugins", SchemaRegistry(ROOT / "schemas" / "v1"))
+        modules.scan()
+        self.store = NodeConfigStore(temporary.name, modules)
+        self.store.initialize()
+        self.first = {**node_config(), "type": "audio-mux", "created_by": "a" * 24}
+        self.second = {**self.first, "id": INSTANCE_ID}
+        for config in (self.first, self.second):
+            self.store.save(config, 0)
+        self.viewer = {"role": "viewer", "id": "b" * 24, "allowed_node_types": []}
+        self.admin = {"role": "admin", "id": "a" * 24, "allowed_node_types": []}
+
+    def test_viewer_can_move_running_node_but_cannot_remove_or_edit_it(self):
+        """Allow layout-only changes even when a worker is active."""
+        moved = {**self.first, "position": {"x": 10, "y": 20}}
+        document = capture_preset("Layout", [moved, self.second])
+        preview = self.store.preview_preset(document, self.viewer)
+        self.store.apply_preset(document, self.viewer, preview["token"], {NODE_ID})
+        self.assertEqual(self.store.get(NODE_ID)["position"], moved["position"])
+        with self.assertRaises(ConfigError) as stale:
+            self.store.apply_preset(document, self.viewer, preview["token"], set())
+        self.assertEqual(stale.exception.code, "revision_conflict")
+        for invalid in ([moved], [{**moved, "name": "New name"}, self.second]):
+            with self.assertRaises(ConfigError) as denied:
+                self.store.preview_preset(capture_preset("Denied", invalid), self.viewer)
+            self.assertEqual(denied.exception.status, 403)
+
+    def test_partial_write_restores_nodes_with_their_original_revisions(self):
+        """Fail on the second config write and verify the original graph survives."""
+        document = capture_preset("Replacement", [{**self.first, "name": "First"}, {**self.second, "name": "Second"}])
+        preview = self.store.preview_preset(document, self.admin)
+        original_write = self.store._atomic_write
+
+        def fail_on_second(directory, name, config):
+            """Fail only for the new config, allowing its original to be restored."""
+            if directory == self.store.directory and name == f"{INSTANCE_ID}.json" and config["revision"] == 2:
+                raise OSError("simulated write failure")
+            original_write(directory, name, config)
+
+        with patch.object(self.store, "_atomic_write", side_effect=fail_on_second):
+            with self.assertRaises(ConfigError) as failure:
+                self.store.apply_preset(document, self.admin, preview["token"], set())
+        self.assertEqual(failure.exception.code, "storage_uncertain")
+        self.assertEqual(self.store.get(NODE_ID), self.first)
+        self.assertEqual(self.store.get(INSTANCE_ID), self.second)
+        self.assertFalse(self.store.preset_transaction.exists())
 
 
 class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):

@@ -1,10 +1,11 @@
-export async function api(path, { method = "GET", body, csrf, redirect = true, signal, keepalive = false } = {}) {
+export async function api(path, { method = "GET", body, rawJson, csrf, redirect = true, signal, keepalive = false } = {}) {
   const headers = {};
-  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const payload = rawJson ?? (body === undefined ? undefined : JSON.stringify(body));
+  if (payload !== undefined) headers["Content-Type"] = "application/json";
   if (csrf) headers["X-CSRF-Token"] = csrf;
   let response;
   try {
-    response = await fetch(path, { method, headers, credentials: "same-origin", signal, keepalive, body: body === undefined ? undefined : JSON.stringify(body) });
+    response = await fetch(path, { method, headers, credentials: "same-origin", signal, keepalive, body: payload });
   } catch {
     throw new Error("Сервер недоступний. Перевірте з’єднання та повторіть дію.");
   }

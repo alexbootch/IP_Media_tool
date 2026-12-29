@@ -2,6 +2,7 @@
 
 import asyncio
 from collections import OrderedDict, deque
+from contextlib import AsyncExitStack
 import copy
 from dataclasses import dataclass, field
 import logging
@@ -260,6 +261,8 @@ class Supervisor:
 
     async def dispatch(self, operation, arguments):
         """Serialize lifecycle and writes so config edits cannot race a start."""
+        if operation == "apply_preset":
+            return await self._apply_preset(arguments["preset_id"], arguments["actor"], arguments["token"])
         if operation == "list":
             offset = arguments.get("offset", 0)
             if type(offset) is not int or offset < 0:
@@ -499,6 +502,42 @@ class Supervisor:
                     if self._wants_source_names(entry):
                         self._queue_media(entry, local, None)
             entry.config = {**entry.config, "connections": connections}
+
+    async def _apply_preset(self, preset_id, actor, token):
+        """Coordinate a full graph write with worker lifecycle commands."""
+        document = await asyncio.to_thread(self.nodes.get_preset, preset_id)
+        inventory = await asyncio.to_thread(self.nodes.snapshot)
+        node_ids = sorted({node["id"] for node in inventory["nodes"]} | {node["id"] for node in document["nodes"]})
+
+        async def commit():
+            """Complete disk and supervisor updates together even if the RPC is cancelled."""
+            async with self.config_writes:
+                if self.closing:
+                    raise ConfigError("runtime_unavailable", "Runtime is shutting down.", 503)
+                active = {node_id for node_id, entry in self.entries.items()
+                          if entry.desired_running or entry.process is not None
+                          or (entry.restart_task is not None and not entry.restart_task.done())}
+                result = await asyncio.to_thread(self.nodes.apply_preset, document, actor, token, active)
+                for node_id in result["removed"]:
+                    self.decklink_assignments.pop(node_id, None)
+                    self.node_names.pop(node_id, None)
+                    self.entries.pop(node_id, None)
+                    self._apply_deleted_source({"deleted": node_id, "consumers": ()})
+                for node_id, config in result["updates"].items():
+                    self._index_decklink_settings(config)
+                    self._update_source_name(node_id, config["name"])
+                    self._log(WorkerEntry(config=config), "node.config_updated")
+                return {"updated": len(result["updates"]), "removed": len(result["removed"])}
+
+        async with AsyncExitStack() as locks:
+            for node_id in node_ids:
+                await locks.enter_async_context(self._lock_for(node_id))
+            transaction = asyncio.create_task(commit())
+            try:
+                return await asyncio.shield(transaction)
+            except asyncio.CancelledError:
+                await transaction
+                raise
 
     async def _store_write(self, method, *arguments, after_commit=None):
         """Keep the node lock until a disk transaction ends, even after RPC cancellation."""

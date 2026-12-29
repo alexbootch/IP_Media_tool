@@ -8,7 +8,9 @@ from pathlib import Path
 import stat
 import tempfile
 from threading import RLock
+from uuid import uuid4
 
+from converter.config.presets import capture_preset, plan_preset, validate_preset
 from converter.config.validation import ConfigError, MAX_BYTES, canonical_id, issue, read_json
 
 if os.name == "nt":
@@ -24,12 +26,14 @@ class NodeConfigStore:
         """Configure paths without creating files or starting any workers."""
         self.directory = Path(directory)
         self.backups = self.directory / ".backups"
+        self.presets = self.directory / ".presets"
+        self.preset_transaction = self.backups / ".preset-transaction.json"
         self.modules = modules
         self.lock = RLock()
 
     def initialize(self):
         """Create private directories; refuse symlink roots before any transaction."""
-        for directory in (self.directory, self.backups):
+        for directory in (self.directory, self.backups, self.presets):
             if directory.is_symlink() or (os.name == "nt" and directory.is_junction()):
                 raise ConfigError("unsafe_path", "Config storage directory must not be a symlink.", 503)
             directory.mkdir(mode=0o777 if os.name == "nt" else 0o700, parents=True, exist_ok=True)
@@ -52,6 +56,8 @@ class NodeConfigStore:
                     windows_shm.lock_range(descriptor, 0, 1, windows_shm.WRITE_LOCK, blocking=True)
                 else:
                     fcntl.flock(descriptor, fcntl.LOCK_EX)
+                if self.preset_transaction.exists():
+                    self._restore_preset_transaction()
                 yield
             finally:
                 os.close(descriptor)
@@ -184,6 +190,128 @@ class NodeConfigStore:
             except OSError:
                 raise ConfigError("storage_uncertain", "Delete durability is uncertain; reload the configuration inventory.", 503) from None
             return {"deleted": node_id, "consumers": tuple(updates)}
+
+    def list_presets(self):
+        """List shared presets without sending their full graph in the catalog."""
+        with self.transaction():
+            presets = []
+            for path in sorted(self.presets.glob("*.json")):
+                preset_id = canonical_id(path.stem)
+                entry = read_json(path)
+                preset = entry["document"]
+                presets.append({"id": preset_id, "name": preset["name"], "node_count": len(preset["nodes"]),
+                                "created_by": entry["created_by"]})
+            return sorted(presets, key=lambda entry: (entry["name"].casefold(), entry["id"]))
+
+    def get_preset(self, preset_id):
+        """Read one portable document by its server-assigned identifier."""
+        canonical_id(preset_id)
+        with self.transaction():
+            try:
+                return read_json(self.presets / f"{preset_id}.json")["document"]
+            except FileNotFoundError:
+                raise ConfigError("not_found", "Пресет не знайдено.", 404) from None
+
+    def save_preset(self, actor_id, *, name=None, document=None):
+        """Save an imported document or capture a consistent graph under the writer lock."""
+        with self.transaction():
+            if sum(1 for _ in self.presets.glob("*.json")) >= 64:
+                raise ConfigError("preset_limit", "Досягнуто ліміт 64 пресетів.", 409)
+            if name is not None:
+                configs, diagnostics = self._scan()
+                if diagnostics:
+                    raise ConfigError("invalid_graph", "Спочатку виправте пошкоджені конфігурації нод.", 409)
+                document = capture_preset(name, configs.values())
+            for config in validate_preset(document, self.modules.schemas).values():
+                self.modules.validate_config(config)
+            preset_id = str(uuid4())
+            self._atomic_write(self.presets, f"{preset_id}.json", {"created_by": actor_id, "document": document})
+            return {"id": preset_id, "name": document["name"], "node_count": len(document["nodes"])}
+
+    def delete_preset(self, preset_id, actor):
+        """Remove a saved snapshot while leaving the current graph intact."""
+        canonical_id(preset_id)
+        with self.transaction():
+            path = self.presets / f"{preset_id}.json"
+            try:
+                entry = read_json(path)
+                if actor["role"] != "admin" and actor["id"] != entry["created_by"]:
+                    raise ConfigError("forbidden", "Видалити пресет може його автор або адміністратор.", 403)
+                path.unlink()
+                self._fsync_directory(self.presets)
+            except FileNotFoundError:
+                raise ConfigError("not_found", "Пресет не знайдено.", 404) from None
+
+    def preview_preset(self, document, actor):
+        """Describe the authorized changes against one consistent graph revision."""
+        with self.transaction():
+            current, diagnostics = self._scan()
+            if diagnostics:
+                raise ConfigError("invalid_graph", "Спочатку виправте пошкоджені конфігурації нод.", 409)
+            _, _, changes, token = plan_preset(document, current, actor, self.modules)
+            return {"changes": changes, "token": token}
+
+    def _restore_preset_transaction(self):
+        """Recover the previous graph after a failed or interrupted preset write."""
+        journal = read_json(self.preset_transaction)
+        for node_id in journal["existing"]:
+            name = f"{canonical_id(node_id)}.json"
+            self._atomic_write(self.directory, name, read_json(self.backups / name))
+        for node_id in journal["created"]:
+            (self.directory / f"{canonical_id(node_id)}.json").unlink(missing_ok=True)
+        self._fsync_directory(self.directory)
+        self.preset_transaction.unlink()
+        self._fsync_directory(self.backups)
+
+    def apply_preset(self, document, actor, token, active):
+        """Recheck permissions and write the full graph, restoring originals on write failures."""
+        with self.transaction():
+            current, diagnostics = self._scan()
+            if diagnostics:
+                raise ConfigError("invalid_graph", "Спочатку виправте пошкоджені конфігурації нод.", 409)
+            updates, removed, _, actual_token = plan_preset(document, current, actor, self.modules)
+            if token != actual_token:
+                raise ConfigError("revision_conflict", "Граф змінився. Перегляньте зміни пресета ще раз.", 409)
+            for node_id in sorted(active & (updates.keys() | set(removed))):
+                previous = current.get(node_id)
+                proposed = updates.get(node_id)
+                if previous is None or proposed is None or any(
+                        previous[key] != proposed[key] for key in ("name", "settings", "settings_version", "connections")):
+                    name = (previous or proposed)["name"]
+                    raise ConfigError("resource_busy", f"Зупиніть ноду «{name}» перед завантаженням пресета.", 409)
+            changed = [*updates, *removed]
+            if not changed:
+                return {"updates": updates, "removed": removed}
+            for node_id in changed:
+                name = f"{node_id}.json"
+                if node_id in current:
+                    self._atomic_write(self.backups, name, current[node_id])
+                elif (self.backups / name).exists():
+                    retired = read_json(self.backups / name)
+                    self.modules.schemas.validate("node-config", retired)
+                    if retired["id"] != node_id:
+                        raise ConfigError("invalid_config", "Резервна копія ноди має інший ідентифікатор.")
+                    updates[node_id]["revision"] = retired["revision"] + 1
+                    self.modules.schemas.validate("node-config", updates[node_id])
+            self._atomic_write(self.backups, self.preset_transaction.name, {
+                "existing": [node_id for node_id in changed if node_id in current],
+                "created": [node_id for node_id in changed if node_id not in current],
+            })
+            try:
+                for node_id in changed:
+                    name = f"{node_id}.json"
+                    if node_id in updates:
+                        self._atomic_write(self.directory, name, updates[node_id])
+                    else:
+                        (self.directory / name).unlink()
+                if removed:
+                    self._fsync_directory(self.directory)
+            except (ConfigError, OSError):
+                self._restore_preset_transaction()
+                raise ConfigError("storage_uncertain", "Не вдалося записати пресет. Оновіть граф перед повтором.", 503) from None
+            self.preset_transaction.unlink()
+            self._fsync_directory(self.backups)
+            return {"updates": updates, "removed": removed}
 
     @staticmethod
     def _fsync_directory(directory):

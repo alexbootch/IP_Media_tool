@@ -258,3 +258,25 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+#graph-presets-dialog {
+  max-height: 85vh;
+  overflow: auto;
+}
+.graph-preset-row {
+  display: grid;
+  gap: 6px;
+  margin: 12px 0;
+}
+.graph-preset-row > .button {
+  justify-self: start;
+}
+.graph-preset-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+#graph-preset-changes {
+  max-height: 28vh;
+  overflow: auto;
+  padding-inline-start: 20px;
+}

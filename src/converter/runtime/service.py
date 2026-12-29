@@ -20,7 +20,7 @@ if os.name != "nt":
 
 
 LOGGER = logging.getLogger("ip-media-tool.runtime")
-OPERATIONS = {"start", "stop", "status", "list", "logs", "preview_source", "worker_socket", "save_config", "delete_config", "move_node", "decklink_port_usage"}
+OPERATIONS = {"start", "stop", "status", "list", "logs", "preview_source", "worker_socket", "save_config", "delete_config", "move_node", "decklink_port_usage", "apply_preset"}
 
 
 class RuntimeServer:
@@ -68,7 +68,7 @@ class RuntimeServer:
             if operation not in {"logs", "preview_source", "worker_socket", "decklink_port_usage"}:
                 LOGGER.info("runtime.command operation=%s request_id=%s", operation, request_id)
         except ConfigError as error:
-            if operation in {"start", "stop", "save_config", "delete_config", "move_node"}:
+            if operation in {"start", "stop", "save_config", "delete_config", "move_node", "apply_preset"}:
                 LOGGER.warning("runtime.command_rejected operation=%s node_id=%s request_id=%s phase=%s code=%s",
                                operation, node_id, request_id, phase, error.code)
             await self._error(writer, request_id, error)

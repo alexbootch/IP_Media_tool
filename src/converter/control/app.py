@@ -16,11 +16,13 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from converter.security.store import AccessError
+from converter.security.graph_access import can_add_node_type, manages_node
 from converter.hardware.encoder_capabilities import EncoderCapabilityManager
 from converter.hardware.decklink_capabilities import DeckLinkCapabilityManager
 from converter.hardware.resource_usage import HostUsage, local_addresses
 from converter.config.validation import ConfigError, SchemaRegistry, canonical_id, decode_json
 from converter.config.modules import ModuleRegistry
+from converter.config.presets import MAX_PRESET_BYTES
 from converter.config.store import NodeConfigStore
 from converter.ndi.discovery import discover_sources
 from converter.runtime.client import RuntimeClient
@@ -108,7 +110,8 @@ async def security_headers(request, call_next):
         if origin != str(request.base_url).rstrip("/"):
             return JSONResponse({"detail": "Запит має надходити з цього інтерфейсу."}, status_code=403)
         length = request.headers.get("content-length", "")
-        if not length.isdecimal() or len(length) > 6 or int(length) > 16384 or "transfer-encoding" in request.headers:
+        limit = MAX_PRESET_BYTES if request.method == "POST" and request.url.path == "/api/graph-presets/import" else 16384
+        if not length.isdecimal() or len(length) > len(str(limit)) or int(length) > limit or "transfer-encoding" in request.headers:
             return JSONResponse({"detail": "Неприпустимий розмір запиту."}, status_code=413)
     response = await call_next(request)
     response.headers["Cache-Control"] = "no-store"
@@ -232,19 +235,84 @@ def node_editor(current=Depends(identity)):
     return current[0]
 
 
-def can_add_node_type(actor, node_type):
-    """Check the account's grants for a node type."""
-    return actor["role"] == "admin" or (
-        actor["role"] == "operator" and node_type in actor["allowed_node_types"]
-    )
-
-
 def require_node_manager(actor, config):
     """Allow administrators and engineers who own an instance of an approved type."""
-    if actor["role"] == "admin":
-        return
-    if config.get("created_by") != actor["id"] or not can_add_node_type(actor, config["type"]):
+    if not manages_node(actor, config):
         raise HTTPException(403, "Немає дозволу керувати налаштуваннями цієї ноди.")
+
+
+class GraphPresetName(BaseModel):
+    """Name supplied when capturing the current graph."""
+
+    name: str = Field(min_length=1, max_length=100)
+
+
+class GraphPresetConfirmation(BaseModel):
+    """Bind an apply request to its reviewed graph state."""
+
+    token: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+@app.get("/api/graph-presets")
+def graph_presets(current=Depends(identity)):
+    """List the shared preset library and indicate which entries the caller can remove."""
+    actor = current[0]
+    presets = NODES.list_presets()
+    for entry in presets:
+        owner = entry.pop("created_by")
+        entry["can_delete"] = actor["role"] == "admin" or actor["id"] == owner
+    return {"presets": presets}
+
+
+@app.post("/api/graph-presets", status_code=201)
+def save_graph_preset(body: GraphPresetName, current=Depends(identity)):
+    """Capture the persisted graph without changing any of its nodes."""
+    actor = current[0]
+    result = NODES.save_preset(actor["id"], name=body.name.strip())
+    STORE.record("graph.preset_saved", actor["username"], preset_id=result["id"])
+    return result
+
+
+@app.post("/api/graph-presets/import", status_code=201)
+async def import_graph_preset(request: Request, current=Depends(identity)):
+    """Validate a JSON file and add it to the library for later preview."""
+    actor = current[0]
+    document = decode_json(await request.body(), max_bytes=MAX_PRESET_BYTES)
+    result = await run_in_threadpool(NODES.save_preset, actor["id"], document=document)
+    STORE.record("graph.preset_imported", actor["username"], preset_id=result["id"])
+    return result
+
+
+@app.get("/api/graph-presets/{preset_id}/export")
+def export_graph_preset(preset_id: str, current=Depends(identity)):
+    """Return only the portable document."""
+    return NODES.get_preset(preset_id)
+
+
+@app.get("/api/graph-presets/{preset_id}/preview")
+def preview_graph_preset(preset_id: str, current=Depends(identity)):
+    """Show the changes the account is allowed to apply to the current graph."""
+    return NODES.preview_preset(NODES.get_preset(preset_id), current[0])
+
+
+@app.post("/api/graph-presets/{preset_id}/apply")
+def apply_graph_preset(preset_id: str, body: GraphPresetConfirmation, current=Depends(identity)):
+    """Apply a reviewed preset through the runtime's serialized writer."""
+    canonical_id(preset_id)
+    actor = current[0]
+    permissions = {key: actor[key] for key in ("id", "role", "allowed_node_types")}
+    result = RUNTIME.call("apply_preset", preset_id=preset_id, actor=permissions, token=body.token)
+    STORE.record("graph.preset_applied", actor["username"], preset_id=preset_id, **result)
+    return result
+
+
+@app.delete("/api/graph-presets/{preset_id}")
+def delete_graph_preset(preset_id: str, current=Depends(identity)):
+    """Remove a library entry with the author's or administrator's permission."""
+    actor = current[0]
+    NODES.delete_preset(preset_id, actor)
+    STORE.record("graph.preset_deleted", actor["username"], preset_id=preset_id)
+    return {"deleted": preset_id}
 
 
 @app.get("/api/node-modules")
