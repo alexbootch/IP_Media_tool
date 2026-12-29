@@ -60,7 +60,6 @@ if [[ "$MODE" == update && -d /opt/ip-media-tool/logs && ! -L /opt/ip-media-tool
     exec > >(tee -a /opt/ip-media-tool/logs/update.log) 2>&1
     printf '\nUpdate started at %s\n' "$(date -Is)"
 fi
-command -v curl >/dev/null || die 'curl is missing. Rerun the public installer.'
 [[ -x /usr/bin/git ]] || die 'Git is missing. Run the current public Linux installer once to migrate.'
 command -v /usr/bin/python3 >/dev/null || die 'System Python is missing. Rerun the public installer.'
 WORK_DIR=$(mktemp -d /tmp/ip-media-tool-update.XXXXXXXX)
@@ -75,6 +74,7 @@ SELECT_ARGS=("$REPOSITORY")
 REF=refs/heads/main
 if [[ "$CHANNEL" == stable ]]; then
     if [[ -z "$REQUESTED_TAG" ]]; then
+        command -v curl >/dev/null || die 'curl is missing. Rerun the public installer.'
         RELEASE_URL=$(curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
             --connect-timeout 15 --max-time 60 --output /dev/null --write-out '%{url_effective}' \
             "https://github.com/$REPOSITORY/releases/latest") || die 'Could not resolve the latest stable release.'
@@ -108,6 +108,12 @@ if ((SKIP_CURRENT && !BASE_ONLY)) && [[ "$INSTALLED" == "$REVISION" ]]; then
     printf '%s\n' 'The requested revision is already installed.'
     exit 0
 fi
+APPLY=/opt/ip-media-tool/current/Linux/src/converter/control/linux_apply_update.py
+if [[ "$CHANNEL" == main && "$BASE_ONLY" == 0 && "$INSTALLED" != none && -f "$APPLY" ]]; then
+    /usr/bin/python3 -I -B "$APPLY" "$REPOSITORY" "$REVISION" "${OS_PROFILE#ubuntu:}" --expected "$INSTALLED"
+    exit 0
+fi
+command -v curl >/dev/null || die 'curl is missing. Rerun the public installer.'
 download "https://raw.githubusercontent.com/$REPOSITORY/$REVISION/install.sh" "$WORK_DIR/install.sh"
 ARGS=(--channel "$CHANNEL" --revision "$REVISION" --restart-running)
 if [[ -n "$REQUESTED_TAG" ]]; then ARGS+=(--version "$REQUESTED_TAG"); fi

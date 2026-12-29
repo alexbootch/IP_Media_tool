@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from converter.control import linux_updates
+from converter.control.linux_apply_update import dependency_changes, release_delta
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,3 +52,22 @@ class LinuxGitUpdateTests(unittest.TestCase):
         reply = f"{OLD}\trefs/tags/v1.2.3\n{NEW}\trefs/tags/v1.2.3^{{}}\n".encode()
         with patch.object(linux_updates, "git", return_value=reply):
             self.assertEqual(linux_updates.resolve_revision(REPOSITORY, "v1.2.3"), NEW)
+
+    def test_incremental_release_fetches_only_changed_linux_files(self):
+        """Reuse unchanged files and exclude blobs that only belong to Windows."""
+        rules = ({}, [("Linux/", {"linux"}), ("frontend/", {"linux", "windows"}), ("Windows/", {"windows"})])
+        old = {"Linux/removed": OLD, "Linux/kept": OLD, "Windows/worker": OLD, "frontend/view": OLD}
+        new = {"Linux/kept": OLD, "Windows/worker": NEW, "frontend/view": NEW}
+        self.assertEqual(release_delta(old, new, rules, rules), ({"frontend/view": NEW}, ["Linux/removed"]))
+
+    def test_incremental_release_fetches_path_newly_scoped_to_linux(self):
+        """Acquire a file that may have been skipped by a previous platform update."""
+        tree = {"worker.py": OLD}
+        before = ({"worker.py": {"windows"}}, [])
+        after = ({"worker.py": {"windows", "linux"}}, [])
+        self.assertEqual(release_delta(tree, tree, before, after), (tree, []))
+
+    def test_dependency_changes_are_profile_specific(self):
+        """Skip dependency preparation for code and the other Ubuntu package profile."""
+        paths = {"frontend/view", "packaging/ubuntu-24.04.packages", "tools/install/install-components.sh"}
+        self.assertEqual(dependency_changes(paths, "26.04"), ["tools/install/install-components.sh"])

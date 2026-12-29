@@ -7,6 +7,7 @@ REPOSITORY=${IP_MEDIA_TOOL_REPOSITORY:-alexbootch/IP_Media_tool}
 CHANNEL=main
 REQUESTED_TAG=
 REVISION=
+PREPARED_SOURCE=
 BASE_ONLY=0
 RESTART_RUNNING=0
 WORK_DIR=
@@ -177,6 +178,7 @@ while (($#)); do
         --channel) (($# >= 2)) || die '--channel requires main or stable.'; CHANNEL=$2; shift 2 ;;
         --version) (($# >= 2)) || die '--version requires a tag.'; REQUESTED_TAG=$2; CHANNEL=stable; shift 2 ;;
         --revision) (($# >= 2)) || die '--revision requires a commit SHA.'; REVISION=$2; shift 2 ;;
+        --prepared-source) (($# >= 2)) || die 'Missing prepared Linux release.'; PREPARED_SOURCE=$2; shift 2 ;;
         --base-only) BASE_ONLY=1; shift ;;
         --restart-running) RESTART_RUNNING=1; shift ;;
         --help|-h)
@@ -204,8 +206,29 @@ esac
 [[ "$CHANNEL" == main || "$CHANNEL" == stable ]] || die 'Channel must be main or stable.'
 if [[ -n "$REQUESTED_TAG" ]]; then [[ "$REQUESTED_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || die 'Invalid release tag; expected vX.Y.Z.'; fi
 if [[ -n "$REVISION" ]]; then [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]] || die 'Invalid commit SHA.'; fi
-exec 9>/run/lock/ip-media-tool-install.lock
-flock -n 9 || die 'Another installation is running.'
+if [[ -n "$PREPARED_SOURCE" ]]; then
+    UPDATE_LOCK_FD=${IP_MEDIA_TOOL_UPDATE_LOCK_FD:-}
+    [[ -n "$REVISION" && "$CHANNEL" == main && "$RESTART_RUNNING" == 1 && "$BASE_ONLY" == 0 &&
+       "$PREPARED_SOURCE" == "$RELEASE_ROOT"/.update-*/source &&
+       "$(readlink -e -- "$PREPARED_SOURCE")" == "$PREPARED_SOURCE" &&
+       "$(stat -c '%u' -- "$PREPARED_SOURCE")" == 0 &&
+       "$UPDATE_LOCK_FD" =~ ^[0-9]+$ && "/proc/$$/fd/$UPDATE_LOCK_FD" -ef /run/lock/ip-media-tool-install.lock ]] ||
+        die 'Invalid prepared Linux release or inherited update lock.'
+    flock -n "$UPDATE_LOCK_FD" || die 'Another installation is running.'
+elif [[ "$CHANNEL" == main && -n "$REVISION" && "$RESTART_RUNNING" == 1 && "$BASE_ONLY" == 0 &&
+        -f "$CURRENT/Linux/src/converter/control/linux_updates.py" && -r /var/lib/ip-media-tool/installed-revision ]]; then
+    # A previous updater may still call the pinned installer for its first code-only update.
+    WORK_DIR=$(mktemp -d /tmp/ip-media-tool-install.XXXXXXXX)
+    curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' \
+        --tlsv1.2 --retry 3 --connect-timeout 15 --max-time 60 \
+        "https://raw.githubusercontent.com/$REPOSITORY/$REVISION/Linux/src/converter/control/linux_apply_update.py" \
+        -o "$WORK_DIR/linux_apply_update.py"
+    /usr/bin/python3 -I -B "$WORK_DIR/linux_apply_update.py" "$REPOSITORY" "$REVISION" "${OS_PROFILE#ubuntu:}"
+    exit 0
+else
+    exec 9>/run/lock/ip-media-tool-install.lock
+    flock -n 9 || die 'Another installation is running.'
+fi
 if ((!BASE_ONLY)); then
     [[ ! -L /opt/ip-media-tool && ! -L "$LOG_DIR" ]] || die 'Expected real directories for installed application logs.'
     install -d -m 0750 "$LOG_DIR"
@@ -286,10 +309,14 @@ if [[ -z "$REVISION" ]]; then
 fi
 [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]] || die 'GitHub returned an invalid commit.'
 printf 'Installing IP Media Tool: OS=%s channel=%s commit=%s\n' "$OS_PROFILE" "$CHANNEL" "$REVISION"
-download "https://codeload.github.com/$REPOSITORY/tar.gz/$REVISION" "$WORK_DIR/source.tar.gz"
-mkdir "$WORK_DIR/source"
-tar -xzf "$WORK_DIR/source.tar.gz" --strip-components=1 --no-same-owner --no-same-permissions -C "$WORK_DIR/source"
-SOURCE="$WORK_DIR/source"
+if [[ -n "$PREPARED_SOURCE" ]]; then
+    SOURCE="$PREPARED_SOURCE"
+else
+    download "https://codeload.github.com/$REPOSITORY/tar.gz/$REVISION" "$WORK_DIR/source.tar.gz"
+    mkdir "$WORK_DIR/source"
+    tar -xzf "$WORK_DIR/source.tar.gz" --strip-components=1 --no-same-owner --no-same-permissions -C "$WORK_DIR/source"
+    SOURCE="$WORK_DIR/source"
+fi
 PACKAGE_PROFILE="packaging/ubuntu-${OS_PROFILE#ubuntu:}.packages"
 [[ -f "$SOURCE/$PACKAGE_PROFILE" ]] || die "Selected commit does not support $OS_PROFILE (missing $PACKAGE_PROFILE)."
 for file in src/converter/control/app.py frontend/web/login.html packaging/systemd/ip-media-tool.service \
