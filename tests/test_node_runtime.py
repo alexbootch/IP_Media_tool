@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, call, patch
 
-from converter.config.modules import ModuleRegistry, configured_ports, live_input_ports
+from converter.config.modules import ModuleRegistry, configured_ports, live_input_ports, node_entry_path
 from converter.config.store import NodeConfigStore
 from converter.config.validation import ConfigError, SchemaRegistry
 from converter.control.preview import PreviewPool
@@ -50,9 +50,11 @@ class NodeModuleIsolationTests(unittest.TestCase):
         platform = {
             "converter.config.validation",
             "converter.hardware.gpu.probe",
+            "converter.hardware.windows",
             "converter.control.preview",
             "converter.runtime.client",
             "converter.runtime.protocol",
+            "converter.runtime.windows_ipc",
             "converter.node_sdk",
             "converter.node_sdk.capture_wakeup",
             "converter.node_sdk.gst_pipeline",
@@ -63,11 +65,13 @@ class NodeModuleIsolationTests(unittest.TestCase):
         }
         for manifest in sorted((ROOT / "plugins").glob("*/manifest.json")):
             with self.subTest(node_type=manifest.parent.name):
-                for source in manifest.parent.glob("*.py"):
+                roots = (manifest.parent, *(ROOT / name / "plugins" / manifest.parent.name for name in ("Linux", "Windows")))
+                for source in (source for root in roots for source in root.glob("*.py")):
                     tree = ast.parse(source.read_text(encoding="utf-8"), filename=str(source))
                     for statement in ast.walk(tree):
                         if isinstance(statement, ast.ImportFrom) and statement.level == 1:
-                            self.assertTrue((source.parent / f"{statement.module}.py").is_file(), source)
+                            self.assertTrue(any((root / f"{statement.module}.py").is_file()
+                                                for root in (source.parent, manifest.parent)), source)
                         elif isinstance(statement, (ast.Import, ast.ImportFrom)):
                             names = ([alias.name for alias in statement.names] if isinstance(statement, ast.Import)
                                      else [statement.module or ""])
@@ -86,7 +90,7 @@ class PreviewLifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def test_last_viewer_expires_while_mjpeg_iterator_is_suspended(self):
         """Keep the shared encoder for the other viewer and release it even during a stalled send."""
         pool = PreviewPool(ROOT, "unused.sock")
-        worker_path = ROOT / "plugins" / "sdi-input" / "preview_worker.py"
+        worker_path = node_entry_path(ROOT / "plugins" / "sdi-input", "preview_worker.py", platform_scoped=True)
         first_key = (NODE_ID, "viewer", "1" * 32)
         last_key = (NODE_ID, "viewer", "2" * 32)
 

@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "platforms": ["linux", "windows"],
+  "path_precedence": "exact_then_longest_prefix",
+  "path_rules": [
+    {
+      "platforms": ["linux", "windows"],
+      "prefixes": ["frontend/", "plugins/", "schemas/", "src/"],
+      "files": ["update-manifest.json"]
+    },
+    {
+      "platforms": ["linux"],
+      "prefixes": ["Linux/", "packaging/systemd/", "packaging/logrotate/", "packaging/gstreamer/linux-amd64/"],
+      "files": [
+        "install.sh",
+        "packaging/ubuntu-24.04.packages",
+        "packaging/ubuntu-26.04.packages",
+        "tools/install/install-components.sh",
+        "tools/install/ip-media-tool-admin.sh",
+        "tools/install/ip-media-tool-gstreamer.sh",
+        "tools/install/ip-media-tool-update.sh"
+      ]
+    },
+    {
+      "platforms": ["windows"],
+      "prefixes": ["Windows/", "packaging/windows/", "packaging/gstreamer/windows-twolame/"],
+      "files": [
+        "src/converter/control/windows_update.py",
+        "tools/install/build-windows-twolame.ps1",
+        "tools/install/ensure-windows-tls.ps1",
+        "tools/install/install-windows-runtime.ps1",
+        "tools/install/verify-windows-runtime.py"
+      ]
+    }
+  ]
+}

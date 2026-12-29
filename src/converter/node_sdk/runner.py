@@ -15,8 +15,8 @@ import sys
 import traceback
 from types import MappingProxyType
 
-from converter.config.modules import ModuleRegistry, configured_ports, live_input_ports
-from converter.config.validation import ConfigError, SchemaRegistry, canonical_id
+from converter.config.modules import ModuleRegistry, configured_ports, live_input_ports, node_entry_path
+from converter.config.validation import ConfigError, SchemaRegistry, canonical_id, read_json
 from converter.node_sdk.media import GenerationRetired
 from converter.node_sdk.worker import NodeWorker, WorkerContext, WorkerDiagnostic
 from converter.runtime.protocol import peer_credentials, read_frame
@@ -125,16 +125,18 @@ async def deliver_contracts(startup, worker, subscriptions, changed):
                 applied[local] = (revision, None)
 
 
-def load_worker(root, node_type):
-    """Load one trusted plugin as a package, enabling only its own relative helpers."""
-    directory = (root / "plugins" / node_type).resolve(strict=True)
-    if not directory.is_relative_to(root / "plugins"):
+def load_worker(root, node_type, *, entry=None):
+    """Load the selected worker with its platform and common node-local helpers."""
+    plugins = root.resolve() / "plugins"
+    directory = plugins / node_type
+    if directory.parent != plugins or directory.resolve(strict=True) != directory:
         raise ConfigError("invalid_config", "Plugin path escapes the release.")
-    path = directory / "worker.py"
-    if path.is_symlink():
-        raise ConfigError("invalid_config", "Worker entry must not be a symlink.")
+    if entry is None:
+        declaration = read_json(directory / "manifest.json")["worker"]
+        entry = node_entry_path(directory, declaration["path"], declaration.get("platform_scoped", False))
+    package_paths = list(dict.fromkeys(map(str, (entry.parent, directory))))
     name = "ip_media_plugin_" + node_type.replace("-", "_")
-    specification = importlib.util.spec_from_file_location(name, path, submodule_search_locations=[str(directory)])
+    specification = importlib.util.spec_from_file_location(name, entry, submodule_search_locations=package_paths)
     if specification is None or specification.loader is None:
         raise ConfigError("dependency_unavailable", "Plugin entry cannot be loaded.")
     import sys
@@ -203,7 +205,7 @@ async def run(descriptor=None, *, shared_socket=None):
             loop.add_signal_handler(signal.SIGTERM, context.cancelled.set)
             loop.add_signal_handler(signal.SIGINT, context.cancelled.set)
         await context.set_state("starting")
-        worker = load_worker(root, context.config["type"])(context)
+        worker = load_worker(root, context.config["type"], entry=module["worker_path"])(context)
         startup = asyncio.create_task(initialize_worker(worker, context))
         beat = asyncio.create_task(heartbeat(worker, context))
         subscriptions, changed = {}, asyncio.Event()

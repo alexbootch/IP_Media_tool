@@ -11,6 +11,7 @@ from converter.config.modules import ModuleRegistry
 from converter.config.store import NodeConfigStore
 from converter.config.validation import ConfigError, SchemaRegistry
 from converter.node_sdk.windows_shm import replace_file
+from converter.platform_layout import RELEASE_ROOT
 from converter.runtime.client import RuntimeClient
 from converter.runtime.supervisor import Supervisor
 from converter.runtime.windows_ipc import authenticate_control, runtime_directory, runtime_singleton
@@ -53,7 +54,7 @@ async def serve_windows(server_type, *, ready=None):
 
 async def _serve_locked(server_type, directory, ready):
     """Own the endpoint and current media generation root for the daemon lifetime."""
-    root = Path(__file__).resolve().parents[3]
+    root = RELEASE_ROOT
     schemas = SchemaRegistry(root / "schemas" / "v1")
     modules = ModuleRegistry(root / "plugins", schemas)
     modules.scan()

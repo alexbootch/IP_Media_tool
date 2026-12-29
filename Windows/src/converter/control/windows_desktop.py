@@ -12,9 +12,9 @@ import sys
 from threading import Thread
 
 from converter.runtime.windows_ipc import runtime_directory
+from converter.platform_layout import RELEASE_ROOT as ROOT
 
 
-ROOT = Path(__file__).resolve().parents[3]
 LOGGER = logging.getLogger("ip-media-tool.desktop")
 HOST = IPv4Address("0.0.0.0")
 PORT = 8080

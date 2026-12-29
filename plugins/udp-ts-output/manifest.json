@@ -9,7 +9,7 @@
   "session_counters": [
     "shm_skipped"
   ],
-  "worker": { "path": "worker.py", "class_name": "Worker" },
+  "worker": { "path": "worker.py", "class_name": "Worker", "platform_scoped": true },
   "ui": { "path": "ui.js", "stylesheet": "styles.css" },
   "config_schema": "config.schema.json",
   "ports": [

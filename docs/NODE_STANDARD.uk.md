@@ -14,6 +14,8 @@ plugins/<node-type>/
   README.md
 ```
 
+Для нод з різними реалізаціями `worker.platform_scoped: true` у маніфесті спрямовує запуск до `Linux/plugins/<node-type>/worker.py` або `Windows/plugins/<node-type>/worker.py`. Для окремого воркера прев’ю є `preview.platform_scoped: true`. Воркер бачить допоміжні файли своєї платформи та спільні файли своєї ноди. Маніфест, схема налаштувань і UI лишаються в `plugins/<node-type>/`. Однакові для обох платформ воркери лежать там само.
+
 Тип має стабільну назву, наприклад `sdi-input`. Екземпляр має окремий UUID, JSON-конфіг, worker process і ресурси. Налаштування двох екземплярів одного типу не зберігаються в каталозі модуля. Конфіги розміщуються в `/etc/ip-media-tool/nodes/<id>.json`; runtime IPC — у `/run/ip-media-tool/`, snapshot/cache — у `/var/lib/ip-media-tool/`. Ці каталоги не створюються самим фактом додавання стандарту.
 
 Код ноди імпортує лише публічний SDK, дозволені системні бібліотеки й власні допоміжні файли. Заборонено імпорт worker/UI іншої ноди, доступ до її конфігів чи зміна глобального NDI runtime config. Manifest описує необхідні GStreamer factories і hardware capabilities; відсутня необов’язкова залежність не повинна ламати інші ноди чи login.

@@ -9,7 +9,7 @@
   "session_counters": [
     "shm_skipped", "srt_reconnects", "srt_socket_errors", "srt_peer_disconnects"
   ],
-  "worker": { "path": "worker.py", "class_name": "Worker" },
+  "worker": { "path": "worker.py", "class_name": "Worker", "platform_scoped": true },
   "ui": { "path": "ui.js", "stylesheet": "styles.css" },
   "config_schema": "config.schema.json",
   "ports": [

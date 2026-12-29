@@ -46,7 +46,10 @@ jobs:
               Pop-Location
           }
 
-          Copy-Item -LiteralPath src,frontend,plugins,schemas,LICENSE -Destination $package -Recurse
+          Copy-Item -LiteralPath src,frontend,plugins,schemas,LICENSE,update-manifest.json -Destination $package -Recurse
+          $platform = Join-Path $package 'Windows'
+          New-Item -ItemType Directory -Path $platform -Force | Out-Null
+          Copy-Item -LiteralPath Windows/src,Windows/plugins -Destination $platform -Recurse
           Copy-Item -LiteralPath tools/install/ensure-windows-tls.ps1 -Destination $tools
           Set-Content -LiteralPath (Join-Path $package 'windows-build.txt') -Value $env:GITHUB_RUN_ID -Encoding Ascii
           Set-Content -LiteralPath (Join-Path $package 'windows-revision.txt') -Value $env:GITHUB_SHA -Encoding Ascii

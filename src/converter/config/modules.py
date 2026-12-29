@@ -1,10 +1,20 @@
 """Read-only plugin discovery; worker modules are never imported by control."""
 
 import copy
-import os
 from pathlib import Path
 
 from converter.config.validation import ConfigError, canonical_id, issue, read_json
+from converter.platform_layout import PLATFORM, PLATFORM_DIRECTORY
+
+
+def node_entry_path(directory, filename, platform_scoped=False):
+    """Resolve a declared entry in its own node directory and reject symlink escapes."""
+    if platform_scoped:
+        directory = directory.parents[1] / PLATFORM_DIRECTORY / "plugins" / directory.name
+    path = directory / filename
+    if not path.is_relative_to(directory) or path.resolve() != path or not path.is_file():
+        raise ConfigError("invalid_module", f"Node entry is absent or unsafe for {PLATFORM}.")
+    return path
 
 
 def expand_port_groups(groups, direction):
@@ -73,10 +83,12 @@ class ModuleRegistry:
                 self.schemas.validate("node-manifest", manifest)
                 if manifest["type"] != directory.name:
                     raise ConfigError("invalid_module", "Plugin type must match its directory name.")
-                sockets = manifest["worker"].get("sockets", {})
+                worker = manifest["worker"]
+                worker_path = node_entry_path(directory, worker["path"], worker.get("platform_scoped", False))
+                sockets = worker.get("sockets", {})
                 if len(set(sockets.values())) != len(sockets):
                     raise ConfigError("invalid_module", "Worker sockets must have distinct filenames.")
-                required_files = ("worker.py", "ui.js", "styles.css", "README.md", "config.schema.json")
+                required_files = ("ui.js", "styles.css", "README.md", "config.schema.json")
                 if manifest["ui"].get("player_overlay"):
                     required_files += ("player.js", "player.css")
                 for name in required_files:
@@ -106,15 +118,14 @@ class ModuleRegistry:
                     port = ports.get(preview["source_port_id"], {})
                     if port.get("direction") != "output" or port.get("contract_type") != "raw_av":
                         raise ConfigError("invalid_module", "Preview requires a declared raw A/V output port.")
-                    worker_path = directory / preview["worker_path"]
-                    resolved = worker_path.resolve()
-                    if worker_path.is_symlink() or not resolved.is_relative_to(directory) or not resolved.is_file():
-                        raise ConfigError("invalid_module", "Preview worker file is absent or unsafe.")
-                    platform = "windows" if os.name == "nt" else "linux"
-                    preview = {**preview, "worker_path": resolved} if platform in preview.get("platforms", ("linux",)) else None
+                    if PLATFORM in preview.get("platforms", ("linux",)):
+                        preview = {**preview, "worker_path": node_entry_path(
+                            directory, preview["worker_path"], preview.get("platform_scoped", False))}
+                    else:
+                        preview = None
                 schema, uri, store = self.schemas.plugin_schema(directory)
                 modules[manifest["type"]] = {"manifest": manifest, "ports": ports, "schema": schema, "uri": uri,
-                                             "store": store, "preview": preview, "generated_outputs": generated_outputs,
+                                             "store": store, "worker_path": worker_path, "preview": preview, "generated_outputs": generated_outputs,
                                              "generated_inputs": generated_inputs}
             except Exception as error:
                 diagnostics.append(issue(getattr(error, "code", "invalid_module"), directory.name, "Plugin could not be registered."))

@@ -12,6 +12,8 @@ from pathlib import Path
 import ssl
 import subprocess
 
+from converter.platform_layout import RELEASE_ROOT
+
 
 LOGGER = logging.getLogger("uvicorn.error")
 CERTIFICATE_CHECK_SECONDS = 30
@@ -28,8 +30,7 @@ class LanCertificate:
 
 def ensure_certificate():
     """Ask the same Windows helper used by the installer to create or reuse the certificate."""
-    root = Path(__file__).resolve().parents[3]
-    helper = root / "tools" / "install" / "ensure-windows-tls.ps1"
+    helper = RELEASE_ROOT / "tools" / "install" / "ensure-windows-tls.ps1"
     if not helper.is_file():
         helper = Path(os.environ["ProgramFiles"]) / "IP Media Tool" / "runtime" / helper.name
     if not helper.is_file():

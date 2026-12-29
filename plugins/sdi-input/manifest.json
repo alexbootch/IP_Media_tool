@@ -11,9 +11,10 @@
   ],
   "worker": {
     "path": "worker.py",
+    "platform_scoped": true,
     "class_name": "Worker"
   },
-  "preview": { "worker_path": "preview_worker.py", "source_port_id": "out", "platforms": ["linux", "windows"] },
+  "preview": { "worker_path": "preview_worker.py", "platform_scoped": true, "source_port_id": "out", "platforms": ["linux", "windows"] },
   "ui": {
     "path": "ui.js",
     "stylesheet": "styles.css"

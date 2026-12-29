@@ -11,6 +11,7 @@
   ],
   "worker": {
     "path": "worker.py",
+    "platform_scoped": true,
     "class_name": "Worker",
     "sockets": { "webrtc-signalling": "webrtc.sock" }
   },
