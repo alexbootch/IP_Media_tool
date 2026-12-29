@@ -27,7 +27,8 @@ REPOSITORY = "alexbootch/IP_Media_tool"
 CHANNEL = "windows-port"
 GIT_ID = re.compile(r"[0-9a-f]{40}")
 SOURCE_DIRECTORIES = {"src", "frontend", "plugins", "schemas"}
-EXTRA_FILES = {"LICENSE", "tools/install/ensure-windows-tls.ps1"}
+EXTRA_FILES = {"LICENSE", "tools/install/ensure-windows-tls.ps1", "update-manifest.json"}
+PLATFORM_SOURCE_PREFIXES = ("Windows/plugins/", "Windows/src/")
 SETUP_FILES = {
     "packaging/windows/desktop/Program.cs", "packaging/windows/desktop/requirements.txt",
     "tools/install/install-windows-runtime.ps1",
@@ -102,7 +103,8 @@ def source_tree(revision, setup_files):
 
     files = {}
     for path, item in objects.items():
-        if path.partition("/")[0] not in SOURCE_DIRECTORIES and path not in EXTRA_FILES:
+        if (path.partition("/")[0] not in SOURCE_DIRECTORIES and path not in EXTRA_FILES
+                and not path.startswith(PLATFORM_SOURCE_PREFIXES)):
             continue
         if item["type"] == "tree":
             continue
@@ -160,7 +162,9 @@ def unpack(archive_path, root, files):
                     destination.write(chunk)
             if digest.hexdigest() != expected:
                 raise ValueError("Source file does not match the commit tree")
-    required = ("src/converter/control/windows_desktop.py", "frontend/web/app.html", "tools/install/ensure-windows-tls.ps1")
+    platform_desktop = "Windows/src/converter/control/windows_desktop.py"
+    desktop = platform_desktop if platform_desktop in files else "src/converter/control/windows_desktop.py"
+    required = (desktop, "frontend/web/app.html", "tools/install/ensure-windows-tls.ps1")
     if (remaining or not all(root.joinpath(path).is_file() for path in required)
             or not all(root.joinpath(path).is_dir() for path in SOURCE_DIRECTORIES)):
         raise ValueError("Windows source archive is incomplete")
