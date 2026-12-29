@@ -2,6 +2,7 @@
 acl
 ca-certificates
 curl
+git
 iproute2
 pciutils
 kmod

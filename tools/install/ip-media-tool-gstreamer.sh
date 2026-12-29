@@ -157,10 +157,10 @@ package_path() {
     printf '%s\n' "$prefix"
 }
 
-# Download the public release asset by its fixed tag and verify its GitHub digest and package metadata.
+# Download the fixed release assets and verify the published checksum and package metadata.
 install_runtime_package() {
     local version=$1 package="ip-media-tool-gstreamer-${1//./}" package_version="$1-1"
-    local prefix="$ROOT/$1-1" release="gstreamer-$1-1" asset archive digest apt_plan
+    local prefix="$ROOT/$1-1" release="gstreamer-$1-1" asset archive digest apt_plan release_url
     local -a apt_args=(--no-remove --no-install-recommends)
     if [[ "${2:-}" == --yes ]]; then apt_args+=(-y); fi
     if package_path "$version" >/dev/null 2>&1; then return 0; fi
@@ -169,28 +169,19 @@ install_runtime_package() {
     WORK=$(mktemp -d /tmp/ip-media-gst.XXXXXXXX)
     asset="${package}_${package_version}_amd64.deb"
     archive="$WORK/$asset"
+    release_url="https://github.com/$REPOSITORY/releases/download/$release"
     printf 'Downloading %s from GitHub release %s.\n' "$asset" "$release"
     curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-        --retry 3 --connect-timeout 15 --max-time 60 \
-        "https://api.github.com/repos/$REPOSITORY/releases/tags/$release" -o "$WORK/release.json" ||
-        die "Publish the public GitHub release $release with $asset before installing."
-    digest=$(/usr/bin/python3 - "$WORK/release.json" "$asset" <<'PY'
-import json
-import re
-import sys
-
-with open(sys.argv[1], encoding="utf-8") as release_file:
-    release = json.load(release_file)
-matches = [asset.get("digest") for asset in release.get("assets", [])
-           if asset.get("name") == sys.argv[2] and asset.get("state") == "uploaded"]
-if len(matches) != 1 or not re.fullmatch(r"sha256:[0-9a-f]{64}", matches[0] or ""):
-    sys.exit("Missing SHA-256 for the published package.")
-print(matches[0].removeprefix("sha256:"))
-PY
-    ) || die "Cannot verify release asset $asset."
+        --retry 3 --connect-timeout 15 --max-time 60 --max-filesize 65536 \
+        "$release_url/SHA256SUMS" -o "$WORK/SHA256SUMS" ||
+        die "Publish SHA256SUMS alongside $asset in the public release $release."
+    digest=$(awk -v asset="$asset" '$2 == asset || $2 == "*" asset { digest=$1; ++matches }
+        END { if (matches == 1) print digest; else exit 1 }' "$WORK/SHA256SUMS") ||
+        die "Expected one SHA-256 for $asset in SHA256SUMS."
+    [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || die "Invalid SHA-256 for $asset."
     curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
         --retry 3 --connect-timeout 15 --max-time 600 \
-        "https://github.com/$REPOSITORY/releases/download/$release/$asset" -o "$archive"
+        "$release_url/$asset" -o "$archive"
     printf '%s  %s\n' "$digest" "$archive" | sha256sum --check --strict
     [[ "$(dpkg-deb -f "$archive" Package)" == "$package" &&
         "$(dpkg-deb -f "$archive" Version)" == "$package_version" &&

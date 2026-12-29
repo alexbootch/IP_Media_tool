@@ -218,7 +218,7 @@ if ((!BASE_ONLY)); then
     printf '\nInstallation started at %s\n' "$(date -Is)"
 fi
 MISSING_BOOTSTRAP=()
-for package in curl ca-certificates python3; do
+for package in curl ca-certificates git python3; do
     if [[ "$(dpkg-query -W -f='${Status}' "$package" 2>/dev/null || true)" != 'install ok installed' ]]; then MISSING_BOOTSTRAP+=("$package"); fi
 done
 if ((${#MISSING_BOOTSTRAP[@]})); then
@@ -267,17 +267,22 @@ install_ndi_runtime() {
     printf 'NDI runtime %s staged.\n' "$runtime_version"
 }
 if [[ -z "$REVISION" ]]; then
-    REF=main
+    REF=refs/heads/main
     if [[ "$CHANNEL" == stable ]]; then
         if [[ -z "$REQUESTED_TAG" ]]; then
-            download "https://api.github.com/repos/$REPOSITORY/releases/latest" "$WORK_DIR/release.json"
-            REQUESTED_TAG=$(/usr/bin/python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tag_name"])' "$WORK_DIR/release.json")
+            RELEASE_URL=$(curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+                --connect-timeout 15 --max-time 60 --output /dev/null --write-out '%{url_effective}' \
+                "https://github.com/$REPOSITORY/releases/latest") || die 'Could not resolve the latest stable release.'
+            [[ "${RELEASE_URL,,}" == "https://github.com/${REPOSITORY,,}/releases/tag/"* ]] || die 'No stable release tag returned.'
+            REQUESTED_TAG=${RELEASE_URL##*/}
         fi
         [[ "$REQUESTED_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || die 'Invalid stable tag.'
-        REF=$REQUESTED_TAG
+        REF="refs/tags/$REQUESTED_TAG"
     fi
-    download "https://api.github.com/repos/$REPOSITORY/commits/$REF" "$WORK_DIR/commit.json"
-    REVISION=$(/usr/bin/python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sha"])' "$WORK_DIR/commit.json")
+    REFS=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https \
+        timeout 20s /usr/bin/git -C "$WORK_DIR" -c http.followRedirects=false ls-remote --exit-code -- \
+        "https://github.com/$REPOSITORY.git" "$REF" "$REF^{}") || die 'Could not resolve the requested revision over Git HTTPS.'
+    REVISION=$(awk -v ref="$REF" '$2 == ref {sha=$1} $2 == ref "^{}" {peeled=$1} END {print peeled ? peeled : sha}' <<<"$REFS")
 fi
 [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]] || die 'GitHub returned an invalid commit.'
 printf 'Installing IP Media Tool: OS=%s channel=%s commit=%s\n' "$OS_PROFILE" "$CHANNEL" "$REVISION"

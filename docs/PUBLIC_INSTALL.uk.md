@@ -1,16 +1,18 @@
 # Публічна інсталяція та ip-media-tool-update
 
-Оновлено: 2026-11-19. Основний канал розробки — main. На Ubuntu не потрібні Git, GitHub account, PAT або SSH key. Вихідна main гілка має бути публічною.
+Основний канал — публічна гілка `main`. Інсталятор додає системний пакет Git через APT, якщо його бракує. Для доступу до репозиторію достатньо HTTPS.
 
-## Перше встановлення або перехід зі старого release-only updater
+## Перше встановлення або перехід зі старого оновлювача
 
 Після ручного commit/push розробником:
 
 ```bash
-curl -fL https://raw.githubusercontent.com/alexbootch/IP_Media_tool/main/install.sh -o /tmp/ip-media-tool-install.sh && sudo bash /tmp/ip-media-tool-install.sh
+installer=$(mktemp) &&
+  curl -fL https://raw.githubusercontent.com/alexbootch/IP_Media_tool/main/install.sh -o "$installer" &&
+  sudo bash "$installer" --restart-running
 ```
 
-Installer отримує конкретний commit SHA з GitHub API і завантажує його archive. Склад файлів одного запуску не змішується з наступними push у main. Python і Avahi встановлюються через Ubuntu APT. Для Ubuntu 26.04 amd64 інсталятор також завантажує фіксований `.deb` GStreamer із GitHub Releases. Драйвери перевіряються без заміни. [Збірка й публікація пакета GStreamer](INSTALL_UPDATE.uk.md#збірка-й-публікація-deb)
+Інсталятор отримує конкретний SHA через Git HTTPS і завантажує архів цього коміту. Наступні push у `main` не змінять файли поточної інсталяції. Параметр `--restart-running` зупиняє й відновлює активні сервіси під час переходу. Медіаноди після цього запускаються вручну. Для Ubuntu 26.04 amd64 інсталятор за потреби завантажує фіксований `.deb` GStreamer і його контрольну суму із GitHub Releases. [Збірка й публікація пакета GStreamer](INSTALL_UPDATE.uk.md#збірка-й-публікація-deb)
 
 Встановлюються web application code, systemd unit, ip-media-tool-admin і ip-media-tool-update. Перший admin створюється вручну, web service спочатку не запускається й не вмикається на reboot. Команди першого запуску — у [WEB_AUTH.uk.md](WEB_AUTH.uk.md).
 
@@ -20,7 +22,7 @@ Installer отримує конкретний commit SHA з GitHub API і зав
 ip-media-tool-update
 ```
 
-За замовчуванням update встановлює актуальний коміт `main` після push. За потреби він запитує пароль локального `sudo`. Після підготовки нової версії updater зупиняє активний вебсервіс, потім активний runtime. Після перемикання версії запускає раніше активні служби у зворотному порядку. Зупинка runtime перериває активні потоки. Ноди запускаються окремо вручну. Акаунти, сесії та серверні налаштування зберігаються поза каталогом коду.
+Після push оновлювач порівнює дерева встановленого коміту й `main` за правилами `update-manifest.json` та встановлює нову версію за наявності змін для Linux. Перевірка завантажує Git-метадані в тимчасовий каталог і читає маніфест із нового коміту. За потреби оновлювач запитує пароль локального `sudo`. Після підготовки версії він зупиняє активний вебсервіс, потім runtime. Після перемикання запускає раніше активні служби у зворотному порядку. Ноди запускаються окремо вручну. Акаунти, сесії та серверні налаштування зберігаються поза каталогом коду.
 
 Додаткові режими: --check (лише порівняння SHA), --channel stable, --version vX.Y.Z, --base-only (OS prerequisites/updater без встановлення web app). Stable tag має містити новий application installer; старі prerequisite-only tags не підходять.
 

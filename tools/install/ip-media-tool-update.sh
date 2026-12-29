@@ -61,36 +61,47 @@ if [[ "$MODE" == update && -d /opt/ip-media-tool/logs && ! -L /opt/ip-media-tool
     printf '\nUpdate started at %s\n' "$(date -Is)"
 fi
 command -v curl >/dev/null || die 'curl is missing. Rerun the public installer.'
+[[ -x /usr/bin/git ]] || die 'Git is missing. Run the current public Linux installer once to migrate.'
 command -v /usr/bin/python3 >/dev/null || die 'System Python is missing. Rerun the public installer.'
 WORK_DIR=$(mktemp -d /tmp/ip-media-tool-update.XXXXXXXX)
 download() {
     curl --fail --location --silent --show-error --proto '=https' --proto-redir '=https' \
         --tlsv1.2 --retry 3 --connect-timeout 15 --max-time 300 "$1" -o "$2"
 }
-REF=main
-if [[ "$CHANNEL" == stable ]]; then
-    if [[ -z "$REQUESTED_TAG" ]]; then
-        download "https://api.github.com/repos/$REPOSITORY/releases/latest" "$WORK_DIR/release.json"
-        REQUESTED_TAG=$(/usr/bin/python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tag_name"])' "$WORK_DIR/release.json")
-    fi
-    [[ "$REQUESTED_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || die 'Invalid stable release tag.'
-    REF=$REQUESTED_TAG
-fi
-download "https://api.github.com/repos/$REPOSITORY/commits/$REF" "$WORK_DIR/commit.json"
-REVISION=$(/usr/bin/python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sha"])' "$WORK_DIR/commit.json")
-[[ "$REVISION" =~ ^[0-9a-f]{40}$ ]] || die 'Invalid commit SHA returned by GitHub.'
 INSTALLED=none
 if [[ -r /var/lib/ip-media-tool/installed-revision ]]; then read -r INSTALLED < /var/lib/ip-media-tool/installed-revision; fi
-SELECTOR=/opt/ip-media-tool/current/src/converter/updates/selection.py
-if [[ "$CHANNEL" == main && "$BASE_ONLY" == 0 && -f "$SELECTOR" ]]; then
-    TARGET=$(/usr/bin/python3 -I -B "$SELECTOR" "$REPOSITORY" "$INSTALLED" "$REVISION") ||
-        die 'Failed to determine whether this revision updates Linux.'
-    if [[ "$TARGET" == none ]]; then
-        printf 'OS: %s\nInstalled: %s\nNo Linux update available on main.\n' "$OS_PROFILE" "$INSTALLED"
-        exit 0
+SELECTOR=/opt/ip-media-tool/current/Linux/src/converter/control/linux_updates.py
+SELECT_ARGS=("$REPOSITORY")
+REF=refs/heads/main
+if [[ "$CHANNEL" == stable ]]; then
+    if [[ -z "$REQUESTED_TAG" ]]; then
+        RELEASE_URL=$(curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --connect-timeout 15 --max-time 60 --output /dev/null --write-out '%{url_effective}' \
+            "https://github.com/$REPOSITORY/releases/latest") || die 'Could not resolve the latest stable release.'
+        [[ "${RELEASE_URL,,}" == "https://github.com/${REPOSITORY,,}/releases/tag/"* ]] || die 'No stable release tag returned.'
+        REQUESTED_TAG=${RELEASE_URL##*/}
     fi
-    [[ "$TARGET" == "$REVISION" ]] || die 'Update selector returned an unexpected revision.'
+    [[ "$REQUESTED_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || die 'Invalid stable release tag.'
+    REF="refs/tags/$REQUESTED_TAG"
+    SELECT_ARGS+=(--tag "$REQUESTED_TAG")
 fi
+if [[ -f "$SELECTOR" ]]; then
+    if [[ "$CHANNEL" == main && "$BASE_ONLY" == 0 ]]; then SELECT_ARGS+=("$INSTALLED"); fi
+    REVISION=$(/usr/bin/python3 -I -B "$SELECTOR" "${SELECT_ARGS[@]}") ||
+        die 'Failed to determine the Linux revision over Git HTTPS.'
+elif [[ "$INSTALLED" == none || "$CHANNEL" == stable || "$BASE_ONLY" == 1 ]]; then
+    REFS=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https \
+        timeout 20s /usr/bin/git -C "$WORK_DIR" -c http.followRedirects=false ls-remote --exit-code -- \
+        "https://github.com/$REPOSITORY.git" "$REF" "$REF^{}") || die 'Could not resolve the requested revision over Git HTTPS.'
+    REVISION=$(awk -v ref="$REF" '$2 == ref {sha=$1} $2 == ref "^{}" {peeled=$1} END {print peeled ? peeled : sha}' <<<"$REFS")
+else
+    die 'Linux Git update selector is missing. Run the current public Linux installer once to migrate.'
+fi
+if [[ "$REVISION" == none ]]; then
+    printf 'OS: %s\nInstalled: %s\nNo Linux update available on main.\n' "$OS_PROFILE" "$INSTALLED"
+    exit 0
+fi
+[[ "$REVISION" =~ ^[0-9a-f]{40}$ ]] || die 'Invalid commit SHA returned by GitHub.'
 printf 'OS: %s\nInstalled: %s\nAvailable %s: %s\n' "$OS_PROFILE" "$INSTALLED" "$CHANNEL" "$REVISION"
 if [[ "$MODE" == check ]]; then exit 0; fi
 if ((SKIP_CURRENT && !BASE_ONLY)) && [[ "$INSTALLED" == "$REVISION" ]]; then
