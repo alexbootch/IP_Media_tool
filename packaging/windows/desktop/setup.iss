@@ -17,6 +17,15 @@ SetupLogging=yes
 [Languages]
 Name: "uk"; MessagesFile: "compiler:Languages\Ukrainian.isl"
 
+[InstallDelete]
+; Remove modules relocated to Windows/src. Legacy copies take precedence on Python's package path.
+Type: files; Name: "{app}\src\converter\control\windows_desktop.py"
+Type: files; Name: "{app}\src\converter\control\windows_web.py"
+Type: files; Name: "{app}\src\converter\hardware\windows_usage.py"
+Type: files; Name: "{app}\src\converter\node_sdk\windows_shm.py"
+Type: files; Name: "{app}\src\converter\runtime\windows_ipc.py"
+Type: files; Name: "{app}\src\converter\runtime\windows_service.py"
+
 [Files]
 Source: "{#InstallerScripts}\install-windows-runtime.ps1"; Flags: dontcopy
 Source: "{#InstallerScripts}\verify-windows-runtime.py"; Flags: dontcopy
