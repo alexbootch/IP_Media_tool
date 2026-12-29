@@ -125,8 +125,12 @@ internal sealed class DesktopWindow : Form
             };
             start.EnvironmentVariables["PYTHONPATH"] = Path.Combine(appRoot, "src") + ";" + Path.Combine(appRoot, "vendor");
             start.EnvironmentVariables.Remove("IP_MEDIA_TOOL_DESKTOP_UPDATES");
+            start.EnvironmentVariables.Remove("IP_MEDIA_TOOL_UPDATE_GIT");
             if (updatesEnabled)
+            {
                 start.EnvironmentVariables["IP_MEDIA_TOOL_DESKTOP_UPDATES"] = "1";
+                start.EnvironmentVariables["IP_MEDIA_TOOL_UPDATE_GIT"] = Path.Combine(root, @"update-tools\mingit\cmd\git.exe");
+            }
             start.EnvironmentVariables["PYTHONNOUSERSITE"] = "1";
             start.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
             var process = new Process { StartInfo = start, EnableRaisingEvents = true };
@@ -210,7 +214,7 @@ internal sealed class DesktopWindow : Form
         return match.Success ? Int64.Parse(match.Groups[1].Value) : 0;
     }
 
-    /// <summary>Resolve a per-user release while rejecting junctions and mismatched build markers.</summary>
+    /// <summary>Resolve a per-user release with a matching build marker and Setup base.</summary>
     private string BundlePath(string bundle)
     {
         long build = BundleBuild(bundle);
@@ -223,7 +227,15 @@ internal sealed class DesktopWindow : Form
             if (!Directory.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
                 return null;
         }
-        return ReadBuild(directory) == build ? directory : null;
+        if (ReadBuild(directory) != build)
+            return null;
+        string installedSetup = Path.Combine(root, "windows-setup-files.json");
+        string bundleSetup = Path.Combine(directory, "windows-setup-files.json");
+        if (!File.Exists(installedSetup) || !File.Exists(bundleSetup) ||
+            (File.GetAttributes(bundleSetup) & FileAttributes.ReparsePoint) != 0 ||
+            !String.Equals(File.ReadAllText(installedSetup), File.ReadAllText(bundleSetup), StringComparison.Ordinal))
+            return null;
+        return directory;
     }
 
     /// <summary>Stop active workers before trying a newer verified application bundle.</summary>

@@ -55,7 +55,8 @@ jobs:
           Set-Content -LiteralPath (Join-Path $package 'windows-revision.txt') -Value $env:GITHUB_SHA -Encoding Ascii
           $setupFiles = [ordered]@{}
           foreach ($path in @('packaging/windows/desktop/Program.cs', 'packaging/windows/desktop/requirements.txt',
-                              'tools/install/install-windows-runtime.ps1')) {
+                              'packaging/windows/desktop/setup.iss', 'packaging/windows/desktop/mingit.json',
+                              'tools/install/install-windows-runtime.ps1', 'tools/install/verify-windows-runtime.py')) {
               $objectId = git rev-parse ('{0}:{1}' -f $env:GITHUB_SHA, $path)
               if ($LASTEXITCODE -ne 0 -or $objectId -notmatch '^[0-9a-f]{40}$') {
                   throw "Could not resolve the Git object for $path."
@@ -68,6 +69,24 @@ jobs:
           $requirements = Join-Path $desktop 'requirements.txt'
           python -m pip install --only-binary=:all: --target $vendor -r $requirements
           if ($LASTEXITCODE -ne 0) { throw "Bundling Python dependencies failed: $LASTEXITCODE" }
+
+      - name: Bundle the pinned Windows Git transport
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $pin = Get-Content -Raw -LiteralPath packaging/windows/desktop/mingit.json | ConvertFrom-Json
+          $archive = Join-Path $env:RUNNER_TEMP 'ip-media-tool-mingit.zip'
+          $target = Join-Path $env:RUNNER_TEMP 'ip-media-tool-windows-x64\update-tools\mingit'
+          Invoke-WebRequest -UseBasicParsing -TimeoutSec 180 -Uri $pin.url -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $pin.sha256) {
+              throw 'MinGit archive SHA-256 mismatch.'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $target
+          $git = Join-Path $target 'cmd\git.exe'
+          if (-not (Test-Path -LiteralPath $git -PathType Leaf)) { throw 'MinGit is missing cmd\git.exe.' }
+          & $git --version
+          if ($LASTEXITCODE -ne 0) { throw "MinGit could not start: $LASTEXITCODE" }
 
       - name: Compile Setup.exe
         shell: powershell
