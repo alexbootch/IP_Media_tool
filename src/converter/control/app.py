@@ -334,13 +334,12 @@ def delete_node_config(node_id: str, expected_revision: int, actor=Depends(node_
 
 
 @app.patch("/api/nodes/{node_id}/position")
-async def move_node(node_id: str, request: Request, expected_revision: int, actor=Depends(node_editor)):
+async def move_node(node_id: str, request: Request, expected_revision: int, current=Depends(identity)):
     """Save graph coordinates independently of the running worker configuration."""
     position = decode_json(await request.body())
-    require_node_manager(actor, await run_in_threadpool(NODES.get, node_id))
     result = await run_in_threadpool(RUNTIME.call, "move_node", node_id=node_id,
                                      position=position, expected_revision=expected_revision)
-    STORE.record("node.move", actor["username"], node_id=node_id, revision=result["node"]["revision"])
+    STORE.record("node.move", current[0]["username"], node_id=node_id, revision=result["node"]["revision"])
     return result
 
 

@@ -167,7 +167,7 @@ export function initializeGraph({ request, user, notify }) {
 
   /** A canvas move is independent of the worker's current state. */
   function movable(config) {
-    return managesNode(config) && runtimeReady && !graphBusy && nodes.get(config.id) === config;
+    return runtimeReady && !graphBusy && nodes.get(config.id) === config;
   }
 
   /** Return the configured port or a placeholder for a missing module. */
