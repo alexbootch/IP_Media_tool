@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "type": "nvav1-encoder",
+  "version": "1.0.0",
+  "sdk_version": 1,
+  "settings_version": 1,
+  "name": "NVENC AV1 Encoder",
+  "kind": "processor",
+  "session_counters": [
+    "video_buffers", "audio_buffers", "shm_borrowed_video", "shm_drops", "shm_skipped", "startup_drops",
+    "late_drops", "timestamp_drops", "encoder_backpressure_drops", "encoder_video_backpressure_drops",
+    "encoder_audio_backpressure_drops"
+  ],
+  "worker": {
+    "path": "worker.py",
+    "class_name": "Worker"
+  },
+  "ui": {
+    "path": "ui.js",
+    "stylesheet": "styles.css"
+  },
+  "config_schema": "config.schema.json",
+  "ports": [
+    {
+      "id": "in",
+      "name": "Джерело A/V",
+      "direction": "input",
+      "contract_type": "raw_av",
+      "required": true
+    },
+    {
+      "id": "out",
+      "name": "MPEG-TS",
+      "direction": "output",
+      "contract_type": "mpeg_ts",
+      "required": true
+    }
+  ],
+  "requirements": {
+    "gstreamer_factories": [
+      "appsrc",
+      "appsink",
+      "queue",
+      "mpegtsmux",
+      "audioconvert",
+      "av1parse"
+    ],
+    "capabilities": [
+      {
+        "provider": "gpu",
+        "name": "nvenc-av1",
+        "required": false
+      }
+    ]
+  },
+  "description": "Апаратне кодування AV1 на вибраній NVIDIA GPU з виходом MPEG-TS."
+}

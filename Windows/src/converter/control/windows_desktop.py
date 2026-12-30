@@ -73,11 +73,12 @@ async def run_session():
     """Keep the web service and runtime alive while the desktop window owns stdin."""
     import uvicorn
 
-    from converter.control.app import app
+    from converter.control.windows_nodes import windows_application
     from converter.control.windows_web import ensure_certificate, serve_managed
     from converter.runtime.service import RuntimeServer
     from converter.runtime.windows_service import serve_windows
 
+    app = windows_application()
     stopped = asyncio.Event()
     runtime_ready = asyncio.Event()
     loop = asyncio.get_running_loop()

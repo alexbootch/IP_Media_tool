@@ -7,10 +7,10 @@ from pathlib import Path
 import secrets
 import tempfile
 
-from converter.config.modules import ModuleRegistry
 from converter.config.store import NodeConfigStore
 from converter.config.validation import ConfigError, SchemaRegistry
 from converter.node_sdk.windows_shm import replace_file
+from converter.node_sdk.windows_registry import WindowsModuleRegistry
 from converter.platform_layout import RELEASE_ROOT
 from converter.runtime.client import RuntimeClient
 from converter.runtime.supervisor import Supervisor
@@ -56,7 +56,9 @@ async def _serve_locked(server_type, directory, ready):
     """Own the endpoint and current media generation root for the daemon lifetime."""
     root = RELEASE_ROOT
     schemas = SchemaRegistry(root / "schemas" / "v1")
-    modules = ModuleRegistry(root / "plugins", schemas)
+    from converter.control.windows_nodes import encoder_snapshot
+
+    modules = WindowsModuleRegistry(root / "plugins", schemas, gpu_snapshot=encoder_snapshot)
     modules.scan()
     nodes = NodeConfigStore(os.environ.get("IP_MEDIA_TOOL_NODE_DIR", directory / "nodes"), modules)
     nodes.initialize()

@@ -31,7 +31,7 @@ async def launch_worker(root, environment):
     process = None
     try:
         process = await asyncio.create_subprocess_exec(
-            sys.executable, "-m", "converter.node_sdk.runner", "--ipc-share",
+            sys.executable, "-m", "converter.node_sdk.windows_runner", "--ipc-share",
             cwd=root, env=environment, stdin=asyncio.subprocess.PIPE,
             creationflags=subprocess.CREATE_NO_WINDOW,
         )

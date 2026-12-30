@@ -127,8 +127,9 @@ def main():
     os.environ["IP_MEDIA_TOOL_COOKIE_SECURE"] = "true"
 
     import uvicorn
+    from converter.control.windows_nodes import windows_application
 
-    config = uvicorn.Config("converter.control.app:app", host=str(arguments.host), port=arguments.port,
+    config = uvicorn.Config(windows_application(), host=str(arguments.host), port=arguments.port,
                             workers=1, proxy_headers=False, access_log=False, limit_concurrency=32,
                             timeout_graceful_shutdown=5, **tls)
     if managed is None:
