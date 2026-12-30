@@ -2,6 +2,7 @@
 
 from converter.config.modules import ModuleRegistry
 from converter.config.validation import ConfigError, issue
+from converter.node_sdk.windows_dvs import DVS_DIRECTIONS, MAX_CHANNEL, channels_for
 
 
 AV1 = "nvav1-encoder"
@@ -60,6 +61,8 @@ class WindowsModuleRegistry(ModuleRegistry):
     def validate_config(self, config):
         """Reject unsupported AV1 creation and settings even through the API or presets."""
         super().validate_config(config)
+        if config["type"] in DVS_DIRECTIONS and channels_for(config["settings"])[-1] > MAX_CHANNEL:
+            raise ConfigError("invalid_config", "Обрані канали виходять за межі DVS.")
         if config["type"] != AV1 or self.gpu_snapshot is None:
             return
         settings = config["settings"]
@@ -78,3 +81,28 @@ class WindowsModuleRegistry(ModuleRegistry):
         unsupported.extend(key for key in ("spatial_aq", "temporal_aq") if settings.get(key) and not options[key])
         if unsupported:
             raise ConfigError("unsupported_format", f"Ця GPU не підтримує обрані параметри AV1: {', '.join(unsupported)}.", 409)
+
+    def validate_graph(self, configs):
+        """Enforce unique physical channels and reject edges to a disabled DVS output."""
+        issues = super().validate_graph(configs)
+        occupied = {}
+        channels_by_node = {}
+        for node_id, config in configs.items():
+            direction = DVS_DIRECTIONS.get(config["type"])
+            settings = config["settings"]
+            if not direction or type(settings.get("first_channel")) is not int or settings.get("channel_count") not in (1, 2):
+                continue
+            channels = channels_for(settings)
+            channels_by_node[node_id] = direction, len(channels)
+            for channel in channels:
+                previous = occupied.setdefault((direction, channel), config)
+                if previous is not config:
+                    issues.append(issue("resource_busy", f"/{node_id}/settings/first_channel",
+                                        f"Канал DVS {channel} уже призначено ноді «{previous['name']}»."))
+        for node_id, config in configs.items():
+            for port, connection in config["connections"].items():
+                source = channels_by_node.get(connection["source_node_id"])
+                if source == ("capture", 1) and connection["source_port_id"] == "audio-02":
+                    issues.append(issue("invalid_connection", f"/{node_id}/connections/{port}",
+                                        "Спочатку роз’єднай другий вихід ноди DVS."))
+        return issues

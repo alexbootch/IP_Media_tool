@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "type": "dvs-input",
+  "version": "1.0.0",
+  "sdk_version": 1,
+  "settings_version": 1,
+  "name": "Dante DVS Input",
+  "kind": "input",
+  "description": "Приймає моно або стерео з Dante Virtual Soundcard.",
+  "session_counters": [
+    "audio_buffers",
+    "shm_drops"
+  ],
+  "worker": {
+    "path": "worker.py",
+    "class_name": "Worker"
+  },
+  "ui": {
+    "path": "ui.js",
+    "stylesheet": "styles.css"
+  },
+  "config_schema": "config.schema.json",
+  "ports": [],
+  "output_port_groups": [
+    {
+      "id_prefix": "audio-",
+      "name": "Audio",
+      "contract_type": "raw_av",
+      "media_kind": "audio",
+      "count": 2
+    }
+  ],
+  "requirements": {
+    "gstreamer_factories": [],
+    "capabilities": []
+  }
+}

@@ -5,10 +5,14 @@ import json
 import os
 from pathlib import Path
 import secrets
+import subprocess
+import sys
 import tempfile
+from contextlib import suppress
 
 from converter.config.store import NodeConfigStore
 from converter.config.validation import ConfigError, SchemaRegistry
+from converter.node_sdk.windows_dvs import ENDPOINT as DVS_ENDPOINT
 from converter.node_sdk.windows_shm import replace_file
 from converter.node_sdk.windows_registry import WindowsModuleRegistry
 from converter.platform_layout import RELEASE_ROOT
@@ -74,9 +78,17 @@ async def _serve_locked(server_type, directory, ready):
         supervisor = Supervisor(root, modules, nodes, media, node_logs)
         endpoint = server_type(supervisor, authenticate=authenticate)
         server = None
+        dvs = None
         samples = []
         try:
             await supervisor.initialize_configs()
+            (directory / DVS_ENDPOINT).unlink(missing_ok=True)
+            with suppress(OSError):
+                dvs = await asyncio.create_subprocess_exec(
+                    sys.executable, "-m", "converter.runtime.windows_dvs", str(directory),
+                    stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW,
+                )
             server = await asyncio.start_server(endpoint.handle, host="127.0.0.1", port=0, limit=65540, backlog=32)
             _publish_endpoint(directory, server.sockets[0].getsockname()[1], key)
             samples = [asyncio.create_task(supervisor.sample_process_usage()), asyncio.create_task(supervisor.sample_gpu_usage())]
@@ -94,4 +106,15 @@ async def _serve_locked(server_type, directory, ready):
             await asyncio.gather(*pending, return_exceptions=True)
             if server is not None:
                 await server.wait_closed()
-            await supervisor.close()
+            try:
+                await supervisor.close()
+            finally:
+                if dvs is not None:
+                    dvs.stdin.close()
+                    try:
+                        await asyncio.wait_for(dvs.wait(), 3)
+                    except TimeoutError:
+                        with suppress(ProcessLookupError):
+                            dvs.kill()
+                        await dvs.wait()
+                (directory / DVS_ENDPOINT).unlink(missing_ok=True)

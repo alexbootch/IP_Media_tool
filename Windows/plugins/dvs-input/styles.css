@@ -1,0 +1,5 @@
+[data-node-type="dvs-input"] .node-dvs-input__fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}

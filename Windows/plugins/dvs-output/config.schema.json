@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Dante DVS Output settings v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "first_channel",
+    "channel_count"
+  ],
+  "properties": {
+    "first_channel": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 128
+    },
+    "channel_count": {
+      "type": "integer",
+      "enum": [
+        1,
+        2
+      ]
+    }
+  }
+}
