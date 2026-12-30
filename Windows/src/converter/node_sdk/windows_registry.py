@@ -44,6 +44,8 @@ class WindowsModuleRegistry(ModuleRegistry):
         catalog = super().snapshot()
         if self.gpu_snapshot is None or AV1 not in self.native_types:
             return catalog
+        if self.modules[AV1]["manifest"].get("deprecated"):
+            return catalog
         gpu = self.gpu_snapshot()
         if av1_devices(gpu):
             return catalog

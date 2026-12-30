@@ -5,6 +5,7 @@
   "sdk_version": 1,
   "settings_version": 1,
   "name": "NVENC AV1 Encoder",
+  "deprecated": true,
   "kind": "processor",
   "session_counters": [
     "video_buffers", "audio_buffers", "shm_borrowed_video", "shm_drops", "shm_skipped", "startup_drops",
