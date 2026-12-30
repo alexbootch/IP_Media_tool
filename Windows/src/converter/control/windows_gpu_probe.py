@@ -32,6 +32,9 @@ def add_av1_modes(payload):
     parser = Gst.ElementFactory.find("av1parse")
     if not mux or not parser:
         return
+    mux_element = mux.create(None)
+    if mux_element is None or mux_element.find_property("enable-custom-mappings") is None:
+        return
     if not any(pad.direction == Gst.PadDirection.SINK and pad.get_caps().can_intersect(frame_caps)
                for pad in mux.get_static_pad_templates()):
         return

@@ -242,7 +242,8 @@ class Worker(NodeWorker):
             alignment = self.mux_alignment(target)
             self.slot_bytes = alignment * TS_PACKET_SIZE
             self.discontinuous_ts = False
-            mux = make(Gst, "mpegtsmux", alignment=alignment, bitrate=target * 1000)
+            mux = make(Gst, "mpegtsmux", alignment=alignment, bitrate=target * 1000,
+                       enable_custom_mappings=True)
             self.metrics.update(mpegts_bitrate_kbps=target, mpegts_minimum_kbps=minimum)
             self.sink = make(Gst, "appsink", sync=False, **{"async": False},
                              max_buffers=32, wait_on_eos=False, enable_last_sample=False, emit_signals=True)
