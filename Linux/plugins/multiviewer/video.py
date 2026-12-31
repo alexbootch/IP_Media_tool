@@ -51,7 +51,9 @@ def build_canvas(Gst, pipeline, width, height, fps, bitrate):
     sink = make(Gst, "appsink", emit_signals=True, sync=False, **{"async": False},
                 max_buffers=2, drop=True, wait_on_eos=False, enable_last_sample=False)
     raw_queue = canvas_queue(Gst)
-    link_chain(pipeline, raw_queue, make(Gst, "cudadownload"),
+    valve = make(Gst, "valve", drop=True)
+    set_enum(valve, "drop-mode", "forward-sticky-events")
+    link_chain(pipeline, raw_queue, valve, make(Gst, "cudadownload"),
                make(Gst, "capsfilter", caps=raw_caps), sink)
     if not canvas.link(encoder_queue) or not canvas.link(raw_queue):
         raise WorkerDiagnostic("unsupported_format", "Cannot link the CUDA canvas output branches.")
@@ -61,7 +63,7 @@ def build_canvas(Gst, pipeline, width, height, fps, bitrate):
     upload = make(Gst, "cudaupload")
     link_chain(pipeline, black, make(Gst, "capsfilter", caps=seed), upload)
     link_tile(Gst, compositor, upload.get_static_pad("src"), (0, 0, width, height), layer=0)
-    return compositor, tee, sink
+    return compositor, tee, valve, sink
 
 
 def canvas_queue(Gst):

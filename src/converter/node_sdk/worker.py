@@ -70,6 +70,8 @@ class WorkerContext:
         self.input_source_names = MappingProxyType(self._input_source_names)
         self.live_setting_keys = frozenset()
         self._live_settings = {}
+        self.output_demand_ports = frozenset()
+        self._active_outputs = frozenset()
         self.generations = {}
         self.live_generations = {}
         self.contract_revisions = {}
@@ -262,4 +264,8 @@ class NodeWorker(ABC):
 
     async def on_contract(self, local_port_id, contract):
         """Provide a default no-op for producer-only plugins."""
+        return None
+
+    async def on_output_demand(self, active_ports):
+        """React to a snapshot of outputs with active downstream workers when opted in."""
         return None

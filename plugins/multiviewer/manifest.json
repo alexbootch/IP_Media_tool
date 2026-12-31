@@ -11,6 +11,7 @@
     "platform_scoped": true,
     "class_name": "Worker",
     "source_names": true,
+    "output_demand": true,
     "live_settings": ["tile_names"],
     "sockets": { "webrtc-signalling": "webrtc.sock" }
   },
@@ -26,7 +27,7 @@
   "session_counters": ["video_buffers", "audio_buffers", "shm_skipped", "shm_drops", "timestamp_drops", "input_errors"],
   "requirements": {
     "gstreamer_factories": [
-      "appsrc", "appsink", "videotestsrc", "videoconvert", "deinterlace", "cudaupload", "cudacompositor", "cudadownload",
+      "appsrc", "appsink", "videotestsrc", "videoconvert", "deinterlace", "cudaupload", "cudacompositor", "cudadownload", "valve",
       "nvh264enc", "capsfilter", "h264parse", "tee", "queue", "rtph264pay", "webrtcbin", "nicesrc", "nicesink",
       "audioconvert", "opusenc", "rtpopuspay"
     ],

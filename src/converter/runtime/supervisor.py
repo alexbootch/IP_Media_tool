@@ -88,6 +88,8 @@ class WorkerEntry:
     launch_stage: str = "config"
     media_pending: dict = field(default_factory=dict)
     settings_pending: dict | None = None
+    output_demand: tuple = ()
+    output_demand_pending: bool = False
     route_revisions: dict = field(default_factory=dict)
     removed_inputs: set = field(default_factory=set)
     media_changed: object = None
@@ -477,6 +479,8 @@ class Supervisor:
                 source = saved["connections"].get(local)
                 contract = self.contracts.get((source["source_node_id"], source["source_port_id"])) if source else None
                 self._queue_media(entry, local, contract)
+            if changed:
+                self._refresh_output_demand()
             result["restart_required"] = False
             self._log(WorkerEntry(config=saved), "node.config_updated")
 
@@ -502,6 +506,7 @@ class Supervisor:
                     if self._wants_source_names(entry):
                         self._queue_media(entry, local, None)
             entry.config = {**entry.config, "connections": connections}
+        self._refresh_output_demand()
 
     async def _apply_preset(self, preset_id, actor, token):
         """Coordinate a full graph write with worker lifecycle commands."""
@@ -764,6 +769,8 @@ class Supervisor:
         entry.failure_reason = None
         entry.media_pending.clear()
         entry.settings_pending = None
+        entry.output_demand = ()
+        entry.output_demand_pending = False
         entry.route_revisions.clear()
         entry.removed_inputs.clear()
         entry.media_changed = asyncio.Event()
@@ -793,6 +800,7 @@ class Supervisor:
                 entry.session_started_at = entry.status["updated_at"]
             entry.spawn_count += 1
             entry.watcher = asyncio.create_task(self._watch(entry, reader))
+            self._refresh_output_demand()
             self._log(entry, "worker.spawned")
         except BaseException:
             if parent is not None:
@@ -805,6 +813,7 @@ class Supervisor:
                 self._signal(entry.process, FORCE_STOP)
                 await entry.process.wait()
                 entry.process = None
+                self._refresh_output_demand()
             self._cleanup_media(entry)
             raise
 
@@ -817,6 +826,31 @@ class Supervisor:
         """Return whether this worker requested display names in subscriptions."""
         module = self.modules.modules.get(entry.config["type"], {})
         return module.get("manifest", {}).get("worker", {}).get("source_names", False)
+
+    def _refresh_output_demand(self):
+        """Notify opted-in producers when live downstream workers use different outputs."""
+        active = {node_id: entry for node_id, entry in self.entries.items()
+                  if entry.desired_running and entry.process is not None and entry.process.returncode is None
+                  and entry.watcher is not None and not entry.watcher.done()}
+        producers = {}
+        for node_id, entry in active.items():
+            module = self.modules.modules.get(entry.config["type"], {})
+            if module.get("manifest", {}).get("worker", {}).get("output_demand"):
+                producers[node_id] = (entry, module["ports"], set())
+        if not producers:
+            return
+        for consumer in active.values():
+            for route in consumer.config["connections"].values():
+                producer = producers.get(route["source_node_id"])
+                port = route["source_port_id"]
+                if producer is not None and producer[1].get(port, {}).get("direction") == "output":
+                    producer[2].add(port)
+        for entry, _, ports in producers.values():
+            demand = tuple(sorted(ports))
+            if demand != entry.output_demand:
+                entry.output_demand = demand
+                entry.output_demand_pending = True
+                entry.media_changed.set()
 
     def _update_source_name(self, node_id, name):
         """Refresh labels for opted-in consumers without replacing their SHM generation."""
@@ -913,11 +947,15 @@ class Supervisor:
             shutil.rmtree(self.media_root / entry.instance_id, ignore_errors=True)
 
     async def _send_subscriptions(self, entry):
-        """Deliver committed live settings and subscriptions in the worker's ordered IPC stream."""
+        """Deliver live settings, output demand and subscriptions on the ordered IPC stream."""
         source_names = self._wants_source_names(entry)
         while True:
             await entry.media_changed.wait()
             entry.media_changed.clear()
+            if entry.output_demand_pending:
+                entry.output_demand_pending = False
+                await write_frame(entry.writer, envelope(entry.config["id"], entry.instance_id, "output_demand",
+                                                         {"active_ports": list(entry.output_demand)}))
             if entry.settings_pending is not None:
                 settings, entry.settings_pending = entry.settings_pending, None
                 await write_frame(entry.writer, envelope(entry.config["id"], entry.instance_id, "settings_update",
@@ -1085,6 +1123,7 @@ class Supervisor:
             entry.last_exit_code = code
             self._log(entry, "worker.exited")
             entry.process = None
+            self._refresh_output_demand()
             entry.writer.close()
             self._cleanup_media(entry)
             self._release(entry)
@@ -1175,6 +1214,7 @@ class Supervisor:
     async def _stop(self, entry):
         """Cancel recovery before requesting an idempotent stop and waiting for reaping."""
         entry.desired_running = False
+        self._refresh_output_demand()
         self._revoke_media(entry)
         self._log(entry, "worker.stop_requested")
         if entry.restart_task is not None:

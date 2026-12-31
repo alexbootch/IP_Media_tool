@@ -26,6 +26,7 @@
         "path": { "const": "worker.py" }, "class_name": { "const": "Worker" },
         "platform_scoped": { "type": "boolean" },
         "source_names": { "type": "boolean" },
+        "output_demand": { "type": "boolean", "description": "Subscribe the worker to its output ports with active downstream workers." },
         "live_settings": {
           "type": "array", "uniqueItems": true, "maxItems": 32,
           "items": { "$ref": "common.schema.json#/$defs/identifier" }

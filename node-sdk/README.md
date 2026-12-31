@@ -13,6 +13,7 @@ Python lifecycle API реалізований у `src/converter/node_sdk/`; supe
 | `stop(self)` | Ідемпотентно звільняє власні handles/subscriptions/pipeline до stop timeout; cancellation завжди поважається. |
 | `get_status(self)` | Повертає поточний NodeStatus snapshot без hardware rescan чи блокування на мережі. Побічних дій немає. |
 | `on_contract(self, local_port_id, contract)` | Для consumer: отримує snapshot або новий контракт від SDK. `None` означає відкликання джерела. SDK відсіює старі instances/revisions; worker перевіряє підтримку формату. Producer без consumer ports використовує стандартний no-op SDK. |
+| `on_output_demand(self, active_ports)` | За `worker.output_demand: true` отримує набір локальних виходів, до яких підключені активні воркери, включно з тими, що очікують джерело. Початковий стан порожній. Воркер сам керує публікацією виходів. |
 
 SDK context надає `publish_status(status)`, `set_state(state, error=None)`, `create_shm_generation(...)` та `open_shm(contract)`. Публікація й відкликання контракту виконуються через покоління кільця. Producer із required output оголошує `running` після підтвердженої публікації. Consumer отримує `on_contract(local_port_id, contract)` або `None` при відкликанні. `config` та `status_snapshot()` повертають detached копії; `cancelled` — asyncio Event, `logger.event(event_code)` — журнал подій. `get_secret(secret_ref)` повертає `dependency_unavailable`, доки broker не реалізовано. [Опис SHM та ручна перевірка](../docs/SHM_TRANSPORT.uk.md).
 

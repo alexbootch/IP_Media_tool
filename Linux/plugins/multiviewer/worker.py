@@ -57,7 +57,7 @@ class Worker(NodeWorker):
         self.inputs = {port["id"]: int(port["id"].rsplit("-", 1)[1]) - 1
                        for port in self.context.ports if port["direction"] == "input"}
         self.pipeline = self.Gst.Pipeline.new("multiviewer")
-        self.compositor, self.tee, raw_sink = build_canvas(
+        self.compositor, self.tee, raw_valve, raw_sink = build_canvas(
             self.Gst, self.pipeline, self.width, self.height, self.fps, settings.get("bitrate_kbps", 4000))
         self.audio_app, self.audio_tee = build_audio(self.Gst, self.pipeline)
         self.overlays = {
@@ -72,7 +72,7 @@ class Worker(NodeWorker):
         except OSError as error:
             raise WorkerDiagnostic("transport_error", "Cannot open multiviewer signalling.") from error
         self.wakeup = CaptureWakeup(self.Gst)
-        self.raw_output = RawOutput(self.Gst, self.context, raw_sink, self.fps, self.metrics, self.wakeup)
+        self.raw_output = RawOutput(self.Gst, self.context, raw_valve, raw_sink, self.fps, self.metrics, self.wakeup)
         self.encoded = False
         self.tee.get_static_pad("sink").add_probe(self.Gst.PadProbeType.BUFFER, self.first_picture)
         await self.context.set_state("waiting_signal")
@@ -103,6 +103,10 @@ class Worker(NodeWorker):
                 await self.wakeup.wait(deadline)
         finally:
             self.wakeup.unwatch_bus(self.pipeline)
+
+    async def on_output_demand(self, active_ports):
+        """Request the raw SHM branch only while a downstream worker needs this output."""
+        self.raw_output.set_demand("out" in active_ports)
 
     async def on_contract(self, local_port_id, contract):
         """Replace only the affected tile when its connection or generation changes."""

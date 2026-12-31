@@ -59,6 +59,13 @@ async def commands(reader, worker, context, subscriptions, changed):
                 raise ConfigError("invalid_config", "Settings update includes an undeclared field.")
             context._live_settings = settings
             continue
+        if message["kind"] == "output_demand":
+            active = frozenset(message["payload"]["active_ports"])
+            if not context.output_demand_ports or not active <= context.output_demand_ports:
+                raise ConfigError("invalid_message", "Output demand includes undeclared ports.")
+            context._active_outputs = active
+            changed.set()
+            continue
         if message["kind"] == "media_subscription":
             payload = message["payload"]
             local = payload["local_port_id"]
@@ -98,12 +105,16 @@ async def commands(reader, worker, context, subscriptions, changed):
 
 
 async def deliver_contracts(startup, worker, subscriptions, changed):
-    """Apply the newest input snapshots only after plugin initialization completes."""
+    """Apply the newest routing snapshots only after plugin initialization completes."""
     await asyncio.shield(startup)
     applied = {}
+    active_outputs = frozenset()
     while True:
         await changed.wait()
         changed.clear()
+        if worker.context._active_outputs != active_outputs:
+            active_outputs = worker.context._active_outputs
+            await asyncio.wait_for(worker.on_output_demand(active_outputs), 5)
         while subscriptions:
             local = next(iter(subscriptions))
             revision, contract = subscriptions.pop(local)
@@ -196,6 +207,8 @@ async def run(descriptor=None, *, shared_socket=None):
         module = modules.get(context.config["type"])
         context.ports = tuple(configured_ports(module, context.config).values())
         context.live_inputs = live_input_ports(module, context.config)
+        if module["manifest"]["worker"].get("output_demand"):
+            context.output_demand_ports = frozenset(port["id"] for port in context.ports if port["direction"] == "output")
         context.worker_sockets = MappingProxyType(module["manifest"]["worker"].get("sockets", {}))
         context.live_setting_keys = frozenset(module["manifest"]["worker"].get("live_settings", ()))
         context._live_settings = {key: value for key, value in bootstrap["config"]["settings"].items()

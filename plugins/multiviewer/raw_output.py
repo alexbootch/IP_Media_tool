@@ -16,7 +16,7 @@ MONO_BYTES = BLOCK_SAMPLES * 4
 class RawOutput:
     """Own bounded SHM rings without blocking either GStreamer streaming branch."""
 
-    def __init__(self, Gst, context, sink, fps, metrics, wakeup):
+    def __init__(self, Gst, context, valve, sink, fps, metrics, wakeup):
         """Attach the SHM reader to the worker's existing event loop wakeup."""
         import gi
 
@@ -25,11 +25,18 @@ class RawOutput:
 
         self.Gst, self.GstVideo = Gst, GstVideo
         self.context, self.sink, self.metrics, self.wakeup = context, sink, metrics, wakeup
+        self.valve = valve
+        self.requested = self.active = False
         self.duration = NS // fps
         self.generation = self.info = None
         self.last_video_pts = self.last_audio_pts = None
         self.have_audio = False
         sink.connect("new-sample", wakeup.on_sample)
+
+    def set_demand(self, active):
+        """Schedule a branch transition on the same loop that publishes its SHM contract."""
+        self.requested = active
+        self.wakeup.notify()
 
     def open_generation(self, caps):
         """Use negotiated CPU video caps and allocate an independent ring per mono channel."""
@@ -92,11 +99,17 @@ class RawOutput:
 
     async def drain(self):
         """Drain the bounded appsink and publish only once video and both audio tracks exist."""
+        if self.active != self.requested:
+            self.active = self.requested
+            self.valve.set_property("drop", not self.active)
+            if not self.active:
+                await self.close()
         for _ in range(2):
             sample = self.sink.emit("try-pull-sample", 0)
             if sample is None:
                 break
-            self.write_video(sample)
+            if self.active:
+                self.write_video(sample)
         else:
             self.wakeup.notify()
         if self.last_video_pts is not None and self.have_audio and not self.generation.published:
@@ -118,5 +131,9 @@ class RawOutput:
 
     async def close(self):
         """Withdraw and close the owned rings using the worker lifecycle."""
-        if self.generation is not None:
-            await self.generation.close()
+        generation, self.generation = self.generation, None
+        self.info = None
+        self.last_video_pts = self.last_audio_pts = None
+        self.have_audio = False
+        if generation is not None:
+            await generation.close()
