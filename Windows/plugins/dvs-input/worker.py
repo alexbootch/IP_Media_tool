@@ -19,7 +19,8 @@ class Worker(NodeWorker):
     async def start(self):
         """Reserve the configured physical channels and start reading the broker."""
         self.channels = channels_for(self.context.config["settings"])
-        self.generations, self.next_pts = {}, {}
+        self.generations, self.next_pts, self.pts_offsets = {}, {}, {}
+        self.zero_since, self.silent = {}, set()
         self.writer = self.task = None
         self.metrics = {"audio_buffers": 0, "shm_drops": 0}
         self.reader, self.writer, self.mode = await connect_dvs(self.context, "capture")
@@ -30,7 +31,7 @@ class Worker(NodeWorker):
     async def capture(self):
         """Publish each port after its first PCM block and maintain per-channel timing."""
         while True:
-            channel, pts, data = await asyncio.wait_for(read_pcm(self.reader, self.channels), 3)
+            channel, pts, data, flags = await asyncio.wait_for(read_pcm(self.reader, self.channels), 3)
             if channel not in self.generations:
                 port_id = f"audio-{self.channels.index(channel) + 1:02d}"
                 self.generations[channel] = self.context.create_shm_generation(
@@ -38,14 +39,17 @@ class Worker(NodeWorker):
             generation = self.generations[channel]
             duration = (len(data) // SAMPLE_BYTES) * NS // RATE
             expected = self.next_pts.get(channel)
-            contiguous = expected is not None and abs(pts - expected) <= 5_000_000
-            if contiguous:
+            pts += self.pts_offsets.get(channel, 0)
+            if expected is None or abs(pts - expected) > 1:
+                flags |= DISCONT
+            if expected is not None and pts < expected:
+                if expected - pts > 1:
+                    self.pts_offsets[channel] = self.pts_offsets.get(channel, 0) + expected - pts
                 pts = expected
-            elif expected is not None:
-                pts = max(pts, expected)
-            if generation.write("audio", MediaFrame(data, pts, duration, flags=0 if contiguous else DISCONT)):
+            if generation.write("audio", MediaFrame(data, pts, duration, flags=flags)):
                 self.next_pts[channel] = pts + duration
                 self.metrics["audio_buffers"] += 1
+                self.report_pcm(channel, pts, data)
                 if not generation.published:
                     await generation.publish()
                 if len(self.context.live_generations) == len(self.channels):
@@ -53,6 +57,25 @@ class Worker(NodeWorker):
                         await self.context.set_state("running")
             else:
                 self.metrics["shm_drops"] += 1
+
+    def report_pcm(self, channel, pts, data):
+        """Log sustained digital silence after signal and confirm when PCM returns."""
+        if data.strip(b"\x00"):
+            self.zero_since[channel] = None
+            if channel in self.silent:
+                self.silent.remove(channel)
+                self.context.journal_event("dvs-input.pcm_resumed", "Звук DVS відновився",
+                                           f"Канал {channel} знову передає ненульовий PCM.")
+            return
+        if channel not in self.zero_since or channel in self.silent:
+            return
+        start = self.zero_since[channel]
+        if start is None:
+            self.zero_since[channel] = pts
+        elif pts - start >= 3 * NS:
+            self.silent.add(channel)
+            self.context.journal_event("dvs-input.digital_silence", "Нульовий PCM від DVS",
+                                       f"Канал {channel} понад 3 с передає в SHM лише нульові семпли.")
 
     async def get_status(self):
         """Surface a failed audio session and otherwise expose capture counters."""

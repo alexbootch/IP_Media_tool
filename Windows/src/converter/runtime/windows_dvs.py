@@ -14,7 +14,7 @@ import sys
 from time import monotonic_ns
 from uuid import UUID
 
-from converter.node_sdk import ConfigError, WorkerDiagnostic
+from converter.node_sdk import ConfigError, DISCONT, WorkerDiagnostic
 from converter.node_sdk.windows_dvs import (
     ENDPOINT, MAX_BLOCK, MAX_CHANNEL, NS, RATE, SAMPLE_BYTES, read_pcm, write_pcm,
 )
@@ -23,6 +23,30 @@ from converter.runtime.protocol import read_frame, write_frame
 
 PAIR = re.compile(r"\b(?:DVS|Dante Virtual Soundcard)\s+(Receive|Transmit)\s+(\d+)\s*-\s*(\d+)\b", re.I)
 BUFFER_BLOCKS = 6
+
+
+class CaptureClock:
+    """Timestamp all channels of one driver stream on the same PCM sample grid."""
+
+    def __init__(self):
+        """Start a new clock whenever PortAudio opens a capture stream."""
+        self.origin = None
+        self.samples = 0
+
+    def advance(self, frames, times, overflow):
+        """Anchor once to the ADC time, then advance by the actual sample count."""
+        flags = DISCONT if self.origin is None or overflow else 0
+        if flags:
+            delay = float(times.currentTime - times.inputBufferAdcTime)
+            if not 0 <= delay <= 1:
+                delay = frames / RATE
+            adc_pts = max(0, monotonic_ns() - round(delay * NS))
+            if self.origin is not None:
+                adc_pts = max(adc_pts, self.origin + self.samples * NS // RATE)
+            self.origin, self.samples = adc_pts, 0
+        start = self.samples
+        self.samples += frames
+        return start, flags
 
 
 @dataclass(slots=True)
@@ -119,16 +143,12 @@ class DeviceSession:
                              for direction in ("capture", "playback")}
         return {"mode": self.mode, "devices": result}
 
-    def capture(self, physical, data, frames, times):
+    def capture(self, physical, data, frames, times, overflow, clock):
         """Copy only registered mono channels and signal their asynchronous readers."""
         routes = self.routes["capture"]
         stride = len(physical)
         samples = memoryview(data).cast("I")
-        now = monotonic_ns()
-        delay = float(times.currentTime - times.inputBufferAdcTime)
-        if not 0 <= delay <= 1:
-            delay = frames / RATE
-        pts = max(0, now - round(delay * NS))
+        start, flags = clock.advance(frames, times, overflow)
         events = set()
         limit = MAX_BLOCK // SAMPLE_BYTES
         for column, channel in enumerate(physical):
@@ -137,7 +157,8 @@ class DeviceSession:
                 for offset in range(0, frames, limit):
                     end = min(offset + limit, frames)
                     payload = samples[column + offset * stride:column + end * stride:stride].tobytes()
-                    route.queue.append((pts + offset * NS // RATE, payload))
+                    pts = clock.origin + (start + offset) * NS // RATE
+                    route.queue.append((pts, payload, flags if offset == 0 else 0))
                 events.add(route.ready)
         for event in events:
             self.loop.call_soon_threadsafe(event.set)
@@ -155,18 +176,19 @@ class DeviceSession:
     def open_stream(self, device, capture, playback, *, extras):
         """Attach direction-specific raw callbacks without NumPy or Python sample loops."""
         sd = self.sd
+        clock = CaptureClock() if capture else None
         kwargs = {"device": device, "samplerate": RATE, "dtype": "float32", "latency": "low",
                   "extra_settings": extras}
         if capture and playback:
-            def callback(indata, outdata, frames, times, _status):
+            def callback(indata, outdata, frames, times, status):
                 """Exchange mono blocks in both directions of the same ASIO callback."""
-                self.capture(capture, indata, frames, times)
+                self.capture(capture, indata, frames, times, status.input_overflow, clock)
                 self.playback(playback, outdata, frames)
             stream = sd.RawStream(channels=(len(capture), len(playback)), callback=callback, **kwargs)
         elif capture:
-            def callback(indata, frames, times, _status):
+            def callback(indata, frames, times, status):
                 """Distribute one hardware capture block to its occupied routes."""
-                self.capture(capture, indata, frames, times)
+                self.capture(capture, indata, frames, times, status.input_overflow, clock)
             stream = sd.RawInputStream(channels=len(capture), callback=callback, **kwargs)
         else:
             def callback(outdata, frames, _times, _status):
@@ -322,10 +344,10 @@ class Broker:
             for channel, route in channels.items():
                 for _ in range(BUFFER_BLOCKS):
                     try:
-                        pts, payload = route.queue.popleft()
+                        pts, payload, flags = route.queue.popleft()
                     except IndexError:
                         break
-                    write_pcm(writer, channel, pts, payload)
+                    write_pcm(writer, channel, pts, payload, flags=flags)
             await asyncio.wait_for(writer.drain(), 2)
 
     async def handle(self, reader, writer):
@@ -372,7 +394,7 @@ class Broker:
                     await asyncio.gather(disconnected, return_exceptions=True)
             else:
                 while True:
-                    channel, _, payload = await read_pcm(reader, allocated)
+                    channel, _, payload, _ = await read_pcm(reader, allocated)
                     allocated[channel].queue.append(payload)
         except (ConfigError, OSError, EOFError, TimeoutError, ValueError, TypeError):
             pass

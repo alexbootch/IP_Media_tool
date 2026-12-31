@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from struct import Struct
 
-from converter.node_sdk import WorkerDiagnostic
+from converter.node_sdk import DISCONT, WorkerDiagnostic
 from converter.runtime.protocol import read_frame, write_frame
 
 
@@ -15,7 +15,7 @@ NS = 1_000_000_000
 SAMPLE_BYTES = 4
 MAX_CHANNEL = 128
 MAX_BLOCK = 4096 * SAMPLE_BYTES
-PACKET = Struct("!HQI")
+PACKET = Struct("!HQIB")
 ENDPOINT = "dvs-session.json"
 DVS_DIRECTIONS = {"dvs-input": "capture", "dvs-output": "playback"}
 
@@ -55,19 +55,19 @@ async def connect_dvs(context, direction):
         raise
 
 
-def write_pcm(writer, channel, pts, data):
+def write_pcm(writer, channel, pts, data, *, flags=0):
     """Append one bounded mono block to an already authenticated local connection."""
     if not 0 < len(data) <= MAX_BLOCK or len(data) % SAMPLE_BYTES:
         raise ValueError("Invalid DVS PCM block length.")
-    writer.write(PACKET.pack(channel, pts, len(data)) + data)
+    writer.write(PACKET.pack(channel, pts, len(data), flags) + data)
 
 
 async def read_pcm(reader, channels):
     """Read one mono block and reject data outside the peer's channel lease."""
-    channel, pts, size = PACKET.unpack(await reader.readexactly(PACKET.size))
-    if channel not in channels or not 0 < size <= MAX_BLOCK or size % SAMPLE_BYTES:
+    channel, pts, size, flags = PACKET.unpack(await reader.readexactly(PACKET.size))
+    if channel not in channels or not 0 < size <= MAX_BLOCK or size % SAMPLE_BYTES or flags & ~DISCONT:
         raise WorkerDiagnostic("transport_error", "Некоректний блок PCM у сесії DVS.")
-    return channel, pts, await reader.readexactly(size)
+    return channel, pts, await reader.readexactly(size), flags
 
 
 async def close_dvs(writer):
