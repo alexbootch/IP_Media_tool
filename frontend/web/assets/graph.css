@@ -56,10 +56,23 @@
 .graph-zoom button:disabled { opacity: .4; }
 #graph-zoom-reset { min-width: 58px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .node-bank { margin-top: 20px; }
-.node-bank summary { display: flex; gap: 8px; align-items: center; cursor: pointer; font-size: 12px; }
+.node-bank > summary, .node-bank-group > summary { display: flex; gap: 8px; align-items: center; cursor: pointer; }
+.node-bank > summary { font-size: 12px; }
+.node-bank summary::-webkit-details-marker { display: none; }
 .node-bank summary::marker { content: ""; }
-.node-bank-content section { margin-top: 12px; }
-.node-bank-content h2 { color: var(--muted, #91a0b4); font-size: 11px; margin: 0 0 5px; }
+.node-bank-group { margin-top: 10px; }
+.node-bank-group > summary { min-height: 24px; color: var(--muted, #91a0b4); font-size: 11px; font-weight: 600; }
+.node-bank-group > summary:hover { color: inherit; }
+.node-bank-group > summary::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border: solid currentColor;
+  border-width: 0 1px 1px 0;
+  transform: rotate(-45deg);
+}
+.node-bank-group[open] > summary::before { transform: rotate(45deg); }
+.node-bank-group[open] > .node-bank-list { margin-top: 3px; }
 .node-bank-list { display: grid; gap: 6px; }
 .node-bank-item, .node-bank-ghost {
   border: 1px solid var(--line);
@@ -175,8 +188,8 @@
 }
 .graph-port-disconnect:hover { color: var(--danger); }
 @media (max-width:760px) {
-  .node-bank summary span:last-child { display: none; }
-  .node-bank summary { justify-content: center; padding: 7px; }
+  .node-bank > summary span:last-child { display: none; }
+  .node-bank > summary { justify-content: center; padding: 7px; }
   .node-bank-content {
     position: fixed;
     z-index: 6;

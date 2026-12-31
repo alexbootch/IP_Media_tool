@@ -22,9 +22,18 @@
         <details class="node-bank" id="node-bank" open>
           <summary aria-label="Банк нод"><span aria-hidden="true">▤</span><span>Банк нод</span></summary>
           <div class="node-bank-content">
-            <section aria-labelledby="node-bank-input-title"><h2 id="node-bank-input-title">Входи</h2><div id="node-bank-input" class="node-bank-list"></div></section>
-            <section aria-labelledby="node-bank-processor-title"><h2 id="node-bank-processor-title">Енкодери</h2><div id="node-bank-processor" class="node-bank-list"></div></section>
-            <section aria-labelledby="node-bank-output-title"><h2 id="node-bank-output-title">Виходи</h2><div id="node-bank-output" class="node-bank-list"></div></section>
+            <details class="node-bank-group" open>
+              <summary>Входи</summary>
+              <div id="node-bank-input" class="node-bank-list"></div>
+            </details>
+            <details class="node-bank-group" open>
+              <summary>Енкодери</summary>
+              <div id="node-bank-processor" class="node-bank-list"></div>
+            </details>
+            <details class="node-bank-group" open>
+              <summary>Виходи</summary>
+              <div id="node-bank-output" class="node-bank-list"></div>
+            </details>
           </div>
         </details>
         <p id="graph-runtime" class="muted small-text" role="status" hidden></p>
