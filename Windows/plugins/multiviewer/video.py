@@ -44,7 +44,7 @@ def canvas_upload(Gst, compositor):
 
 
 def build_canvas(Gst, pipeline, width, height, fps, bitrate, adapter_id=None):
-    """Link a live black canvas, CUDA compositor and one low-delay H.264 encoder."""
+    """Link a live CUDA canvas to the raw SHM branch and low-delay H.264 encoder."""
     encoder = make(Gst, canvas_encoder(Gst, adapter_id), bitrate=bitrate, gop_size=fps // 2,
                    rc_lookahead=0, zerolatency=True)
     if encoder.find_property("bframes") is not None:
@@ -62,16 +62,35 @@ def build_canvas(Gst, pipeline, width, height, fps, bitrate, adapter_id=None):
         raise WorkerDiagnostic("unsupported_format", "NVENC cannot encode the selected CUDA canvas mode.")
     caps = Gst.Caps.from_string("video/x-h264,profile=constrained-baseline,stream-format=byte-stream,alignment=au")
     tee = make(Gst, "tee", allow_not_linked=True)
-    link_chain(pipeline, compositor, make(Gst, "capsfilter", caps=cuda_caps), encoder,
+    canvas = make(Gst, "tee")
+    link_chain(pipeline, compositor, make(Gst, "capsfilter", caps=cuda_caps), canvas)
+    encoder_queue = canvas_queue(Gst)
+    link_chain(pipeline, encoder_queue, encoder,
                make(Gst, "capsfilter", caps=Gst.Caps.from_string("video/x-h264,profile=constrained-baseline")),
                make(Gst, "h264parse", config_interval=-1), make(Gst, "capsfilter", caps=caps), tee)
+    raw_caps = Gst.Caps.new_empty()
+    raw_caps.append_structure(cuda_caps.get_structure(0).copy())
+    sink = make(Gst, "appsink", emit_signals=True, sync=False, **{"async": False},
+                max_buffers=2, drop=True, wait_on_eos=False, enable_last_sample=False)
+    raw_queue = canvas_queue(Gst)
+    link_chain(pipeline, raw_queue, make(Gst, "cudadownload"),
+               make(Gst, "capsfilter", caps=raw_caps), sink)
+    if not canvas.link(encoder_queue) or not canvas.link(raw_queue):
+        raise WorkerDiagnostic("unsupported_format", "Cannot link the CUDA canvas output branches.")
     black = make(Gst, "videotestsrc", is_live=True)
     set_enum(black, "pattern", "black")
     seed = Gst.Caps.from_string(f"video/x-raw,format=NV12,width=160,height=90,framerate={fps}/1,colorimetry=bt709")
     upload = canvas_upload(Gst, compositor)
     link_chain(pipeline, black, make(Gst, "capsfilter", caps=seed), upload)
     link_tile(Gst, compositor, upload.get_static_pad("src"), (0, 0, width, height), layer=0)
-    return compositor, tee
+    return compositor, tee, sink
+
+
+def canvas_queue(Gst):
+    """Bound each canvas branch and discard stale frames under backpressure."""
+    queue = make(Gst, "queue", max_size_buffers=2, max_size_bytes=0, max_size_time=0)
+    set_enum(queue, "leaky", "downstream")
+    return queue
 
 
 def link_tile(Gst, compositor, source, bounds, *, layer=1):

@@ -90,7 +90,7 @@ export function mountCard(container, { config, request, canEdit, saveSettings })
   const audio = selectField([], "1");
   const audioField = document.createElement("label");
   audioField.className = "node-multiviewer__audio";
-  audioField.append("Звук WebRTC", audio);
+  audioField.append("Звук виходів", audio);
   audioField.hidden = true;
   const error = document.createElement("small");
   error.setAttribute("role", "alert");

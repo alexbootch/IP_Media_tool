@@ -5,7 +5,7 @@
   "sdk_version": 1,
   "settings_version": 1,
   "name": "Multiviewer",
-  "kind": "output",
+  "kind": "processor",
   "worker": {
     "path": "worker.py",
     "platform_scoped": true,
@@ -16,15 +16,17 @@
   },
   "ui": { "path": "ui.js", "stylesheet": "styles.css", "player_overlay": true },
   "config_schema": "config.schema.json",
-  "ports": [],
+  "ports": [
+    { "id": "out", "name": "Відео й аудіо", "direction": "output", "contract_type": "raw_av", "required": false }
+  ],
   "input_port_groups": [
     { "id_prefix": "source-", "name": "Джерело", "contract_type": "raw_av", "count": 16,
       "count_setting": "input_count", "default_count": 4, "required": false, "hot": true, "collapsible": true }
   ],
-  "session_counters": ["video_buffers", "audio_buffers", "shm_skipped", "timestamp_drops", "input_errors"],
+  "session_counters": ["video_buffers", "audio_buffers", "shm_skipped", "shm_drops", "timestamp_drops", "input_errors"],
   "requirements": {
     "gstreamer_factories": [
-      "appsrc", "videotestsrc", "videoconvert", "deinterlace", "cudaupload", "cudacompositor",
+      "appsrc", "appsink", "videotestsrc", "videoconvert", "deinterlace", "cudaupload", "cudacompositor", "cudadownload",
       "nvh264enc", "capsfilter", "h264parse", "tee", "queue", "rtph264pay", "webrtcbin", "nicesrc", "nicesink",
       "audioconvert", "opusenc", "rtpopuspay"
     ],

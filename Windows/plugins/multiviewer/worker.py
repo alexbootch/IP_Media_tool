@@ -17,6 +17,7 @@ from converter.runtime.protocol import peer_credentials, read_frame, write_frame
 from .audio import BLOCK_NS, NS, SILENCE, TileAudio, build_audio
 from .overlay import OVERLAY_FPS, TileOverlay, meter_bounds
 from .peer import Peer
+from .raw_output import RawOutput
 from .video import SIZES, build_canvas, input_chain, link_tile, tile_bounds
 
 
@@ -32,11 +33,12 @@ class Worker(NodeWorker):
 
     async def start(self):
         """Start the fixed canvas and open the declared private signalling socket."""
-        self.server = self.pipeline = self.monitor_task = self.playout_task = None
+        self.server = self.pipeline = self.monitor_task = self.playout_task = self.raw_output = None
         self.tasks, self.tiles, self.peers, self.handlers = {}, {}, {}, set()
         self.audio_tasks, self.tile_audio, self.tile_clocks = {}, {}, {}
         self.audio_pair, self.audio_revision = 1, 0
-        self.metrics = dict.fromkeys(("video_buffers", "audio_buffers", "shm_skipped", "timestamp_drops", "input_errors"), 0)
+        self.metrics = dict.fromkeys(("video_buffers", "audio_buffers", "shm_skipped", "shm_drops",
+                                      "timestamp_drops", "input_errors"), 0)
         self.Gst = gst()
         import gi
 
@@ -56,8 +58,9 @@ class Worker(NodeWorker):
         self.inputs = {port["id"]: int(port["id"].rsplit("-", 1)[1]) - 1
                        for port in self.context.ports if port["direction"] == "input"}
         self.pipeline = self.Gst.Pipeline.new("multiviewer")
-        self.compositor, self.tee = build_canvas(self.Gst, self.pipeline, self.width, self.height,
-                                                 self.fps, settings.get("bitrate_kbps", 4000), settings.get("gpu_id"))
+        self.compositor, self.tee, raw_sink = build_canvas(
+            self.Gst, self.pipeline, self.width, self.height, self.fps,
+            settings.get("bitrate_kbps", 4000), settings.get("gpu_id"))
         self.audio_app, self.audio_tee = build_audio(self.Gst, self.pipeline)
         self.overlays = {
             port: TileOverlay(self.Gst, self.pipeline, self.compositor,
@@ -78,6 +81,7 @@ class Worker(NodeWorker):
         except OSError as error:
             raise WorkerDiagnostic("transport_error", "Cannot open multiviewer signalling.") from error
         self.wakeup = CaptureWakeup(self.Gst)
+        self.raw_output = RawOutput(self.Gst, self.context, raw_sink, self.fps, self.metrics, self.wakeup)
         self.encoded = False
         self.tee.get_static_pad("sink").add_probe(self.Gst.PadProbeType.BUFFER, self.first_picture)
         await self.context.set_state("waiting_signal")
@@ -108,6 +112,7 @@ class Worker(NodeWorker):
             play(self.Gst, self.pipeline)
             while True:
                 check_bus(self.Gst, self.pipeline, handle_error=self.isolate_error)
+                await self.raw_output.drain()
                 if bus_watch is not None:
                     bus_watch.rearm()
                 if self.encoded and deadline is not None:
@@ -218,6 +223,7 @@ class Worker(NodeWorker):
         buffer.pts, buffer.duration = pts, BLOCK_NS
         if self.audio_app.emit("push-buffer", buffer) != self.Gst.FlowReturn.OK:
             raise WorkerDiagnostic("pipeline_error", "The Opus encoder rejected multiviewer audio.")
+        self.raw_output.write_audio(payload, pts)
         self.metrics["audio_buffers"] += 1
 
     async def feed_tile(self, port, contract):
@@ -486,3 +492,5 @@ class Worker(NodeWorker):
         if self.pipeline is not None:
             self.pipeline.set_state(self.Gst.State.NULL)
             self.pipeline = None
+        if self.raw_output is not None:
+            await self.raw_output.close()
