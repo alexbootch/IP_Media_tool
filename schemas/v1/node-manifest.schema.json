@@ -57,7 +57,8 @@
       "properties": {
         "path": { "const": "ui.js" }, "stylesheet": { "const": "styles.css" },
         "show_settings": { "type": "boolean" }, "show_info": { "type": "boolean" },
-        "player_overlay": { "type": "boolean" }
+        "player_overlay": { "type": "boolean" },
+        "detail_view": { "type": "boolean" }
       }
     },
     "config_schema": { "const": "config.schema.json" },

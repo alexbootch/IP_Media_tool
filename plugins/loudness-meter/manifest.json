@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "type": "loudness-meter",
+  "version": "1.0.0",
+  "sdk_version": 1,
+  "settings_version": 1,
+  "name": "Loudness Meter",
+  "kind": "output",
+  "description": "Вимірювання гучності PCM та історія сигналу.",
+  "worker": { "path": "worker.py", "class_name": "Worker", "sockets": { "detail": "detail.sock" } },
+  "ui": { "path": "ui.js", "stylesheet": "styles.css", "detail_view": true, "show_info": false },
+  "config_schema": "config.schema.json",
+  "ports": [
+    { "id": "in", "name": "Джерело звуку", "direction": "input", "contract_type": "raw_av", "media_kind": "audio", "required": true }
+  ],
+  "requirements": { "gstreamer_factories": [], "capabilities": [] }
+}

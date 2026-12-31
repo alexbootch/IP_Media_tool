@@ -35,6 +35,7 @@ from converter.control.update import UpdateError, request_update, update_status
 ROOT = Path(__file__).resolve().parents[3]
 WEB = ROOT / "frontend" / "web"
 WEBRTC_SIGNALLING = "webrtc-signalling"
+NODE_DETAIL = "detail"
 COOKIE = "ip_media_tool_session"
 STORE = identity_store("web.jsonl")
 SECURE_COOKIE = os.environ.get("IP_MEDIA_TOOL_COOKIE_SECURE", "false").lower() == "true"
@@ -117,10 +118,13 @@ async def security_headers(request, call_next):
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "same-origin"
-    response.headers["X-Frame-Options"] = "DENY"
+    embedded = (response.status_code == 200 and request.query_params.get("embed") == "1"
+                and re.fullmatch(r"/watch/[0-9a-f-]{36}", request.url.path))
+    response.headers["X-Frame-Options"] = "SAMEORIGIN" if embedded else "DENY"
+    ancestors = "'self'" if embedded else "'none'"
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
-        "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        f"connect-src 'self'; frame-ancestors {ancestors}; base-uri 'none'; form-action 'self'"
     )
     return response
 
@@ -493,6 +497,52 @@ async def exchange_webrtc_request(node_id, payload):
     return result
 
 
+def require_detail_view(config):
+    """Require an opt-in detail view and private worker endpoint for this module."""
+    manifest = MODULES.get(config["type"])["manifest"]
+    if not manifest["ui"].get("detail_view") or not MODULES.get_worker_socket(config["type"], NODE_DETAIL):
+        raise HTTPException(404, "Ця нода не має окремого вікна.")
+
+
+async def exchange_detail_request(node_id, payload):
+    """Send a constrained monitoring request to the active worker's private endpoint."""
+    route = await run_in_threadpool(RUNTIME.call, "worker_socket", node_id=node_id, endpoint=NODE_DETAIL)
+    if route["socket"] is None:
+        raise HTTPException(409, "Нода зупинена або очікує сигнал.")
+    try:
+        async with asyncio.timeout(3):
+            if WINDOWS:
+                from converter.runtime.windows_ipc import open_worker_endpoint
+
+                reader, writer = await open_worker_endpoint(route["socket"])
+            else:
+                reader, writer = await asyncio.open_unix_connection(route["socket"])
+            try:
+                await write_frame(writer, payload)
+                return await read_frame(reader, timeout=2)
+            finally:
+                writer.close()
+    except (OSError, EOFError, TimeoutError, ConfigError):
+        raise HTTPException(503, "Дані вимірювання тимчасово недоступні.") from None
+
+
+@app.get("/api/nodes/{node_id}/detail")
+async def node_detail_snapshot(node_id: str, after: Annotated[int, Query(ge=0, le=2**53 - 1)] = 0,
+                               history: bool = False, current=Depends(identity)):
+    """Read the current measurements and optionally bounded history from an opted-in node."""
+    require_detail_view(await run_in_threadpool(NODES.get, node_id))
+    return await exchange_detail_request(node_id, {"operation": "read", "after": after, "history": history})
+
+
+@app.post("/api/nodes/{node_id}/detail/reset")
+async def reset_node_detail(node_id: str, actor=Depends(node_editor)):
+    """Reset shared measurements only for an account that can manage this instance."""
+    config = await run_in_threadpool(NODES.get, node_id)
+    require_detail_view(config)
+    require_node_manager(actor, config)
+    return await exchange_detail_request(node_id, {"operation": "reset"})
+
+
 @app.get("/api/nodes/{node_id}/preview.mjpg")
 async def node_preview(node_id: str, request: Request, viewer: PreviewViewerId, current=Depends(identity)):
     """Stream an authenticated input preview as multipart in-memory JPEG frames."""
@@ -667,13 +717,20 @@ def workspace(request: Request):
     return FileResponse(WEB / "app.html")
 
 
+@app.get("/node-view/{node_id}")
+def node_detail_view(node_id: str, current=Depends(identity)):
+    """Serve the shared shell for a module-owned monitoring view."""
+    require_detail_view(NODES.get(node_id))
+    return FileResponse(WEB / "node-view.html")
+
+
 @app.get("/watch/{node_id}")
-def webrtc_player(node_id: str):
+def webrtc_player(node_id: str, embed: Literal["0", "1"] = "0"):
     """Serve the stable player link for a node that declares WebRTC signalling."""
     canonical_id(node_id)
     if MODULES.get_worker_socket(NODES.get(node_id)["type"], WEBRTC_SIGNALLING) is None:
         raise HTTPException(404, "Ноду WebRTC не знайдено.")
-    return FileResponse(WEB / "watch.html")
+    return FileResponse(WEB / ("watch-embedded.html" if embed == "1" else "watch.html"))
 
 
 @app.get("/watch/{node_id}/{asset}")

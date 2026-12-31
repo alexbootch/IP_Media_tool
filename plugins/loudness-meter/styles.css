@@ -1,0 +1,156 @@
+[data-node-type="loudness-meter"] .node-loudness-meter__fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem 0.75rem;
+}
+
+[data-node-type="loudness-meter"] .node-loudness-meter__card {
+  padding: 0.55rem 0.65rem;
+}
+
+[data-node-type="loudness-meter"] .node-loudness-meter__card-head {
+  display: flex;
+  gap: 0.5rem;
+  align-items: baseline;
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-node-type="loudness-meter"] .node-loudness-meter__card-link {
+  margin-inline-start: auto;
+}
+
+[data-node-type="loudness-meter"] .node-loudness-meter__peaks {
+  display: flex;
+  gap: 0.55rem;
+  margin-top: 0.55rem;
+}
+
+[data-node-type="loudness-meter"] .node-loudness-meter__peak {
+  display: grid;
+  justify-items: center;
+  flex: 1 1 0;
+  min-width: 0;
+  gap: 0.15rem;
+  font-size: 0.7rem;
+  color: var(--muted);
+}
+
+[data-node-type="loudness-meter"] .node-loudness-meter__peak meter {
+  width: 100%;
+  height: 0.55rem;
+}
+
+[data-node-type="loudness-meter"] .node-loudness-meter__peak.is-clip,
+[data-node-type="loudness-meter"] .node-loudness-meter__readings .is-clip {
+  color: var(--danger, #ff7a81);
+}
+
+[data-node-type="loudness-meter"] .node-loudness-meter__detail {
+  width: min(100% - 2rem, 60rem);
+  margin: 1.5rem auto;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-node-type="loudness-meter"] .node-loudness-meter__top {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  flex-wrap: wrap;
+  margin-bottom: 1rem;
+}
+
+[data-node-type="loudness-meter"] .node-loudness-meter__top h1 {
+  margin: 0;
+  font-size: 1.45rem;
+}
+
+[data-node-type="loudness-meter"] .node-loudness-meter__status {
+  margin-inline-start: auto;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+[data-node-type="loudness-meter"] .node-loudness-meter__panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: 1.25rem;
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--panel);
+}
+
+[data-node-type="loudness-meter"] .node-loudness-meter__chart {
+  align-self: center;
+}
+
+[data-node-type="loudness-meter"] .node-loudness-meter__chart canvas {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+}
+
+[data-node-type="loudness-meter"] .node-loudness-meter__reference,
+[data-node-type="loudness-meter"] .node-loudness-meter__peak-title {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+[data-node-type="loudness-meter"] .node-loudness-meter__readings {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 0.5rem 0.75rem;
+  margin: 1rem 0 1.5rem;
+}
+
+[data-node-type="loudness-meter"] .node-loudness-meter__readings dt {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+[data-node-type="loudness-meter"] .node-loudness-meter__readings dd {
+  margin: 0;
+  font-size: 1.1rem;
+  font-weight: 650;
+}
+
+[data-node-type="loudness-meter"] .node-loudness-meter__detail .node-loudness-meter__peak meter {
+  width: 0.85rem;
+  height: 6.8rem;
+  writing-mode: vertical-lr;
+  direction: rtl;
+}
+
+[data-node-type="loudness-meter"] .node-loudness-meter__peak-scale {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  height: 6.8rem;
+  color: var(--muted);
+  font-size: 0.65rem;
+  text-align: end;
+}
+
+[data-node-type="loudness-meter"] .node-loudness-meter__player {
+  margin-top: 1rem;
+}
+
+[data-node-type="loudness-meter"] .node-loudness-meter__player select {
+  max-width: 26rem;
+}
+
+[data-node-type="loudness-meter"] .node-loudness-meter__video iframe {
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  margin-top: 0.65rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+}
+
+@media (max-width: 600px) {
+  [data-node-type="loudness-meter"] .node-loudness-meter__panel {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
