@@ -92,19 +92,20 @@ class Worker(NodeWorker):
             while True:
                 ready.clear()
                 more = source.drain()
+                previous = self.serial
                 for _ in range(12):
-                    block = source.block(BLOCK)
+                    block = source.block(BLOCK - self.samples % BLOCK)
                     if block is None:
                         break
                     self.feed(*block)
+                    if self.samples % BLOCK == 0:
+                        self.read_measurement()
                     last = loop.time()
                 else:
                     more = True
-                result = self.analyzer.read()
-                if result is not None:
-                    self.record(result)
-                    if self.context.status_snapshot()["state"] != "running":
-                        await self.context.set_state("running")
+                self.read_measurement()
+                if self.serial != previous and self.context.status_snapshot()["state"] != "running":
+                    await self.context.set_state("running")
                 if loop.time() - last >= 2 and self.context.status_snapshot()["state"] == "running":
                     await self.context.set_state("waiting_signal")
                 if more:
@@ -124,6 +125,12 @@ class Worker(NodeWorker):
         self.analyzer.feed(pcm, frames)
         self.samples += frames
 
+    def read_measurement(self):
+        """Store a complete analysis interval before draining the next batch."""
+        result = self.analyzer.read()
+        if result is not None:
+            self.record(result)
+
     def record(self, result):
         """Collect shared programme readings and add one timestamped radar point."""
         seconds = self.samples / RATE
@@ -142,7 +149,8 @@ class Worker(NodeWorker):
         return {
             "measurement": self.measurement, "serial": self.serial, "values": self.latest,
             "channels": self.labels, "target": self.target, "limit": self.limit, "unit": self.unit,
-            "horizon": self.horizon, "warning": self.warning, "profile": self.profile, "scene": self.scene,
+            "horizon": self.horizon, "interval": BLOCK / RATE, "warning": self.warning,
+            "profile": self.profile, "scene": self.scene,
             "history": [row for row in self.history if row[0] > after] if history else [],
         }
 

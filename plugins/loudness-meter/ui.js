@@ -121,23 +121,30 @@ function peakMeters(host, showScale = false) {
         labels = data.channels.join(" ");
         meters = data.channels.map((name) => {
           const column = element("div", "", "peak");
-          const gauge = document.createElement("meter");
-          gauge.min = -60;
-          gauge.max = 0;
-          gauge.low = -12;
-          gauge.high = -3;
-          gauge.optimum = -30;
-          gauge.value = -60;
+          const gauge = element("div", "", "peak-gauge");
+          const fill = element("span", "", "peak-fill");
+          gauge.setAttribute("role", "meter");
+          gauge.setAttribute("aria-valuemin", "-60");
+          gauge.setAttribute("aria-valuemax", "0");
+          gauge.setAttribute("aria-valuenow", "-60");
           gauge.setAttribute("aria-label", `Пік ${name}, dBFS`);
+          gauge.append(fill);
           const reading = element("small", "—", "peak-value");
           column.append(gauge, element("span", name), reading);
-          return { column, gauge, reading };
+          return { column, gauge, fill, reading, level: 0 };
         });
         row.replaceChildren(...(scale ? [scale] : []), ...meters.map(({ column }) => column));
       }
-      meters.forEach(({ column, gauge, reading }, index) => {
+      meters.forEach((meter, index) => {
+        const { column, gauge, fill, reading } = meter;
         const value = data.values.peaks?.[index];
-        gauge.value = Number.isFinite(value) ? Math.min(0, Math.max(-60, value)) : -60;
+        const db = Number.isFinite(value) ? Math.min(0, Math.max(-60, value)) : -60;
+        const level = (db + 60) / 60;
+        gauge.classList.toggle("is-rising", level >= meter.level);
+        fill.style.setProperty("--level", level);
+        meter.level = level;
+        gauge.setAttribute("aria-valuenow", String(db));
+        gauge.setAttribute("aria-valuetext", Number.isFinite(value) ? `${number(value)} dBFS` : "Немає піка");
         reading.textContent = number(value);
         column.classList.toggle("is-clip", (data.values.true_peaks?.[index] ?? -Infinity) > data.limit);
         gauge.title = `${number(value)} dBFS · TP max ${number(data.values.true_peaks?.[index])} dBTP`;
@@ -203,7 +210,7 @@ export function mountCard(container, { config, request }) {
     } catch {
       if (!signal.aborted) clear();
     }
-  }, 350);
+  }, 150);
   return {
     /** Stop requests when this graph card has no running worker. */
     updateStatus(status) {
@@ -245,14 +252,15 @@ function paintRadar(canvas, data, history) {
     ctx.stroke();
   }
   const now = data?.values.seconds ?? 0;
-  const width = tau / (horizon * 5);
+  const interval = data?.interval ?? 0.1;
   for (const [, time, value] of history) {
     if (!Number.isFinite(value) || time < now - horizon) continue;
-    const angle = (time % horizon) * tau / horizon - Math.PI / 2;
+    const end = (time % horizon) * tau / horizon - Math.PI / 2;
+    const start = end - interval * tau / horizon - 0.35 / outer;
     const delta = value - target;
     ctx.beginPath();
-    ctx.arc(center, center, radius(delta), angle, angle + width);
-    ctx.arc(center, center, inner, angle + width, angle, true);
+    ctx.arc(center, center, radius(delta), start, end);
+    ctx.arc(center, center, inner, end, start, true);
     ctx.closePath();
     ctx.fillStyle = delta > data.warning ? "#f0bd6a" : delta < -data.warning ? "#557caa" : "#56c9b4";
     ctx.fill();
@@ -370,7 +378,7 @@ export async function mountDetail(container, { config, catalog, canManage, reque
       for (const item of values.values()) item.textContent = "—";
       peaks.clear();
     }
-  }, 240);
+  }, 100);
 
   /** Reset the shared programme measurement without reloading either browser view. */
   async function resetMeasurement() {

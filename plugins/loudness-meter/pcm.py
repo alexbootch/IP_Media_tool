@@ -9,7 +9,7 @@ from converter.node_sdk.shm import GAP
 RATE = 48_000
 NS = 1_000_000_000
 CHANNELS = ("L", "R")
-BLOCK = RATE // 5
+BLOCK = RATE // 10
 
 
 class PcmInput:
