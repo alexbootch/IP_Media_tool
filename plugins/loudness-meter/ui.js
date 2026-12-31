@@ -5,7 +5,6 @@ const profiles = [
   ["aes-streaming", "AES · потокова доставка · −18 LUFS"], ["custom", "Власні межі"],
 ];
 const scenes = [["general", "Загальний"], ["talk", "Ток-шоу"], ["concert", "Концерт"], ["sports", "Спорт"]];
-const layouts = [["mono", "Моно"], ["stereo", "Стерео"], ["5.1", "5.1 · L R C LFE Ls Rs"]];
 const measures = [
   ["momentary", "Поточна · 400 мс"], ["short", "Короткочасна · 3 с"], ["integrated", "Інтегральна"],
   ["range", "Діапазон LRA"], ["true_peak", "Максимум True Peak"],
@@ -25,8 +24,10 @@ export function mount(container, { readOnly }) {
   const profile = appendField(form, "Профіль гучності", selectField(profiles, "ebu-r128"), { readOnly });
   const scene = appendField(form, "Сцена", selectField(scenes, "general"), { readOnly,
     help: "Задає довжину історії та поріг попередження." });
-  const layout = appendField(form, "Розкладка", selectField(layouts, "stereo"), { readOnly });
-  const first = appendField(form, "Перший канал", numberInput(1, 64, 1), { readOnly });
+  const pair = appendField(form, "Стереопара", selectField([], ""), { readOnly,
+    help: "Під’єднай джерело з двома або більше аудіоканалами." });
+  const pairHint = pair.parentElement.querySelector(".field-help");
+  let sourceChannels = null;
   const target = appendField(form, "Ціль, LUFS", numberInput(-40, -8, 0.1), { readOnly });
   const limit = appendField(form, "Межа, dBTP", numberInput(-12, 0, 0.1), { readOnly });
 
@@ -36,15 +37,34 @@ export function mount(container, { readOnly }) {
     if (standard) [target.value, limit.value] = standard;
     target.disabled = limit.disabled = readOnly || Boolean(standard);
   }
+
+  /** Show complete pairs from the connected contract and preserve a saved choice across disconnects. */
+  function updatePairs(selected) {
+    const confirmed = Number.isInteger(sourceChannels);
+    const count = confirmed ? Math.min(32, Math.floor(sourceChannels / 2)) : 1;
+    const options = Array.from({ length: count }, (_, index) =>
+      new Option(`${index * 2 + 1}–${index * 2 + 2}`, String(index + 1)));
+    if (selected > count) {
+      options.push(new Option(`${selected * 2 - 1}–${selected * 2} · збережено`, String(selected)));
+    }
+    pair.replaceChildren(...options);
+    pair.value = String(selected);
+    pair.disabled = readOnly || options.length < 2;
+    pairHint.textContent = !confirmed ? "Інші пари з’являться, коли джерело опублікує звук."
+      : count === 0 ? "Джерело має містити щонайменше два аудіоканали."
+      : selected > count ? "Збережена пара зараз відсутня в джерелі." : "";
+    pairHint.hidden = !pairHint.textContent;
+  }
   profile.addEventListener("change", applyProfile);
+  /** Clear the saved-pair hint when the operator chooses an available pair. */
+  function changePair() { updatePairs(Number(pair.value) || 1); }
+  pair.addEventListener("change", changePair);
   container.append(form);
   return {
     /** Return only persistent configuration fields declared by this module. */
     readSettings() {
-      if (![first, target, limit].every((input) => input.validity.valid)) throw new Error("Перевір межі вимірювання та номер каналу.");
-      const count = { mono: 1, stereo: 2, "5.1": 6 }[layout.value];
-      if (first.valueAsNumber + count - 1 > 64) throw new Error("Група каналів має вкладатися в діапазон 1–64.");
-      return { profile: profile.value, scene: scene.value, layout: layout.value, first_channel: first.valueAsNumber,
+      if (![target, limit].every((input) => input.validity.valid)) throw new Error("Перевір межі вимірювання.");
+      return { profile: profile.value, scene: scene.value, audio_pair: Number(pair.value) || 1,
         ...(profile.value === "custom" ? { target_lufs: target.valueAsNumber, true_peak_limit: limit.valueAsNumber } : {}) };
     },
     /** Restore saved values and refresh the control states for the selected profile. */
@@ -52,11 +72,16 @@ export function mount(container, { readOnly }) {
       const settings = config?.settings ?? {};
       profile.value = settings.profile ?? "ebu-r128";
       scene.value = settings.scene ?? "general";
-      layout.value = settings.layout ?? "stereo";
-      first.value = settings.first_channel ?? 1;
+      updatePairs(settings.audio_pair ?? Math.ceil((settings.first_channel ?? 1) / 2));
       target.value = settings.target_lufs ?? -23;
       limit.value = settings.true_peak_limit ?? -1;
       applyProfile();
+    },
+    /** Refresh the list when the upstream worker publishes its channel count. */
+    updateSource(channels) {
+      if (sourceChannels === channels) return;
+      sourceChannels = channels;
+      updatePairs(Number(pair.value) || 1);
     },
     /** The analyzer uses software measurements regardless of hardware inventory. */
     updateCapabilities() {},

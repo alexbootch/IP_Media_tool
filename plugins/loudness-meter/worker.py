@@ -12,7 +12,7 @@ from converter.node_sdk.shm_wakeup import ShmWakeup
 from converter.runtime.protocol import peer_credentials, read_frame, write_frame
 
 from .analyzer import analyzer_factory, peak_db
-from .pcm import BLOCK, LAYOUTS, PcmInput, RATE
+from .pcm import BLOCK, CHANNELS, PcmInput, RATE
 
 
 PROFILES = {
@@ -32,8 +32,8 @@ class Worker(NodeWorker):
         self.handlers = set()
         self.factory = analyzer_factory()
         settings = self.context.config["settings"]
-        self.labels = LAYOUTS[settings.get("layout", "stereo")]
-        self.first = settings.get("first_channel", 1)
+        self.labels = CHANNELS
+        self.pair = settings.get("audio_pair", (settings.get("first_channel", 1) + 1) // 2)
         self.profile = settings.get("profile", "ebu-r128")
         self.scene = settings.get("scene", "general")
         self.target, self.limit, self.unit = PROFILES.get(self.profile, (
@@ -69,7 +69,7 @@ class Worker(NodeWorker):
             await self.context.set_state("waiting_source")
             return
         try:
-            self.source = PcmInput(self.context, contract, self.first, len(self.labels))
+            self.source = PcmInput(self.context, contract, self.pair)
         except GenerationRetired:
             await self.context.set_state("waiting_signal")
             return

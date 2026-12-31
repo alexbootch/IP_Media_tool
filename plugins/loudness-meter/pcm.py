@@ -8,19 +8,22 @@ from converter.node_sdk.shm import GAP
 
 RATE = 48_000
 NS = 1_000_000_000
-LAYOUTS = {"mono": ["M"], "stereo": ["L", "R"], "5.1": ["L", "R", "C", "LFE", "Ls", "Rs"]}
+CHANNELS = ("L", "R")
 BLOCK = RATE // 5
 
 
 class PcmInput:
     """Read only the selected audio rings and align independent packet boundaries."""
 
-    def __init__(self, context, contract, first, count):
-        """Resolve consecutive channel positions from the input contract's track order."""
+    def __init__(self, context, contract, pair):
+        """Resolve one adjacent stereo pair from the input contract's track order."""
         available = [(track, channel) for track in contract["audio"] for channel in range(track["channels"])]
-        selected = available[first - 1:first - 1 + count]
-        if len(selected) != count:
-            raise WorkerDiagnostic("unsupported_format", "У джерелі немає всіх вибраних каналів.")
+        first = 2 * (pair - 1)
+        selected = available[first:first + len(CHANNELS)]
+        if len(selected) != len(CHANNELS):
+            raise WorkerDiagnostic("unsupported_format",
+                                   f"Потрібна пара {first + 1}–{first + 2} в одному контракті. "
+                                   f"Джерело передає каналів: {len(available)}.")
         self.endpoints = {}
         for lane, (track, channel) in enumerate(selected):
             if (track["format"], track["sample_rate"], track["layout"]) != ("F32LE", RATE, "interleaved"):

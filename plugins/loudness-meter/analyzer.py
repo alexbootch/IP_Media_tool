@@ -35,7 +35,7 @@ class NativeAnalyzer:
     """Measure PCM in Linux with libebur128 and bounded histogram state."""
 
     def __init__(self, library, channels):
-        """Resolve the C ABI and create the library's canonical mono, stereo or 5.1 state."""
+        """Resolve the C ABI and create the library's stereo measurement state."""
         self.library, self.channels = library, channels
         pointer = C.c_void_p
         self.init = self.bind("init", pointer, C.c_uint, C.c_ulong, C.c_int)
@@ -84,11 +84,11 @@ class GstAnalyzer:
     """Measure PCM with the GStreamer Rust audio effects plugin."""
 
     def __init__(self, Gst, channels):
-        """Create a private audio-only analyzer with canonical channel positions."""
+        """Create a private audio-only analyzer with canonical stereo positions."""
         self.Gst, self.channels, self.samples = Gst, channels, 0
         self.pipeline = Gst.Pipeline.new("loudness-meter")
-        layout = {1: "", 2: ",channel-mask=(bitmask)0x3", 6: ",channel-mask=(bitmask)0x3f"}[channels]
-        caps = Gst.Caps.from_string(f"audio/x-raw,format=F32LE,layout=interleaved,rate={RATE},channels={channels}{layout}")
+        caps = Gst.Caps.from_string(
+            f"audio/x-raw,format=F32LE,layout=interleaved,rate={RATE},channels={channels},channel-mask=(bitmask)0x3")
         self.source = make(Gst, "appsrc", caps=caps, is_live=True, format=Gst.Format.TIME,
                            max_buffers=64, max_bytes=0, max_time=0, block=False)
         set_enum(self.source, "leaky-type", "downstream")

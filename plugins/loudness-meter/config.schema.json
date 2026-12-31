@@ -6,8 +6,9 @@
   "properties": {
     "profile": { "enum": ["ebu-r128", "atsc-a85", "aes-streaming", "custom"], "default": "ebu-r128" },
     "scene": { "enum": ["general", "talk", "concert", "sports"], "default": "general" },
-    "layout": { "enum": ["mono", "stereo", "5.1"], "default": "stereo" },
-    "first_channel": { "type": "integer", "minimum": 1, "maximum": 64, "default": 1 },
+    "audio_pair": { "type": "integer", "minimum": 1, "maximum": 32, "default": 1 },
+    "layout": { "enum": ["mono", "stereo", "5.1"], "deprecated": true },
+    "first_channel": { "type": "integer", "minimum": 1, "maximum": 64, "deprecated": true },
     "target_lufs": { "type": "number", "minimum": -40, "maximum": -8, "default": -23 },
     "true_peak_limit": { "type": "number", "minimum": -12, "maximum": 0, "default": -1 }
   },
